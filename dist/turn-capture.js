@@ -55,7 +55,7 @@ export class TurnCapture {
             if (!session || typeof session !== 'object' || !event || typeof event !== 'object')
                 return;
             const s = session;
-            if (s.header?.origin === 'subagent')
+            if (s.header?.origin === 'subagent' || s.header?.origin === 'side')
                 return;
             const ev = event;
             const data = ev.data;

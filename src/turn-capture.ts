@@ -88,7 +88,7 @@ export class TurnCapture {
     try {
       if (!session || typeof session !== 'object' || !event || typeof event !== 'object') return
       const s = session as SessionLike
-      if (s.header?.origin === 'subagent') return
+      if (s.header?.origin === 'subagent' || s.header?.origin === 'side') return
       const ev = event as { type?: string; data?: Record<string, unknown> }
       const data = ev.data
       if (!data) return

@@ -465,6 +465,14 @@ export class MemoryStore {
       CREATE INDEX IF NOT EXISTS idx_memories_session
         ON memories (profile, status, session_only, source_session_id);
     `)
+    const sessCols = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
+    const sessColSet = new Set(sessCols.map(c => c.name))
+    if (!sessColSet.has('archived')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;')
+    }
+    if (!sessColSet.has('sort_order')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;')
+    }
     if (!colSet.has('pitfall_trigger')) {
       this.db.exec('ALTER TABLE memories ADD COLUMN pitfall_trigger TEXT;')
     }
@@ -2481,22 +2489,26 @@ export class MemoryStore {
     title?: string
     isExplicitTitle?: boolean
     now?: number
+    sortOrder?: number
+    archived?: boolean
   }): ChatSessionInfo {
     this.assertOpen()
     const now = input.now ?? Date.now()
     const cleanId = input.sessionId.trim()
     const cleanWs = input.workspaceId?.trim() || 'global'
     const cleanTitle = (input.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 48)
+    const archivedVal = input.archived ? 1 : 0
+    const sortOrderVal = typeof input.sortOrder === 'number' ? input.sortOrder : 0
     const existing = this.getSession(cleanId)
 
     if (!existing) {
       const initialTitle = cleanTitle || `对话 ${cleanId.slice(-6)}`
       this.db
         .prepare(
-          `INSERT INTO sessions (session_id, workspace_id, title, memory_paused, persona_override, last_seen_at)
-           VALUES (?, ?, ?, 0, NULL, ?)`,
+          `INSERT INTO sessions (session_id, workspace_id, title, memory_paused, persona_override, last_seen_at, archived, sort_order)
+           VALUES (?, ?, ?, 0, NULL, ?, ?, ?)`,
         )
-        .run(cleanId, cleanWs, initialTitle, now)
+        .run(cleanId, cleanWs, initialTitle, now, archivedVal, sortOrderVal)
       return {
         sessionId: cleanId,
         workspaceId: cleanWs,
@@ -2513,8 +2525,10 @@ export class MemoryStore {
       cleanTitle && (input.isExplicitTitle || existingIsGeneric) ? cleanTitle : existing.title
     const nextSeen = Math.max(existing.lastSeenAt, now)
     this.db
-      .prepare('UPDATE sessions SET workspace_id = ?, title = ?, last_seen_at = ? WHERE session_id = ?')
-      .run(nextWs, nextTitle, nextSeen, cleanId)
+      .prepare(
+        'UPDATE sessions SET workspace_id = ?, title = ?, last_seen_at = ?, archived = ?, sort_order = CASE WHEN ? > 0 THEN ? ELSE COALESCE(sort_order, 0) END WHERE session_id = ?',
+      )
+      .run(nextWs, nextTitle, nextSeen, archivedVal, sortOrderVal, sortOrderVal, cleanId)
 
     return {
       ...existing,
@@ -2522,6 +2536,26 @@ export class MemoryStore {
       title: nextTitle,
       lastSeenAt: nextSeen,
     }
+  }
+
+  markMissingSessionsArchived(activeIds: ReadonlySet<string>): void {
+    this.assertOpen()
+    this.runInTransaction(() => {
+      if (activeIds.size === 0) {
+        this.db.exec('UPDATE sessions SET archived = 1;')
+        return
+      }
+      const rows = this.db.prepare('SELECT session_id FROM sessions').all() as Array<{ session_id: string }>
+      const archiveStmt = this.db.prepare('UPDATE sessions SET archived = 1 WHERE session_id = ?')
+      const unarchiveStmt = this.db.prepare('UPDATE sessions SET archived = 0 WHERE session_id = ?')
+      for (const r of rows) {
+        if (activeIds.has(r.session_id)) {
+          unarchiveStmt.run(r.session_id)
+        } else {
+          archiveStmt.run(r.session_id)
+        }
+      }
+    })
   }
 
   getSession(sessionId: string): ChatSessionInfo | null {
@@ -2536,10 +2570,20 @@ export class MemoryStore {
     this.assertOpen()
     const rows = workspaceId
       ? (this.db
-          .prepare('SELECT * FROM sessions WHERE workspace_id = ? OR workspace_id = ? ORDER BY last_seen_at DESC LIMIT 60')
+          .prepare(
+            `SELECT * FROM sessions
+             WHERE COALESCE(archived, 0) = 0 AND (workspace_id = ? OR workspace_id = ?)
+             ORDER BY CASE WHEN COALESCE(sort_order, 0) > 0 THEN 0 ELSE 1 END ASC, COALESCE(sort_order, 0) ASC, last_seen_at DESC
+             LIMIT 200`,
+          )
           .all(workspaceId, 'global') as Array<Record<string, unknown>>)
       : (this.db
-          .prepare('SELECT * FROM sessions ORDER BY last_seen_at DESC LIMIT 60')
+          .prepare(
+            `SELECT * FROM sessions
+             WHERE COALESCE(archived, 0) = 0
+             ORDER BY CASE WHEN COALESCE(sort_order, 0) > 0 THEN 0 ELSE 1 END ASC, COALESCE(sort_order, 0) ASC, last_seen_at DESC
+             LIMIT 200`,
+          )
           .all() as Array<Record<string, unknown>>)
     return rows.map(r => this.rowToSession(r))
   }

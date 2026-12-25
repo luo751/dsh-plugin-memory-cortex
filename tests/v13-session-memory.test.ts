@@ -230,4 +230,63 @@ describe('v1.3.0 Per-Chat (Session) Memory Controls', () => {
       await fork.dispose()
     }
   })
+
+  it('hides archived and side chats and matches DSH sidebar pinned/recency order 1:1', async () => {
+    const ctx = new Context()
+    const wsCwd = 'C:\\Users\\demo\\Documents\\deepseek-harness\\default-workspace'
+    ctx.provide('workspaceRegistry', {
+      archivedSessionIds: ['chat-archived'],
+      pinnedSessionIds: ['chat-pinned'],
+    })
+    ctx.provide('sessionQuery', {
+      async listSessions() {
+        return [
+          { header: { id: 'chat-recent', createdAt: 1000, cwd: wsCwd } },
+          { header: { id: 'chat-archived', createdAt: 2000, cwd: wsCwd } },
+          { header: { id: 'chat-side', createdAt: 3000, cwd: wsCwd, origin: 'side' } },
+          { header: { id: 'chat-pinned', createdAt: 500, cwd: wsCwd } },
+          { header: { id: 'chat-older', createdAt: 900, cwd: wsCwd } },
+        ]
+      },
+      async readTitleSnapshots(ids: readonly string[]) {
+        const map: Record<string, string> = {
+          'chat-recent': '最近对话',
+          'chat-archived': '已归档对话',
+          'chat-side': '侧边对话',
+          'chat-pinned': '主对话',
+          'chat-older': '较早对话',
+        }
+        return ids.map(id => ({
+          sessionId: id,
+          status: 'fulfilled' as const,
+          value: { title: map[id] ?? id },
+        }))
+      },
+    })
+
+    const fork = ctx.plugin(
+      MemoryCortexPlugin,
+      MemoryCortexPlugin.resolveConfig({
+        dbPath: ':memory:',
+        profile: 'v1101-test',
+        workspaceRoot: wsCwd,
+        metabolism: { maintenanceIntervalMs: 0 },
+        webUi: { enabled: false, standalone: false },
+      }),
+    )
+    await fork
+    const cortex = ctx.get('memoryCortex')!
+    try {
+      // Seed a previously-cached archived session to prove sync hides it
+      cortex.registerSession({ sessionId: 'chat-archived', workspaceId: cortex.workspaceId, title: '已归档对话' })
+      await cortex.syncHostSessions(true)
+      const list = cortex.listSessions(cortex.workspaceId)
+      assert.deepEqual(
+        list.map(s => s.title),
+        ['主对话', '最近对话', '较早对话'],
+      )
+    } finally {
+      await fork.dispose()
+    }
+  })
 })

@@ -325,7 +325,12 @@ export class MemoryCortexService {
             title: input.title,
             isExplicitTitle: input.isExplicitTitle,
             now: input.lastSeenAt,
+            sortOrder: input.sortOrder,
+            archived: input.archived,
         });
+    }
+    markMissingSessionsArchived(activeIds) {
+        this.store.markMissingSessionsArchived(activeIds);
     }
     setHostSessionSyncer(syncer) {
         this.hostSessionSyncer = syncer;
@@ -921,15 +926,75 @@ export async function apply(ctx, rawConfig) {
                 if (!query || typeof query.listSessions !== 'function')
                     return 0;
                 const records = await query.listSessions();
-                const top = records
-                    .filter(r => r && r.header && r.header.id && r.header.origin !== 'subagent')
-                    .slice(0, 40);
-                if (top.length === 0)
+                const archivedIds = new Set();
+                const pinnedIds = new Set();
+                try {
+                    const wsReg = ctx.get('workspaceRegistry');
+                    if (wsReg && typeof wsReg === 'object') {
+                        if (Array.isArray(wsReg.archivedSessionIds)) {
+                            for (const id of wsReg.archivedSessionIds) {
+                                if (typeof id === 'string' && id)
+                                    archivedIds.add(id);
+                            }
+                        }
+                        if (Array.isArray(wsReg.pinnedSessionIds)) {
+                            for (const id of wsReg.pinnedSessionIds) {
+                                if (typeof id === 'string' && id)
+                                    pinnedIds.add(id);
+                            }
+                        }
+                        const wsList = typeof wsReg.listWorkspaces === 'function'
+                            ? wsReg.listWorkspaces()
+                            : Array.isArray(wsReg.workspaces)
+                                ? wsReg.workspaces
+                                : [];
+                        if (Array.isArray(wsList)) {
+                            for (const w of wsList) {
+                                if (!w || typeof w !== 'object')
+                                    continue;
+                                const obj = w;
+                                if (Array.isArray(obj.archivedSessionIds)) {
+                                    for (const id of obj.archivedSessionIds) {
+                                        if (typeof id === 'string' && id)
+                                            archivedIds.add(id);
+                                    }
+                                }
+                                if (Array.isArray(obj.pinnedSessionIds)) {
+                                    for (const id of obj.pinnedSessionIds) {
+                                        if (typeof id === 'string' && id)
+                                            pinnedIds.add(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch {
+                    // workspaceRegistry is optional on older DSH hosts
+                }
+                const visible = records
+                    .filter(r => r &&
+                    r.header &&
+                    r.header.id &&
+                    r.header.origin !== 'subagent' &&
+                    r.header.origin !== 'side' &&
+                    r.archived !== true &&
+                    !archivedIds.has(r.header.id))
+                    .slice(0, 200);
+                const pinnedRows = visible.filter(r => r.pinned === true || pinnedIds.has(r.header.id));
+                const normalRows = visible.filter(r => !(r.pinned === true || pinnedIds.has(r.header.id)));
+                const ordered = [...pinnedRows, ...normalRows];
+                const activeIdSet = new Set(ordered.map(r => r.header.id));
+                if (ordered.length === 0) {
+                    if (records.length > 0 || archivedIds.size > 0) {
+                        service.markMissingSessionsArchived(activeIdSet);
+                    }
                     return 0;
+                }
                 const titleMap = new Map();
                 if (typeof query.readTitleSnapshots === 'function') {
                     try {
-                        const snaps = await query.readTitleSnapshots(top.map(r => r.header.id));
+                        const snaps = await query.readTitleSnapshots(ordered.map(r => r.header.id));
                         for (const snap of snaps) {
                             if (snap.status !== 'fulfilled')
                                 continue;
@@ -949,11 +1014,20 @@ export async function apply(ctx, rawConfig) {
                     }
                 }
                 let synced = 0;
-                for (const rec of top) {
+                for (let i = 0; i < ordered.length; i += 1) {
+                    const rec = ordered[i];
                     const id = rec.header.id;
                     const wsId = rec.header.cwd ? service.resolveWorkspaceId(rec.header.cwd) : service.workspaceId;
                     const realTitle = titleMap.get(id);
-                    const ts = typeof rec.header.createdAt === 'number' ? rec.header.createdAt : Date.now();
+                    const ts = typeof rec.updatedAt === 'number'
+                        ? rec.updatedAt
+                        : typeof rec.lastActivityAt === 'number'
+                            ? rec.lastActivityAt
+                            : typeof rec.lastEventAt === 'number'
+                                ? rec.lastEventAt
+                                : typeof rec.header.createdAt === 'number'
+                                    ? rec.header.createdAt
+                                    : Date.now();
                     const d = new Date(ts);
                     const pad = (n) => String(n).padStart(2, '0');
                     const fallbackTitle = `对话 ${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -963,9 +1037,12 @@ export async function apply(ctx, rawConfig) {
                         title: realTitle ?? fallbackTitle,
                         isExplicitTitle: Boolean(realTitle),
                         lastSeenAt: ts,
+                        sortOrder: i + 1,
+                        archived: false,
                     });
                     synced += 1;
                 }
+                service.markMissingSessionsArchived(activeIdSet);
                 return synced;
             };
             service.setHostSessionSyncer(syncer);

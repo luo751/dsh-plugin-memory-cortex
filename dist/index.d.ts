@@ -54,7 +54,10 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         title?: string;
         isExplicitTitle?: boolean;
         lastSeenAt?: number;
+        sortOrder?: number;
+        archived?: boolean;
     }): ChatSessionInfo;
+    markMissingSessionsArchived(activeIds: ReadonlySet<string>): void;
     setHostSessionSyncer(syncer: (() => Promise<number>) | null): void;
     syncHostSessions(force?: boolean): Promise<number>;
     listSessions(workspaceId?: string): ChatSessionInfo[];

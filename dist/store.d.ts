@@ -150,7 +150,10 @@ export declare class MemoryStore {
         title?: string;
         isExplicitTitle?: boolean;
         now?: number;
+        sortOrder?: number;
+        archived?: boolean;
     }): ChatSessionInfo;
+    markMissingSessionsArchived(activeIds: ReadonlySet<string>): void;
     getSession(sessionId: string): ChatSessionInfo | null;
     listSessions(workspaceId?: string): ChatSessionInfo[];
     updateSession(sessionId: string, patch: {

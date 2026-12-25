@@ -483,6 +483,11 @@ export interface DshSessionQueryService {
       header: { id: string; createdAt?: number; cwd?: string; origin?: string }
       live?: boolean
       persisted?: boolean
+      archived?: boolean
+      pinned?: boolean
+      updatedAt?: number
+      lastActivityAt?: number
+      lastEventAt?: number
     }>
   >
   readTitleSnapshots?(
@@ -608,6 +613,13 @@ export interface DshSessionsRegistryService {
   [Symbol.iterator]?(): Iterator<unknown>
 }
 
+export interface DshWorkspaceRegistryService {
+  readonly archivedSessionIds?: readonly string[]
+  readonly pinnedSessionIds?: readonly string[]
+  readonly workspaces?: unknown
+  listWorkspaces?(): unknown
+}
+
 /** Public Cordis service contract exposed as `ctx.memoryCortex`. */
 export interface MemoryCortexApi {
   readonly disposed: boolean
@@ -623,7 +635,10 @@ export interface MemoryCortexApi {
     title?: string
     isExplicitTitle?: boolean
     lastSeenAt?: number
+    sortOrder?: number
+    archived?: boolean
   }): ChatSessionInfo
+  markMissingSessionsArchived(activeIds: ReadonlySet<string>): void
   listSessions(workspaceId?: string): ChatSessionInfo[]
   getSessionSettings(sessionId: string): ChatSessionInfo | null
   updateSessionSettings(
@@ -730,6 +745,7 @@ declare module '@deepseek-ai/cordis' {
     connection: DshConnectionService
     sessionQuery: DshSessionQueryService
     sessions: DshSessionsRegistryService
+    workspaceRegistry: DshWorkspaceRegistryService
   }
 
   interface Events {
