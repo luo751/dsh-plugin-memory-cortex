@@ -1,8 +1,11 @@
 import { WEBUI_I18N } from './webui-i18n.js';
 /**
- * Self-contained native-style bilingual (ZH / EN) Web UI matching DeepSeek Harness's
- * restrained desktop aesthetic (flat surfaces, hairline borders, monochrome SVG icons,
- * underline tabs, Windows 11 dark mode palette, zero decorative emoji clutter).
+ * Self-contained bilingual (ZH / EN) Web UI matching DeepSeek Harness's native
+ * desktop design language:
+ * - Clean 2-view workspace: Memories (list-focused) | Settings (grouped DSH cards)
+ * - Official DSH blue accent (#3964fe) + live host CSS token sync via postMessage
+ * - Windows 11 dark mode palette, subtle hairline borders, crisp SVG controls
+ * - Zero decorative emoji clutter, zero technical jargon, zero narrow-pane clipping
  */
 export function renderWebUiHtml(initialLang = 'zh') {
     const i18nJson = JSON.stringify(WEBUI_I18N).replace(/</g, '\\u003c');
@@ -15,129 +18,119 @@ export function renderWebUiHtml(initialLang = 'zh') {
   <title>${t['pageTitle']}</title>
   <style>
     :root {
-      --bg: #fafafa;
+      --bg: #ffffff;
       --surface: #ffffff;
-      --surface-soft: #f4f4f5;
-      --surface-hover: #f4f4f5;
-      --border: #e5e7eb;
-      --border-strong: #d4d4d8;
-      --text: #18181b;
-      --text-secondary: #52525b;
-      --text-muted: #71717a;
-      --accent: #18181b;
-      --accent-hover: #27272a;
+      --surface-soft: #f5f6f8;
+      --surface-hover: #eef0f4;
+      --border: #e6e8ec;
+      --border-strong: #d3d7df;
+      --text: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #717680;
+      --accent: #3964fe;
+      --accent-hover: #2952e3;
       --accent-fg: #ffffff;
-      --blue: #2563eb;
-      --blue-bg: rgba(37, 99, 235, 0.08);
+      --accent-soft: rgba(57, 100, 254, 0.09);
       --green: #16a34a;
       --green-bg: rgba(22, 163, 74, 0.1);
       --amber: #b45309;
       --amber-bg: rgba(217, 119, 6, 0.1);
       --red: #dc2626;
       --red-bg: rgba(220, 38, 38, 0.08);
-      --mark-bg: #fef08a;
-      --mark-text: #713f12;
-      --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.14);
+      --mark-bg: rgba(57, 100, 254, 0.14);
+      --mark-text: #1e3a8a;
+      --shadow-lg: 0 12px 32px rgba(17, 24, 39, 0.14);
       --radius: 10px;
       --radius-sm: 6px;
+      --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23717680' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     }
 
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]) {
         --bg: #202020;
         --surface: #272727;
-        --surface-soft: #303030;
+        --surface-soft: #2f2f2f;
         --surface-hover: #363636;
         --border: rgba(255, 255, 255, 0.09);
         --border-strong: rgba(255, 255, 255, 0.16);
         --text: #f3f3f3;
         --text-secondary: #c9c9c9;
         --text-muted: #9a9a9a;
-        --accent: #f3f3f3;
-        --accent-hover: #e4e4e7;
-        --accent-fg: #18181b;
-        --blue: #60a5fa;
-        --blue-bg: rgba(96, 165, 250, 0.13);
+        --accent: #4d78ff;
+        --accent-hover: #6086ff;
+        --accent-fg: #ffffff;
+        --accent-soft: rgba(77, 120, 255, 0.16);
         --green: #4ade80;
         --green-bg: rgba(74, 222, 128, 0.13);
         --amber: #fbbf24;
         --amber-bg: rgba(251, 191, 36, 0.13);
         --red: #f87171;
         --red-bg: rgba(248, 113, 113, 0.13);
-        --mark-bg: rgba(250, 204, 21, 0.28);
-        --mark-text: #fef08a;
+        --mark-bg: rgba(77, 120, 255, 0.28);
+        --mark-text: #dbeafe;
         --shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.45);
+        --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239a9a9a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
       }
     }
 
     :root[data-theme="dark"] {
       --bg: #202020;
       --surface: #272727;
-      --surface-soft: #303030;
+      --surface-soft: #2f2f2f;
       --surface-hover: #363636;
       --border: rgba(255, 255, 255, 0.09);
       --border-strong: rgba(255, 255, 255, 0.16);
       --text: #f3f3f3;
       --text-secondary: #c9c9c9;
       --text-muted: #9a9a9a;
-      --accent: #f3f3f3;
-      --accent-hover: #e4e4e7;
-      --accent-fg: #18181b;
-      --blue: #60a5fa;
-      --blue-bg: rgba(96, 165, 250, 0.13);
+      --accent: #4d78ff;
+      --accent-hover: #6086ff;
+      --accent-fg: #ffffff;
+      --accent-soft: rgba(77, 120, 255, 0.16);
       --green: #4ade80;
       --green-bg: rgba(74, 222, 128, 0.13);
       --amber: #fbbf24;
       --amber-bg: rgba(251, 191, 36, 0.13);
       --red: #f87171;
       --red-bg: rgba(248, 113, 113, 0.13);
-      --mark-bg: rgba(250, 204, 21, 0.28);
-      --mark-text: #fef08a;
+      --mark-bg: rgba(77, 120, 255, 0.28);
+      --mark-text: #dbeafe;
       --shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.45);
+      --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239a9a9a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     }
 
     * { box-sizing: border-box; }
     html {
       scrollbar-width: thin;
-      scrollbar-color: rgba(128, 128, 128, 0.35) transparent;
+      scrollbar-color: rgba(128, 128, 128, 0.32) transparent;
     }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb {
-      background: rgba(128, 128, 128, 0.32);
+      background: rgba(128, 128, 128, 0.3);
       border-radius: 999px;
     }
-    ::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.5); }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.48); }
     ::-webkit-scrollbar-button { display: none; }
+
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
-      font-size: 13.5px;
-      line-height: 1.55;
+      font-size: 13px;
+      line-height: 1.5;
       background: var(--bg);
       color: var(--text);
       -webkit-font-smoothing: antialiased;
     }
-    :root.is-embedded {
-      --bg: #ffffff;
-    }
-    :root.is-embedded[data-theme="dark"] {
-      --bg: #202020;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root.is-embedded:not([data-theme="light"]) {
-        --bg: #202020;
-      }
-    }
 
     .container {
-      max-width: 980px;
+      max-width: 960px;
       margin: 0 auto;
-      padding: 20px 20px 56px;
+      padding: 16px 20px 44px;
     }
     :root.is-embedded .container {
       max-width: 100%;
-      padding: 14px 18px 32px;
+      padding: 12px 16px 28px;
     }
 
     svg.ico {
@@ -156,29 +149,72 @@ export function renderWebUiHtml(initialLang = 'zh') {
       color: inherit;
     }
 
-    /* Header */
+    select {
+      appearance: none;
+      -webkit-appearance: none;
+      background-image: var(--select-arrow);
+      background-repeat: no-repeat;
+      background-position: right 9px center;
+      padding-right: 28px !important;
+    }
+    select:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    /* Top Bar — Single compact row with Memories | Settings switch */
     .topbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 12px;
+      gap: 10px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+      flex-wrap: wrap;
     }
-    .brand {
-      min-width: 0;
-      flex: 1;
+    .nav-seg {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: 8px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      gap: 2px;
     }
-    .brand h1 {
-      margin: 0;
-      font-size: 17px;
+    .nav-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 12px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .nav-btn:hover { color: var(--text); }
+    .nav-btn.active {
+      background: var(--surface);
+      color: var(--text);
       font-weight: 600;
-      letter-spacing: -0.015em;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.07);
     }
-    .brand p {
-      margin: 2px 0 0;
-      font-size: 12.5px;
-      color: var(--text-muted);
+    .alert-dot {
+      display: none;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--amber);
     }
+    .alert-dot.visible { display: inline-block; }
+
     .top-actions {
       display: flex;
       align-items: center;
@@ -229,43 +265,33 @@ export function renderWebUiHtml(initialLang = 'zh') {
       background: var(--red-bg);
       color: var(--red);
     }
-    .btn-sm { height: 26px; padding: 0 8px; font-size: 12px; }
+    .btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
     .icon-btn { width: 30px; padding: 0; }
 
-    .status-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      flex-shrink: 0;
-    }
-    .master-btn-on .status-dot { background: var(--green); }
-    .master-btn-off {
-      color: var(--amber);
-      border-color: rgba(217, 119, 6, 0.35);
-      background: var(--amber-bg);
-    }
-    .master-btn-off .status-dot { background: var(--amber); }
+    /* Views */
+    .view-panel { display: none; }
+    .view-panel.active { display: block; }
 
-    /* Sub Toolbar */
-    .sub-toolbar {
+    /* Scope & Config Single Row */
+    .scope-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
       flex-wrap: wrap;
+      gap: 8px 14px;
       margin-bottom: 10px;
     }
-    .sub-toolbar-group {
+    .scope-selects {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 8px;
       flex-wrap: wrap;
       min-width: 0;
     }
     .folder-select {
       height: 30px;
-      min-width: 120px;
-      max-width: 210px;
+      min-width: 128px;
+      max-width: 220px;
       padding: 0 10px;
       border-radius: var(--radius-sm);
       border: 1px solid var(--border-strong);
@@ -275,27 +301,14 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
     .folder-select:disabled { opacity: 0.5; cursor: not-allowed; }
 
-    /* Compact Control Strip */
-    .control-strip {
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      background: var(--surface);
-      margin-bottom: 12px;
-      overflow: hidden;
-    }
-    .control-row {
+    .config-group {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 8px 14px;
-      padding: 9px 13px;
+      gap: 6px;
+      min-width: 0;
     }
-    .control-row + .control-row {
-      border-top: 1px solid var(--border);
-    }
-    .control-row.is-overridden {
-      opacity: 0.65;
-    }
+    .config-group.is-overridden { opacity: 0.65; }
     .control-label {
       font-size: 12px;
       font-weight: 500;
@@ -309,36 +322,37 @@ export function renderWebUiHtml(initialLang = 'zh') {
       align-items: center;
     }
     .capsule {
-      height: 24px;
+      height: 26px;
       padding: 0 10px;
       border-radius: 999px;
-      border: 1px solid var(--border);
-      background: transparent;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
       color: var(--text-secondary);
       font-size: 12px;
       cursor: pointer;
+      white-space: nowrap;
       transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
     }
-    .capsule:hover { border-color: var(--border-strong); color: var(--text); }
+    .capsule:hover { border-color: var(--accent); color: var(--text); }
     .capsule.active {
-      background: var(--text);
-      border-color: var(--text);
-      color: var(--bg);
-      font-weight: 500;
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
     }
     .capsule-add {
       border-style: dashed;
       color: var(--text-muted);
+      background: transparent;
     }
     .capsule-wrap {
       display: inline-flex;
       align-items: center;
-      position: relative;
     }
     .capsule-del {
-      margin-left: -4px;
-      width: 20px;
-      height: 20px;
+      margin-left: -2px;
+      width: 18px;
+      height: 18px;
       border: none;
       background: transparent;
       color: var(--text-muted);
@@ -352,43 +366,12 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
     .capsule-del:hover { color: var(--red); background: var(--red-bg); }
     .focus-override-note {
-      font-size: 12px;
-      color: var(--blue);
-      margin-left: auto;
+      font-size: 11.5px;
+      color: var(--accent);
     }
     .focus-override-note:empty { display: none; }
 
-    .control-item {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      font-size: 12px;
-      color: var(--text-secondary);
-    }
-    .control-sep {
-      width: 1px;
-      height: 14px;
-      background: var(--border);
-    }
-    @media (max-width: 720px) {
-      .control-sep { display: none; }
-    }
-    .mini-meter {
-      width: 58px;
-      height: 5px;
-      border-radius: 999px;
-      background: var(--surface-soft);
-      overflow: hidden;
-    }
-    .meter-fill { height: 100%; border-radius: 999px; transition: width 240ms ease; }
-    .meter-easy { background: var(--green); }
-    .meter-moderate { background: var(--amber); }
-    .meter-heavy { background: var(--red); }
-
-    .health-text-easy { color: var(--green); font-weight: 500; }
-    .health-text-moderate { color: var(--amber); font-weight: 500; }
-    .health-text-heavy { color: var(--red); font-weight: 500; }
-
+    /* Segmented control */
     .seg {
       display: inline-flex;
       padding: 2px;
@@ -398,8 +381,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
       gap: 1px;
     }
     .seg-btn {
-      height: 22px;
-      padding: 0 9px;
+      height: 24px;
+      padding: 0 10px;
       border: none;
       border-radius: 4px;
       background: transparent;
@@ -407,11 +390,13 @@ export function renderWebUiHtml(initialLang = 'zh') {
       font-size: 12px;
       cursor: pointer;
       white-space: nowrap;
+      transition: background 120ms ease, color 120ms ease;
     }
+    .seg-btn:hover { color: var(--text); }
     .seg-btn.active {
       background: var(--surface);
       color: var(--text);
-      font-weight: 500;
+      font-weight: 600;
       box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
     }
 
@@ -426,12 +411,12 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
     .inline-check input {
       margin: 0;
-      accent-color: var(--text);
+      accent-color: var(--accent);
       cursor: pointer;
     }
 
     /* Switch */
-    .switch { position: relative; display: inline-block; width: 32px; height: 18px; flex-shrink: 0; }
+    .switch { position: relative; display: inline-block; width: 34px; height: 20px; flex-shrink: 0; }
     .switch input { opacity: 0; width: 0; height: 0; }
     .slider {
       position: absolute; inset: 0; cursor: pointer;
@@ -439,25 +424,26 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
     .slider:before {
       content: ""; position: absolute; left: 2px; bottom: 2px;
-      width: 14px; height: 14px; border-radius: 50%; background: #ffffff;
+      width: 16px; height: 16px; border-radius: 50%; background: #ffffff;
       transition: 150ms; box-shadow: 0 1px 2px rgba(0,0,0,0.2);
     }
-    .switch input:checked + .slider { background: var(--green); }
+    .switch input:checked + .slider { background: var(--accent); }
     .switch input:checked + .slider:before { transform: translateX(14px); }
+    .switch input:disabled + .slider { opacity: 0.45; cursor: not-allowed; }
 
-    /* Per-Chat Bar */
+    /* Per-Session Control Bar */
     .chat-control-bar {
       display: none;
       align-items: center;
       flex-wrap: wrap;
       gap: 8px 14px;
-      padding: 8px 13px;
+      padding: 8px 12px;
       margin-bottom: 10px;
       border: 1px solid var(--border);
-      border-left: 2.5px solid var(--blue);
+      border-left: 2.5px solid var(--accent);
       border-radius: var(--radius-sm);
-      background: var(--blue-bg);
-      font-size: 12.5px;
+      background: var(--accent-soft);
+      font-size: 12px;
     }
     .chat-control-bar.visible { display: flex; }
     .chat-control-title {
@@ -469,9 +455,9 @@ export function renderWebUiHtml(initialLang = 'zh') {
       white-space: nowrap;
     }
     .chat-persona-select {
-      height: 24px;
+      height: 26px;
       padding: 0 8px;
-      border-radius: 4px;
+      border-radius: 5px;
       border: 1px solid var(--border-strong);
       background: var(--surface);
       font-size: 12px;
@@ -483,8 +469,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 10px;
-      padding: 9px 13px;
+      gap: 8px 12px;
+      padding: 9px 12px;
       margin-bottom: 10px;
       border-radius: var(--radius-sm);
       border: 1px solid var(--border);
@@ -492,11 +478,11 @@ export function renderWebUiHtml(initialLang = 'zh') {
       font-size: 12.5px;
     }
     .notice-bar.visible { display: flex; }
-    .notice-amber { border-color: rgba(217, 119, 6, 0.35); background: var(--amber-bg); }
-    .notice-red { border-color: rgba(220, 38, 38, 0.3); background: var(--red-bg); cursor: pointer; }
-    .notice-blue { border-color: rgba(37, 99, 235, 0.25); background: var(--blue-bg); }
+    .notice-amber { border-color: rgba(217, 119, 6, 0.3); background: var(--amber-bg); }
+    .notice-red { border-color: rgba(220, 38, 38, 0.28); background: var(--red-bg); cursor: pointer; }
+    .notice-blue { border-color: rgba(57, 100, 254, 0.22); background: var(--accent-soft); }
 
-    /* Native Underline Tabs */
+    /* Underline Tabs (matches official DSH 插件 设置/概述/版本信息 style) */
     .tabs {
       display: flex;
       align-items: center;
@@ -512,7 +498,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 9px 10px 10px;
+      padding: 8px 10px 9px;
       border: none;
       background: transparent;
       color: var(--text-muted);
@@ -527,27 +513,27 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
     .tab-btn:hover { color: var(--text); }
     .tab-btn.active {
-      color: var(--text);
+      color: var(--accent);
       font-weight: 600;
-      border-bottom-color: var(--text);
+      border-bottom-color: var(--accent);
     }
     .tab-count {
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 500;
       color: var(--text-muted);
       background: var(--surface-soft);
       padding: 0 6px;
       border-radius: 999px;
-      line-height: 18px;
+      line-height: 17px;
       min-width: 18px;
       text-align: center;
     }
     .tab-btn.active .tab-count {
-      color: var(--text);
-      background: var(--surface-soft);
+      color: var(--accent);
+      background: var(--accent-soft);
     }
 
-    /* Search & Filter Row */
+    /* Search & View Row — Flex-wrap safe, zero right-edge clipping */
     .list-toolbar {
       display: flex;
       align-items: center;
@@ -557,8 +543,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
     .search-box {
       position: relative;
-      flex: 1;
-      min-width: 180px;
+      flex: 1 1 200px;
+      min-width: 0;
       display: flex;
       align-items: center;
     }
@@ -571,18 +557,18 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
     .search-input {
       width: 100%;
-      height: 32px;
-      padding: 0 30px 0 32px;
+      height: 30px;
+      padding: 0 28px 0 30px;
       border-radius: var(--radius-sm);
       border: 1px solid var(--border-strong);
       background: var(--surface);
-      font-size: 13px;
+      font-size: 12.5px;
       outline: none;
     }
-    .search-input:focus { border-color: var(--text-muted); }
+    .search-input:focus { border-color: var(--accent); }
     .search-clear {
       position: absolute;
-      right: 7px;
+      right: 6px;
       width: 18px;
       height: 18px;
       border: none;
@@ -596,12 +582,18 @@ export function renderWebUiHtml(initialLang = 'zh') {
       cursor: pointer;
     }
     .search-clear.visible { display: inline-flex; }
+    .list-tools-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
 
     .tag-strip {
       display: none;
       flex-wrap: wrap;
       gap: 5px;
-      margin-bottom: 10px;
+      margin-bottom: 8px;
     }
     .tag-strip.visible { display: flex; }
     .tag-chip {
@@ -614,10 +606,12 @@ export function renderWebUiHtml(initialLang = 'zh') {
       font-size: 11.5px;
       cursor: pointer;
     }
+    .tag-chip:hover { border-color: var(--border-strong); color: var(--text); }
     .tag-chip.active {
-      border-color: var(--text);
-      background: var(--text);
-      color: var(--bg);
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 500;
     }
 
     .section-banner {
@@ -626,7 +620,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       color: var(--text-muted);
     }
 
-    /* Flat Clean Cards */
+    /* Cards */
     .cards-list {
       display: flex;
       flex-direction: column;
@@ -658,8 +652,9 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
     .card-title {
       margin: 0;
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 600;
+      color: var(--text);
     }
     .badge {
       display: inline-flex;
@@ -674,7 +669,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
     .badge-amber { background: var(--amber-bg); color: var(--amber); }
     .badge-green { background: var(--green-bg); color: var(--green); }
-    .badge-blue { background: var(--blue-bg); color: var(--blue); }
+    .badge-blue { background: var(--accent-soft); color: var(--accent); }
     .badge-muted { background: var(--surface-soft); color: var(--text-muted); }
     .badge-btn {
       border: none;
@@ -709,7 +704,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       padding: 9px 11px;
       border-radius: var(--radius-sm);
       border: 1px solid var(--border);
-      background: var(--bg);
+      background: var(--surface-soft);
       font-size: 12.5px;
     }
     .pitfall-label {
@@ -752,7 +747,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       font-size: 11.5px;
       color: var(--text-muted);
     }
@@ -761,6 +756,81 @@ export function renderWebUiHtml(initialLang = 'zh') {
       align-items: center;
       flex-wrap: wrap;
       gap: 2px;
+    }
+
+    /* Official DSH Grouped Settings View */
+    .settings-section {
+      margin-bottom: 18px;
+    }
+    .settings-section-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin: 0 0 7px 2px;
+    }
+    .settings-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 13px 16px;
+      flex-wrap: wrap;
+    }
+    .setting-row + .setting-row {
+      border-top: 1px solid var(--border);
+    }
+    .setting-info {
+      flex: 1 1 240px;
+      min-width: 0;
+    }
+    .setting-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text);
+    }
+    .setting-desc {
+      margin-top: 2px;
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+    .setting-control {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .health-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .mini-meter {
+      width: 84px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      overflow: hidden;
+    }
+    .meter-fill { height: 100%; border-radius: 999px; transition: width 240ms ease; }
+    .meter-easy { background: var(--green); }
+    .meter-moderate { background: var(--amber); }
+    .meter-heavy { background: var(--red); }
+    .health-text-easy { color: var(--green); font-weight: 600; }
+    .health-text-moderate { color: var(--amber); font-weight: 600; }
+    .health-text-heavy { color: var(--red); font-weight: 600; }
+    .setting-meta-text {
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: nowrap;
     }
 
     /* Timeline */
@@ -790,7 +860,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       width: 7px;
       height: 7px;
       border-radius: 50%;
-      background: var(--text-muted);
+      background: var(--accent);
     }
 
     /* Empty State */
@@ -801,7 +871,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       text-align: center;
       background: var(--surface);
     }
-    .empty-state h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+    .empty-state h3 { margin: 0 0 4px; font-size: 13.5px; font-weight: 600; }
     .empty-state p { margin: 0 0 14px; font-size: 12.5px; color: var(--text-muted); }
     .examples-grid {
       display: grid;
@@ -812,7 +882,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
     .example-chip {
       border: 1px solid var(--border);
-      background: var(--bg);
+      background: var(--surface-soft);
       border-radius: var(--radius-sm);
       padding: 9px 11px;
       cursor: pointer;
@@ -820,13 +890,13 @@ export function renderWebUiHtml(initialLang = 'zh') {
       color: var(--text-secondary);
       text-align: left;
     }
-    .example-chip:hover { border-color: var(--border-strong); color: var(--text); background: var(--surface-hover); }
+    .example-chip:hover { border-color: var(--accent); color: var(--text); }
     .example-chip strong { display: block; font-size: 12px; color: var(--text); margin-bottom: 2px; }
 
     /* Modals */
     .modal-backdrop {
       position: fixed; inset: 0;
-      background: rgba(0, 0, 0, 0.4);
+      background: rgba(0, 0, 0, 0.38);
       display: none; align-items: center; justify-content: center;
       padding: 18px; z-index: 50;
     }
@@ -858,7 +928,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       outline: none;
     }
     .form-textarea { min-height: 88px; resize: vertical; }
-    .form-input:focus, .form-textarea:focus { border-color: var(--text-muted); }
+    .form-input:focus, .form-textarea:focus { border-color: var(--accent); }
 
     .choice-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
     @media (max-width: 520px) { .choice-grid { grid-template-columns: repeat(2, 1fr); } }
@@ -869,11 +939,12 @@ export function renderWebUiHtml(initialLang = 'zh') {
       padding: 8px;
       cursor: pointer;
       text-align: left;
-      font-size: 12.5px;
+      font-size: 12px;
     }
     .choice-card.selected {
-      border-color: var(--text);
-      background: var(--surface-soft);
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
       font-weight: 600;
     }
 
@@ -883,7 +954,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
       padding: 12px;
-      background: var(--bg);
+      background: var(--surface-soft);
       display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
     }
 
@@ -892,7 +963,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       border-radius: var(--radius-sm);
       padding: 11px 12px;
       margin-bottom: 8px;
-      background: var(--bg);
+      background: var(--surface-soft);
     }
     .diff-card.current { border-color: rgba(22, 163, 74, 0.45); background: var(--green-bg); }
     .diff-label { font-size: 11.5px; font-weight: 600; margin-bottom: 4px; display: flex; justify-content: space-between; }
@@ -911,7 +982,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
 
     .preview-section {
       border: 1px solid var(--border);
-      background: var(--bg);
+      background: var(--surface-soft);
       border-radius: var(--radius-sm);
       padding: 10px 12px;
       margin-bottom: 10px;
@@ -930,7 +1001,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
     .backup-grid { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 8px; }
     .review-card {
       border: 1px solid var(--border);
-      background: var(--bg);
+      background: var(--surface-soft);
       border-radius: var(--radius-sm);
       padding: 11px 12px;
       margin-bottom: 8px;
@@ -943,7 +1014,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
       padding: 8px 11px;
       border-radius: var(--radius-sm);
-      background: var(--bg);
+      background: var(--surface-soft);
       border: 1px solid var(--border);
       font-size: 12.5px;
     }
@@ -958,7 +1029,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
     @media (max-width: 520px) { .usage-stats-grid { grid-template-columns: 1fr; } }
     .usage-stat-box {
       border: 1px solid var(--border);
-      background: var(--bg);
+      background: var(--surface-soft);
       border-radius: var(--radius-sm);
       padding: 10px 12px;
       min-width: 0;
@@ -986,7 +1057,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       padding: 8px 11px;
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
-      background: var(--bg);
+      background: var(--surface-soft);
       font-size: 12.5px;
       margin-bottom: 6px;
       flex-wrap: wrap;
@@ -998,30 +1069,6 @@ export function renderWebUiHtml(initialLang = 'zh') {
       align-items: center;
       gap: 6px;
       white-space: nowrap;
-    }
-    .usage-link {
-      height: 22px;
-      padding: 0 7px;
-      border: none;
-      border-radius: 4px;
-      background: transparent;
-      color: var(--text-muted);
-      font-size: 11.5px;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background 120ms ease, color 120ms ease;
-    }
-    .usage-link:hover { background: var(--surface-soft); color: var(--text); }
-    .mini-select {
-      height: 24px;
-      max-width: 170px;
-      padding: 0 7px;
-      border: 1px solid var(--border-strong);
-      border-radius: 4px;
-      background: var(--surface);
-      color: var(--text);
-      font-size: 11.5px;
-      cursor: pointer;
     }
     .usage-model-bar {
       display: flex;
@@ -1035,7 +1082,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
 
     .toast {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(12px);
-      background: var(--text); color: var(--bg);
+      background: #111827; color: #ffffff;
       padding: 7px 14px; border-radius: 6px;
       font-size: 12.5px; font-weight: 500;
       box-shadow: var(--shadow-lg);
@@ -1048,16 +1095,19 @@ export function renderWebUiHtml(initialLang = 'zh') {
 </head>
 <body>
   <div class="container">
-    <!-- Row 1: Header -->
+    <!-- Single Top Bar: View Switch (Memories | Settings) + Primary Actions -->
     <header class="topbar">
-      <div class="brand">
-        <h1 id="brandTitle">${t['brandTitle']}</h1>
-        <p id="brandSub">${t['brandSub']}</p>
+      <div class="nav-seg" role="tablist">
+        <button id="navMemoriesBtn" class="nav-btn active" type="button" role="tab" aria-selected="true">${t['navMemories']}</button>
+        <button id="navSettingsBtn" class="nav-btn" type="button" role="tab" aria-selected="false">
+          <span id="navSettingsText">${t['navSettings']}</span>
+          <span id="settingsAlertDot" class="alert-dot"></span>
+        </button>
       </div>
       <div class="top-actions">
-        <button id="masterToggleBtn" class="btn master-btn-on" type="button">
-          <span class="status-dot"></span>
-          <span id="masterToggleText">${t['masterOnBtn']}</span>
+        <button id="previewAiBtn" class="btn btn-ghost" type="button" title="${t['previewAiBtnTitle']}">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span id="previewAiBtnText">${t['previewAiBtn']}</span>
         </button>
         <button id="langToggle" class="btn" type="button">${t['langSwitchBtn']}</button>
         <button id="themeToggle" class="btn icon-btn" type="button" title="${t['themeToggleTitle']}" aria-label="${t['themeToggleTitle']}">
@@ -1070,157 +1120,258 @@ export function renderWebUiHtml(initialLang = 'zh') {
       </div>
     </header>
 
-    <!-- Row 2: Scope Selectors & Utilities -->
-    <div class="sub-toolbar">
-      <div class="sub-toolbar-group">
-        <select id="folderSelect" class="folder-select"><option value="global">${t['folderGlobalOption']}</option></select>
-        <select id="chatSelect" class="folder-select" title="${t['chatSelectTitle']}"><option value="">${t['chatAllOption']}</option></select>
-      </div>
-      <div class="sub-toolbar-group">
-        <button id="activityBtn" class="btn btn-ghost" type="button" title="${t['activityBtnTitle']}">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
-          <span id="activityBtnText">${t['activityBtn']}</span>
-        </button>
-        <button id="previewAiBtn" class="btn btn-ghost" type="button" title="${t['previewAiBtnTitle']}">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-          <span id="previewAiBtnText">${t['previewAiBtn']}</span>
-        </button>
-        <button id="backupBtn" class="btn btn-ghost" type="button" title="${t['backupBtnTitle']}">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
-          <span id="backupBtnText">${t['backupBtn']}</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- Auto-Hiding Master Paused Banner -->
+    <!-- Auto-Hiding Global Paused Notice -->
     <div id="masterPausedBanner" class="notice-bar notice-amber">
       <span id="masterPausedBannerText">${t['masterPausedBanner']}</span>
       <button type="button" class="btn btn-primary btn-sm" id="masterResumeBannerBtn">${t['masterResumeBtn']}</button>
     </div>
 
-    <!-- Compact Control Strip (replaces heavy 3-card dashboard) -->
-    <section class="control-strip">
-      <div class="control-row" id="focusBar">
-        <span class="control-label" id="focusLabel">${t['focusLabel']}</span>
-        <div id="personaCapsules" class="capsule-list"></div>
-        <button id="openPersonaBtn" class="capsule capsule-add" type="button">+ ${t['addPersonaBtn']}</button>
-        <span id="focusOverrideNote" class="focus-override-note"></span>
-      </div>
-      <div class="control-row">
-        <div class="control-item" id="healthWrap" title="${t['healthEasyDesc']}">
-          <span id="healthHeadline">${t['healthPrefix']}<span class="health-text-easy">${t['healthEasy']}</span></span>
-          <div class="mini-meter"><div class="meter-fill meter-easy" id="healthMeter" style="width: 12%;"></div></div>
+    <!-- VIEW 1: Memories -->
+    <div id="viewMemories" class="view-panel active">
+      <!-- Single Scope & Config Row -->
+      <div class="scope-bar">
+        <div class="scope-selects">
+          <select id="folderSelect" class="folder-select" title="${t['folderSelectTitle']}"><option value="global">${t['folderGlobalOption']}</option></select>
+          <select id="chatSelect" class="folder-select" title="${t['chatSelectTitle']}"><option value="">${t['chatAllOption']}</option></select>
         </div>
-        <span class="control-sep"></span>
-        <div class="control-item">
-          <span class="control-label" id="engineTitle">${t['engineTitle']}</span>
+        <div class="config-group" id="focusBar">
+          <span class="control-label" id="focusLabel">${t['focusLabel']}</span>
+          <div id="personaCapsules" class="capsule-list"></div>
+          <button id="openPersonaBtn" class="capsule capsule-add" type="button">+ ${t['addPersonaBtn']}</button>
+          <span id="focusOverrideNote" class="focus-override-note"></span>
+        </div>
+      </div>
+
+      <!-- Per-Session Control Bar (shown only when a specific session is selected) -->
+      <section class="chat-control-bar" id="chatControlBar">
+        <span id="chatBarLabel" style="color:var(--text-muted);">${t['chatBarLabel']}</span>
+        <span id="chatBarTitle" class="chat-control-title"></span>
+        <label class="inline-check">
+          <input type="checkbox" id="chatPauseToggle" />
+          <span id="chatPauseLabel">${t['chatPauseLabel']}</span>
+        </label>
+        <label class="inline-check">
+          <span id="chatPersonaLabel">${t['chatPersonaLabel']}</span>
+          <select id="chatPersonaSelect" class="chat-persona-select"></select>
+        </label>
+        <label class="inline-check">
+          <input type="checkbox" id="chatOnlyToggle" />
+          <span id="chatOnlyLabel">${t['chatOnlyToggle']}</span>
+        </label>
+      </section>
+
+      <!-- Auto-Hiding Action Banners -->
+      <div id="reviewBanner" class="notice-bar notice-blue">
+        <span id="reviewBannerText"></span>
+        <button type="button" class="btn btn-sm" id="reviewOpenBtn">${t['reviewBannerAction']}</button>
+      </div>
+
+      <div id="clashBanner" class="notice-bar notice-red">
+        <span id="clashBannerText"></span>
+        <button type="button" class="btn btn-sm btn-danger" id="clashOpenBtn">${t['clashBannerAction']}</button>
+      </div>
+
+      <div id="habitBanner" class="notice-bar notice-blue">
+        <span id="habitText" style="flex:1;min-width:200px;"></span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn btn-primary btn-sm" id="habitAcceptBtn">${t['habitAccept']}</button>
+          <button type="button" class="btn btn-sm" id="habitDismissBtn">${t['habitDismiss']}</button>
+        </div>
+      </div>
+
+      <!-- Native Underline Tabs -->
+      <nav class="tabs" id="tabBar">
+        <button class="tab-btn active" data-group="permanent" type="button" title="${t['tabPermanentDesc']}">
+          <span id="tabPermanent">${t['tabPermanent']}</span>
+          <span class="tab-count" id="count-permanent">0</span>
+        </button>
+        <button class="tab-btn" data-group="project" type="button" title="${t['tabProjectDesc']}">
+          <span id="tabProject">${t['tabProject']}</span>
+          <span class="tab-count" id="count-project">0</span>
+        </button>
+        <button class="tab-btn" data-group="experience" type="button" title="${t['tabExperienceDesc']}">
+          <span id="tabExperience">${t['tabExperience']}</span>
+          <span class="tab-count" id="count-experience">0</span>
+        </button>
+        <button class="tab-btn" data-group="pitfalls" type="button" title="${t['tabPitfallsDesc']}">
+          <span id="tabPitfalls">${t['tabPitfalls']}</span>
+          <span class="tab-count" id="count-pitfalls">0</span>
+        </button>
+        <button class="tab-btn" data-group="trash" type="button" title="${t['tabTrashDesc']}">
+          <span id="tabTrash">${t['tabTrash']}</span>
+          <span class="tab-count" id="count-trash">0</span>
+        </button>
+      </nav>
+
+      <!-- Responsive Search & View Toolbar -->
+      <div class="list-toolbar">
+        <div class="search-box">
+          <span class="search-ico">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </span>
+          <input id="searchInput" class="search-input" type="text" placeholder="${t['searchPlaceholder']}" autocomplete="off" />
+          <button id="searchClear" class="search-clear" type="button" aria-label="Clear">×</button>
+        </div>
+        <div class="list-tools-right">
           <div class="seg">
-            <button type="button" id="gearFastBtn" class="seg-btn active" title="${t['engineFastDesc']}">${t['engineFastBtn']}</button>
-            <button type="button" id="gearSmartBtn" class="seg-btn" title="${t['engineSmartDesc']}">${t['engineSmartBtn']}</button>
+            <button type="button" id="viewCardsBtn" class="seg-btn active">${t['viewCards']}</button>
+            <button type="button" id="viewTimelineBtn" class="seg-btn">${t['viewTimeline']}</button>
           </div>
-          <select id="smartModelSelect" class="mini-select" style="display:none;" title="${t['smartModelSelectTitle']}"></select>
-          <button type="button" id="usageSummaryBtn" class="usage-link" title="${t['usageBtnTitle']}">${t['usageBtnZero']}</button>
+          <button id="tidyBtn" class="btn" type="button" title="${t['tidyBtnTitle']}">${t['tidyBtn']}</button>
         </div>
-        <span class="control-sep"></span>
-        <div class="control-item">
-          <span class="control-label" id="shieldHeadline">${t['shieldOn']}</span>
-          <label class="switch">
-            <input type="checkbox" id="privacyEnabledToggle" checked />
-            <span class="slider"></span>
-          </label>
-          <span id="shieldCounter" style="color:var(--text-muted);font-size:11.5px;">${t['shieldZero']}</span>
+      </div>
+
+      <div id="tagFilterStrip" class="tag-strip"></div>
+      <div class="section-banner" id="sectionBanner"></div>
+      <main id="cardsContainer" class="cards-list"></main>
+    </div>
+
+    <!-- VIEW 2: Official DSH Grouped Settings -->
+    <div id="viewSettings" class="view-panel">
+      <section class="settings-section">
+        <h3 class="settings-section-title" id="settingsGeneralTitle">${t['settingsGeneralTitle']}</h3>
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="masterSettingTitle">${t['masterSettingTitle']}</div>
+              <div class="setting-desc" id="masterSettingDesc">${t['masterSettingDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <label class="switch">
+                <input type="checkbox" id="masterEnabledToggle" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="healthSettingTitle">${t['healthSettingTitle']}</div>
+              <div class="setting-desc" id="healthSettingDesc">${t['healthSettingDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <div class="health-control" id="healthWrap" title="${t['healthEasyDesc']}">
+                <span id="healthLevelText" class="health-text-easy">${t['healthEasy']}</span>
+                <div class="mini-meter"><div class="meter-fill meter-easy" id="healthMeter" style="width: 12%;"></div></div>
+                <span id="healthPercent" class="setting-meta-text">0%</span>
+              </div>
+            </div>
+          </div>
         </div>
-        <label class="inline-check">
-          <input type="checkbox" id="privacyStrictToggle" />
-          <span id="shieldStrictLabel">${t['shieldStrictLabel']}</span>
-        </label>
-        <label class="inline-check">
-          <input type="checkbox" id="reviewBeforeSaveToggle" />
-          <span id="reviewToggleLabel">${t['reviewToggleLabel']}</span>
-        </label>
-      </div>
-    </section>
+      </section>
 
-    <!-- Per-Chat Control Bar -->
-    <section class="chat-control-bar" id="chatControlBar">
-      <span id="chatBarLabel" style="color:var(--text-muted);">${t['chatBarLabel']}</span>
-      <span id="chatBarTitle" class="chat-control-title"></span>
-      <label class="inline-check">
-        <input type="checkbox" id="chatPauseToggle" />
-        <span id="chatPauseLabel">${t['chatPauseLabel']}</span>
-      </label>
-      <label class="inline-check">
-        <span id="chatPersonaLabel">${t['chatPersonaLabel']}</span>
-        <select id="chatPersonaSelect" class="chat-persona-select"></select>
-      </label>
-      <label class="inline-check">
-        <input type="checkbox" id="chatOnlyToggle" />
-        <span id="chatOnlyLabel">${t['chatOnlyToggle']}</span>
-      </label>
-    </section>
+      <section class="settings-section">
+        <h3 class="settings-section-title" id="settingsExtractionTitle">${t['settingsExtractionTitle']}</h3>
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="engineTitle">${t['engineTitle']}</div>
+              <div class="setting-desc" id="engineSettingDesc">${t['engineSettingDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <div class="seg">
+                <button type="button" id="gearFastBtn" class="seg-btn active" title="${t['engineFastDesc']}">${t['engineFastBtn']}</button>
+                <button type="button" id="gearSmartBtn" class="seg-btn" title="${t['engineSmartDesc']}">${t['engineSmartBtn']}</button>
+              </div>
+            </div>
+          </div>
+          <div class="setting-row" id="smartModelRow" style="display:none;">
+            <div class="setting-info">
+              <div class="setting-title" id="smartModelTitle">${t['smartModelTitle']}</div>
+              <div class="setting-desc" id="smartModelDesc">${t['smartModelDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <select id="smartModelSelect" class="folder-select" style="max-width:260px;" title="${t['smartModelSelectTitle']}"></select>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="usageSettingTitle">${t['usageSettingTitle']}</div>
+              <div class="setting-desc" id="usageSettingDesc">${t['usageSettingDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <span id="usageTokenCount" class="setting-meta-text">${t['usageBtnZero']}</span>
+              <button type="button" id="usageSummaryBtn" class="btn btn-sm" title="${t['usageBtnTitle']}">${t['usageViewBtn']}</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="reviewSettingTitle">${t['reviewSettingTitle']}</div>
+              <div class="setting-desc" id="reviewSettingDesc">${t['reviewSettingDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <label class="switch">
+                <input type="checkbox" id="reviewBeforeSaveToggle" />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
 
-    <!-- Auto-Hiding Action Banners -->
-    <div id="reviewBanner" class="notice-bar notice-blue">
-      <span id="reviewBannerText"></span>
-      <button type="button" class="btn btn-sm" id="reviewOpenBtn">${t['reviewBannerAction']}</button>
+      <section class="settings-section">
+        <h3 class="settings-section-title" id="settingsPrivacyTitle">${t['settingsPrivacyTitle']}</h3>
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="privacySettingTitle">${t['privacySettingTitle']}</div>
+              <div class="setting-desc" id="privacySettingDesc">${t['privacySettingDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <span id="shieldCounter" class="setting-meta-text">${t['shieldZero']}</span>
+              <label class="switch">
+                <input type="checkbox" id="privacyEnabledToggle" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="privacyStrictTitle">${t['privacyStrictTitle']}</div>
+              <div class="setting-desc" id="privacyStrictDesc">${t['privacyStrictDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <label class="switch">
+                <input type="checkbox" id="privacyStrictToggle" />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <h3 class="settings-section-title" id="settingsDataTitle">${t['settingsDataTitle']}</h3>
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="tidySettingTitle">${t['tidySettingTitle']}</div>
+              <div class="setting-desc" id="tidySettingDesc">${t['tidySettingDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <button type="button" id="settingsTidyBtn" class="btn btn-sm">${t['tidyBtn']}</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="backupSettingTitle">${t['backupSettingTitle']}</div>
+              <div class="setting-desc" id="backupSettingDesc">${t['backupSettingDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <button type="button" id="backupBtn" class="btn btn-sm">${t['backupBtn']}</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="activitySettingTitle">${t['activitySettingTitle']}</div>
+              <div class="setting-desc" id="activitySettingDesc">${t['activitySettingDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <button type="button" id="activityBtn" class="btn btn-sm">${t['activityViewBtn']}</button>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
-
-    <div id="clashBanner" class="notice-bar notice-red">
-      <span id="clashBannerText"></span>
-      <button type="button" class="btn btn-sm btn-danger" id="clashOpenBtn">${t['clashBannerAction']}</button>
-    </div>
-
-    <div id="habitBanner" class="notice-bar notice-blue">
-      <span id="habitText" style="flex:1;min-width:200px;"></span>
-      <div style="display:flex;gap:6px;">
-        <button type="button" class="btn btn-primary btn-sm" id="habitAcceptBtn">${t['habitAccept']}</button>
-        <button type="button" class="btn btn-sm" id="habitDismissBtn">${t['habitDismiss']}</button>
-      </div>
-    </div>
-
-    <!-- Native Underline Tabs -->
-    <nav class="tabs" id="tabBar">
-      <button class="tab-btn active" data-group="permanent" type="button" title="${t['tabPermanentDesc']}">
-        <span id="tabPermanent">${t['tabPermanent']}</span>
-        <span class="tab-count" id="count-permanent">0</span>
-      </button>
-      <button class="tab-btn" data-group="project" type="button" title="${t['tabProjectDesc']}">
-        <span id="tabProject">${t['tabProject']}</span>
-        <span class="tab-count" id="count-project">0</span>
-      </button>
-      <button class="tab-btn" data-group="experience" type="button" title="${t['tabExperienceDesc']}">
-        <span id="tabExperience">${t['tabExperience']}</span>
-        <span class="tab-count" id="count-experience">0</span>
-      </button>
-      <button class="tab-btn" data-group="pitfalls" type="button" title="${t['tabPitfallsDesc']}">
-        <span id="tabPitfalls">${t['tabPitfalls']}</span>
-        <span class="tab-count" id="count-pitfalls">0</span>
-      </button>
-      <button class="tab-btn" data-group="trash" type="button" title="${t['tabTrashDesc']}">
-        <span id="tabTrash">${t['tabTrash']}</span>
-        <span class="tab-count" id="count-trash">0</span>
-      </button>
-    </nav>
-
-    <!-- Search & View Toolbar -->
-    <div class="list-toolbar">
-      <div class="search-box">
-        <span class="search-ico">
-          <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        </span>
-        <input id="searchInput" class="search-input" type="text" placeholder="${t['searchPlaceholder']}" autocomplete="off" />
-        <button id="searchClear" class="search-clear" type="button" aria-label="Clear">×</button>
-      </div>
-      <div class="seg">
-        <button type="button" id="viewCardsBtn" class="seg-btn active">${t['viewCards']}</button>
-        <button type="button" id="viewTimelineBtn" class="seg-btn">${t['viewTimeline']}</button>
-      </div>
-      <button id="tidyBtn" class="btn" type="button" title="${t['tidyBtnTitle']}">${t['tidyBtn']}</button>
-    </div>
-
-    <div id="tagFilterStrip" class="tag-strip"></div>
-    <div class="section-banner" id="sectionBanner"></div>
-    <main id="cardsContainer" class="cards-list"></main>
   </div>
 
   <!-- Add / Edit Modal -->
@@ -1314,7 +1465,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
     </div>
   </div>
 
-  <!-- New Mode Modal -->
+  <!-- New Config Modal -->
   <div class="modal-backdrop" id="personaModal">
     <div class="modal" style="max-width:400px;">
       <div class="modal-header">
@@ -1422,6 +1573,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
 
     const state = {
       lang: storedLang === 'en' ? 'en' : 'zh',
+      activeView: 'memories',
       activeGroup: 'permanent',
       activeFolder: '',
       activeSession: '',
@@ -1438,6 +1590,17 @@ export function renderWebUiHtml(initialLang = 'zh') {
     const $ = (id) => document.getElementById(id);
     const tr = (key) => (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key;
 
+    function switchView(nextView) {
+      state.activeView = nextView === 'settings' ? 'settings' : 'memories';
+      const isSettings = state.activeView === 'settings';
+      $('viewMemories').classList.toggle('active', !isSettings);
+      $('viewSettings').classList.toggle('active', isSettings);
+      $('navMemoriesBtn').classList.toggle('active', !isSettings);
+      $('navSettingsBtn').classList.toggle('active', isSettings);
+      $('navMemoriesBtn').setAttribute('aria-selected', String(!isSettings));
+      $('navSettingsBtn').setAttribute('aria-selected', String(isSettings));
+    }
+
     function getExamples() {
       return [
         { group: 'permanent', scope: 'global', label: tr('ex1Label'), title: tr('ex1Title'), content: tr('ex1Content') },
@@ -1451,7 +1614,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       el.textContent = msg;
       el.classList.add('show');
       clearTimeout(el._timer);
-      el._timer = setTimeout(() => el.classList.remove('show'), 2800);
+      el._timer = setTimeout(() => el.classList.remove('show'), 2600);
     }
 
     function escapeHtml(str) {
@@ -1483,7 +1646,18 @@ export function renderWebUiHtml(initialLang = 'zh') {
       document.documentElement.lang = state.lang === 'en' ? 'en' : 'zh-CN';
       document.title = tr('pageTitle');
       const ids = [
-        'brandTitle','brandSub','focusLabel','engineTitle','shieldStrictLabel',
+        'focusLabel','engineTitle',
+        'settingsGeneralTitle','settingsExtractionTitle','settingsPrivacyTitle','settingsDataTitle',
+        'masterSettingTitle','masterSettingDesc',
+        'healthSettingTitle','healthSettingDesc',
+        'engineSettingDesc','smartModelTitle','smartModelDesc',
+        'usageSettingTitle','usageSettingDesc',
+        'reviewSettingTitle','reviewSettingDesc',
+        'privacySettingTitle','privacySettingDesc',
+        'privacyStrictTitle','privacyStrictDesc',
+        'tidySettingTitle','tidySettingDesc',
+        'backupSettingTitle','backupSettingDesc',
+        'activitySettingTitle','activitySettingDesc',
         'tabPermanent','tabProject','tabExperience','tabPitfalls','tabTrash',
         'fieldGroupLabel','choicePermanent','choicePermanentSub','choiceProject','choiceProjectSub',
         'choiceExperience','choiceExperienceSub','choicePitfall','choicePitfallSub',
@@ -1491,7 +1665,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
         'fieldTriggerLabel','fieldFixLabel','fieldContentLabel','quickExamplesLabel',
         'historyModalTitle','historyModalDesc','clashModalTitle','clashModalDesc',
         'personaModalTitle','personaNameLabel',
-        'reviewToggleLabel','reviewModalTitle','reviewModalDesc',
+        'reviewModalTitle','reviewModalDesc',
         'previewModalTitle','previewModalDesc','previewTestLabel',
         'fieldTagsLabel','backupModalTitle','backupModalDesc',
         'activityModalTitle','activityModalDesc',
@@ -1501,19 +1675,21 @@ export function renderWebUiHtml(initialLang = 'zh') {
         const el = $(id);
         if (el) el.textContent = tr(id);
       }
+      $('navMemoriesBtn').textContent = tr('navMemories');
+      $('navSettingsText').textContent = tr('navSettings');
+      $('usageSummaryBtn').textContent = tr('usageViewBtn');
+      $('usageSummaryBtn').title = tr('usageBtnTitle');
       $('usageResetBtn').textContent = tr('usageResetBtn');
       $('closeUsageBtn').textContent = tr('closeBtn');
-      $('usageSummaryBtn').title = tr('usageBtnTitle');
       $('smartModelLabel').textContent = tr('smartModelLabel');
       $('smartModelSelect').title = tr('smartModelSelectTitle');
       $('usageModelSelect').title = tr('smartModelSelectTitle');
       $('openAddText').textContent = tr('addBtn');
-      $('activityBtnText').textContent = tr('activityBtn');
-      $('activityBtn').title = tr('activityBtnTitle');
+      $('activityBtn').textContent = tr('activityViewBtn');
       $('previewAiBtnText').textContent = tr('previewAiBtn');
       $('previewAiBtn').title = tr('previewAiBtnTitle');
-      $('backupBtnText').textContent = tr('backupBtn');
-      $('backupBtn').title = tr('backupBtnTitle');
+      $('backupBtn').textContent = tr('backupBtn');
+      $('settingsTidyBtn').textContent = tr('tidyBtn');
       $('closeActivityBtn').textContent = tr('closeBtn');
       $('masterPausedBannerText').textContent = tr('masterPausedBanner');
       $('masterResumeBannerBtn').textContent = tr('masterResumeBtn');
@@ -1599,6 +1775,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       return data;
     }
 
+    let listReqSeq = 0;
     async function refreshAll() {
       const folderParam = encodeURIComponent(state.activeFolder || '');
       const sessionParam = state.activeSession ? '&session=' + encodeURIComponent(state.activeSession) : '';
@@ -1654,9 +1831,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
 
     function renderOverview(ov) {
       const masterOn = ov.masterEnabled !== false;
-      const mBtn = $('masterToggleBtn');
-      $('masterToggleText').textContent = masterOn ? tr('masterOnBtn') : tr('masterOffBtn');
-      mBtn.className = 'btn ' + (masterOn ? 'master-btn-on' : 'master-btn-off');
+      $('masterEnabledToggle').checked = masterOn;
+      $('settingsAlertDot').classList.toggle('visible', !masterOn);
       $('masterPausedBanner').classList.toggle('visible', !masterOn);
 
       const sel = $('folderSelect');
@@ -1746,32 +1922,27 @@ export function renderWebUiHtml(initialLang = 'zh') {
       }
 
       const levelKey = ov.health.level === 'heavy' ? 'Heavy' : (ov.health.level === 'moderate' ? 'Moderate' : 'Easy');
-      $('healthHeadline').innerHTML = escapeHtml(tr('healthPrefix')) + '<span class="health-text-' + ov.health.level + '">' + escapeHtml(tr('health' + levelKey)) + '</span>';
+      const levelEl = $('healthLevelText');
+      levelEl.textContent = tr('health' + levelKey);
+      levelEl.className = 'health-text-' + ov.health.level;
       $('healthWrap').title = tr('health' + levelKey + 'Desc');
+      $('healthPercent').textContent = Math.max(0, Math.min(100, ov.health.percent)) + '%';
       const meter = $('healthMeter');
-      meter.style.width = Math.max(8, Math.min(100, ov.health.percent)) + '%';
+      meter.style.width = Math.max(6, Math.min(100, ov.health.percent)) + '%';
       meter.className = 'meter-fill meter-' + ov.health.level;
 
       const isSmart = ov.engineMode === 'smart';
       $('gearFastBtn').classList.toggle('active', !isSmart);
       $('gearSmartBtn').classList.toggle('active', isSmart);
+      $('smartModelRow').style.display = isSmart ? 'flex' : 'none';
 
-      const u = ov.usage || { totalCalls: 0, totalTokens: 0, lastModel: null, selectedModel: null, currentModel: null };
-      const shownModel = (u.selectedModel && u.selectedModel.model) || u.lastModel || (u.currentModel && u.currentModel.model) || null;
-      const tokenStr = Number(u.totalTokens || 0).toLocaleString() + (state.lang === 'en' ? ' tokens' : ' Token');
-      $('usageSummaryBtn').textContent = shownModel && (isSmart || u.totalCalls > 0)
-        ? tokenStr + ' · ' + shownModel
-        : tokenStr;
-
-      const smSel = $('smartModelSelect');
-      populateModelSelect(smSel, ov.availableModels || [], u.selectedModel || null);
-      smSel.style.display = isSmart ? 'inline-block' : 'none';
+      const u = ov.usage || { totalCalls: 0, totalTokens: 0, selectedModel: null };
+      $('usageTokenCount').textContent = Number(u.totalTokens || 0).toLocaleString() + (state.lang === 'en' ? ' tokens' : ' Token');
+      populateModelSelect($('smartModelSelect'), ov.availableModels || [], u.selectedModel || null);
 
       $('privacyEnabledToggle').checked = ov.privacy.enabled;
       $('privacyStrictToggle').checked = ov.privacy.strictBlock;
       $('privacyStrictToggle').disabled = !ov.privacy.enabled;
-      $('shieldHeadline').textContent = !ov.privacy.enabled ? tr('shieldOff') : (ov.privacy.strictBlock ? tr('shieldStrict') : tr('shieldOn'));
-      $('shieldHeadline').title = !ov.privacy.enabled ? tr('shieldOffSub') : (ov.privacy.strictBlock ? tr('shieldStrictSub') : tr('shieldOnSub'));
       $('shieldCounter').textContent = ov.privacy.totalRedactions > 0
         ? tr('shieldCountPrefix') + ov.privacy.totalRedactions + tr('shieldCountSuffix')
         : tr('shieldZero');
@@ -1837,7 +2008,6 @@ export function renderWebUiHtml(initialLang = 'zh') {
       }
     }
 
-    let listReqSeq = 0;
     async function refreshList() {
       const seq = ++listReqSeq;
       const params = new URLSearchParams();
@@ -1868,7 +2038,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
 
     function buildCardHtml(item) {
       const idAttr = escapeAttr(item.id);
-      const vitalityClass = item.vitalityKind === 'hot' ? 'badge' : (item.vitalityKind === 'fading' ? 'badge badge-muted' : 'badge');
+      const vitalityClass = item.vitalityKind === 'hot' ? 'badge badge-blue' : (item.vitalityKind === 'fading' ? 'badge badge-muted' : 'badge');
       const relevanceHtml = item.relevanceLabel
         ? '<span class="badge ' + (item.relevanceHigh ? 'badge-blue' : 'badge-muted') + '">' + escapeHtml(item.relevanceLabel) + '</span>'
         : '';
@@ -2012,8 +2182,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
       const curSess = state.overview && state.overview.selectedSession;
       if (curSess) {
         const label = state.lang === 'en'
-          ? 'Chat: ' + curSess.title
-          : '仅对话：' + curSess.title;
+          ? 'Session: ' + curSess.title
+          : '仅会话：' + curSess.title;
         opts.push('<option value="chat">' + escapeHtml(label) + '</option>');
       } else if (editingItem && editingItem.sessionOnly) {
         opts.push('<option value="chat">' + escapeHtml(tr('scopeChatOption')) + '</option>');
@@ -2308,7 +2478,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       }
     }
 
-    // Delegated click handler — eliminates inline onclick quoting/injection bugs
+    // Delegated click handler
     document.addEventListener('click', async (e) => {
       const target = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
       if (!target) return;
@@ -2391,7 +2561,11 @@ export function renderWebUiHtml(initialLang = 'zh') {
       }
     });
 
-    // Static controls wiring
+    // View switchers
+    $('navMemoriesBtn').addEventListener('click', () => switchView('memories'));
+    $('navSettingsBtn').addEventListener('click', () => switchView('settings'));
+
+    // Master memory switch
     async function toggleMasterMemory(nextEnabled) {
       try {
         await api('/api/master-toggle', { method: 'POST', body: JSON.stringify({ enabled: Boolean(nextEnabled) }) });
@@ -2399,12 +2573,10 @@ export function renderWebUiHtml(initialLang = 'zh') {
         await refreshAll();
       } catch (err) { showToast(err.message); }
     }
-    $('masterToggleBtn').addEventListener('click', () => {
-      const cur = state.overview ? state.overview.masterEnabled !== false : true;
-      void toggleMasterMemory(!cur);
-    });
+    $('masterEnabledToggle').addEventListener('change', (e) => void toggleMasterMemory(e.target.checked));
     $('masterResumeBannerBtn').addEventListener('click', () => void toggleMasterMemory(true));
 
+    // Language switch
     $('langToggle').addEventListener('click', async () => {
       state.lang = state.lang === 'zh' ? 'en' : 'zh';
       try { localStorage.setItem('cortex_ui_lang', state.lang); } catch {}
@@ -2413,6 +2585,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       await refreshAll();
     });
 
+    // Extraction mode
     $('gearFastBtn').addEventListener('click', async () => {
       await api('/api/engine-mode', { method: 'POST', body: JSON.stringify({ mode: 'fast' }) });
       showToast(tr('toastEngineFast'));
@@ -2424,9 +2597,9 @@ export function renderWebUiHtml(initialLang = 'zh') {
       await refreshAll();
     });
 
+    // Conflict & Habit banners
     $('clashBanner').addEventListener('click', openClashModal);
     $('closeClashBtn').addEventListener('click', () => $('clashModal').classList.remove('open'));
-
     $('habitAcceptBtn').addEventListener('click', async () => {
       const key = $('habitBanner').dataset.habitKey;
       if (!key) return;
@@ -2442,6 +2615,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       await refreshAll();
     });
 
+    // Config creation
     $('openPersonaBtn').addEventListener('click', () => {
       $('inputPersonaName').value = '';
       $('personaModal').classList.add('open');
@@ -2458,6 +2632,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       await refreshAll();
     });
 
+    // Editor & History modals
     $('openAddBtn').addEventListener('click', () => openCreateModal());
     $('closeEditorBtn').addEventListener('click', () => $('editorModal').classList.remove('open'));
     $('cancelEditorBtn').addEventListener('click', () => $('editorModal').classList.remove('open'));
@@ -2468,6 +2643,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       btn.addEventListener('click', () => setModalGroup(btn.dataset.val));
     });
 
+    // Category tabs
     document.querySelectorAll('#tabBar .tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         state.activeGroup = btn.dataset.group;
@@ -2477,12 +2653,14 @@ export function renderWebUiHtml(initialLang = 'zh') {
       });
     });
 
+    // Activity modal
     $('activityBtn').addEventListener('click', () => {
       $('activityModal').classList.add('open');
       loadActivity().catch(err => showToast(err.message));
     });
     $('closeActivityBtn').addEventListener('click', () => $('activityModal').classList.remove('open'));
 
+    // Smart model & Usage modal
     async function updateSmartModel(rawVal) {
       const parts = String(rawVal || '').split('::');
       const body = parts.length === 2 && parts[0] && parts[1]
@@ -2516,6 +2694,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       } catch (err) { showToast(err.message); }
     });
 
+    // Scope & Session filters
     $('folderSelect').addEventListener('change', (e) => {
       state.activeFolder = e.target.value;
       if (state.activeFolder === 'global') {
@@ -2561,6 +2740,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       refreshAll();
     });
 
+    // Search
     let searchTimer = null;
     $('searchInput').addEventListener('input', (e) => {
       state.query = e.target.value;
@@ -2575,14 +2755,18 @@ export function renderWebUiHtml(initialLang = 'zh') {
       refreshList();
     });
 
-    $('tidyBtn').addEventListener('click', async () => {
+    // Clean up action (wired in both Memories toolbar and Settings view)
+    async function runTidy() {
       try {
         const res = await api('/api/tidy', { method: 'POST', body: JSON.stringify({ folderKey: state.activeFolder }) });
         showToast(res.message);
         await refreshAll();
       } catch (err) { showToast(err.message); }
-    });
+    }
+    $('tidyBtn').addEventListener('click', () => void runTidy());
+    $('settingsTidyBtn').addEventListener('click', () => void runTidy());
 
+    // Privacy settings
     async function updatePrivacy() {
       const enabled = $('privacyEnabledToggle').checked;
       const strictBlock = $('privacyStrictToggle').checked;
@@ -2593,6 +2777,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
     $('privacyEnabledToggle').addEventListener('change', updatePrivacy);
     $('privacyStrictToggle').addEventListener('change', updatePrivacy);
 
+    // Review settings
     $('reviewBeforeSaveToggle').addEventListener('change', async (e) => {
       try {
         const enabled = Boolean(e.target.checked);
@@ -2615,6 +2800,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       } catch (err) { showToast(err.message); }
     });
 
+    // Injection preview
     $('previewAiBtn').addEventListener('click', () => {
       $('previewModal').classList.add('open');
       loadPreviewAi().catch(err => showToast(err.message));
@@ -2625,6 +2811,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       if (e.key === 'Enter') loadPreviewAi().catch(err => showToast(err.message));
     });
 
+    // Cards vs Timeline
     $('viewCardsBtn').addEventListener('click', () => {
       state.viewMode = 'cards';
       $('viewCardsBtn').classList.add('active');
@@ -2638,6 +2825,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       renderCards();
     });
 
+    // Backup & import
     $('backupBtn').addEventListener('click', () => $('backupModal').classList.add('open'));
     $('closeBackupBtn').addEventListener('click', () => $('backupModal').classList.remove('open'));
     $('exportJsonBtn').addEventListener('click', () => {
@@ -2675,6 +2863,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       }
     });
 
+    // Theme toggle + live DSH host token sync
     $('themeToggle').addEventListener('click', () => {
       const root = document.documentElement;
       const cur = root.getAttribute('data-theme');
@@ -2682,6 +2871,28 @@ export function renderWebUiHtml(initialLang = 'zh') {
       const next = cur === 'dark' ? 'light' : (cur === 'light' ? 'dark' : (prefersDark ? 'light' : 'dark'));
       root.setAttribute('data-theme', next);
     });
+
+    const HOST_TOKEN_MAP = {
+      '--dsw-alias-bg-base': '--bg',
+      '--dsw-alias-bg-layer-1': '--surface',
+      '--dsw-alias-border-l2': '--border',
+      '--dsw-alias-label-primary': '--text',
+      '--dsw-alias-label-secondary': '--text-secondary',
+      '--dsw-alias-label-tertiary': '--text-muted',
+      '--dsw-alias-interactive-bg-hover': '--surface-hover',
+      '--dsw-alias-state-business-primary': '--accent',
+    };
+
+    function applyHostTokens(tokens) {
+      if (!tokens || typeof tokens !== 'object') return;
+      const style = document.documentElement.style;
+      for (const [hostKey, localKey] of Object.entries(HOST_TOKEN_MAP)) {
+        const val = tokens[hostKey];
+        if (typeof val === 'string' && val.trim()) {
+          style.setProperty(localKey, val.trim());
+        }
+      }
+    }
 
     try {
       const qp = new URLSearchParams(window.location.search || '');
@@ -2698,8 +2909,13 @@ export function renderWebUiHtml(initialLang = 'zh') {
       try {
         if (event.origin && window.location.origin && event.origin !== window.location.origin) return;
         const msg = event.data;
-        if (msg && msg.type === 'dsh-memory-cortex:theme' && (msg.theme === 'dark' || msg.theme === 'light')) {
-          document.documentElement.setAttribute('data-theme', msg.theme);
+        if (msg && msg.type === 'dsh-memory-cortex:theme') {
+          if (msg.theme === 'dark' || msg.theme === 'light') {
+            document.documentElement.setAttribute('data-theme', msg.theme);
+          }
+          if (msg.tokens) {
+            applyHostTokens(msg.tokens);
+          }
         }
       } catch {}
     });

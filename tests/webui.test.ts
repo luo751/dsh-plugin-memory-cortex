@@ -51,12 +51,13 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
       const pageRes = await fetch(`${baseUrl}/`)
       assert.equal(pageRes.status, 200)
       const html = await pageRes.text()
-      assert.ok(html.includes('必守规矩'))
-      assert.ok(html.includes('备忘与待办'))
-      assert.ok(html.includes('经验积累'))
-      assert.ok(html.includes('常驻占用'))
-      assert.ok(html.includes('隐私脱敏'))
-      assert.ok(html.includes('整理'))
+      assert.ok(html.includes('常驻规则'))
+      assert.ok(html.includes('工作区备忘'))
+      assert.ok(html.includes('长期经验'))
+      assert.ok(html.includes('避坑经验'))
+      assert.ok(html.includes('常驻上下文占用'))
+      assert.ok(html.includes('敏感信息自动脱敏'))
+      assert.ok(html.includes('去重清理'))
       assert.ok(html.includes('回收站'))
       assert.ok(html.includes('新建'))
       assert.ok(html.includes('搜索记忆…'))
@@ -93,11 +94,12 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
       })
       assert.equal(createRes.status, 201)
       const created = (await createRes.json()) as {
-        item: { id: string; group: string; scopeLabel: string; vitalityLabel: string }
+        item: { id: string; group: string; scopeLabel: string; vitalityLabel: string; personaLabel: string | null }
       }
       assert.equal(created.item.group, 'project')
       assert.equal(created.item.scopeLabel, '我的博客项目')
-      assert.ok(['常用', '正常', '较少使用'].includes(created.item.vitalityLabel))
+      assert.equal(created.item.vitalityLabel, '正常')
+      assert.equal(created.item.personaLabel, null, 'Active config badge must not repeat redundantly on cards')
 
       // 4. Edit memory (`PUT /api/memories/:id`) -> creates version 2
       const editRes = await fetch(`${baseUrl}/api/memories/${encodeURIComponent(created.item.id)}`, {
@@ -120,9 +122,32 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
         method: 'POST',
       })
       assert.equal(pinRes.status, 200)
-      const pinned = (await pinRes.json()) as { item: { id: string; group: string; updateCount: number } }
+      const pinned = (await pinRes.json()) as { item: { id: string; group: string; updateCount: number; vitalityLabel: string } }
       assert.equal(pinned.item.group, 'permanent')
       assert.equal(pinned.item.updateCount, 2)
+      assert.equal(pinned.item.vitalityLabel, '常驻')
+
+      // 5b. Global-scope card must label scope as 全部工作区 (not 全局通用)
+      const globalCardRes = await fetch(`${baseUrl}/api/memories`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: '跨工作区规则',
+          content: '所有工作区都保持简洁输出。',
+          group: 'experience',
+          scope: 'global',
+          folderKey: 'global',
+        }),
+      })
+      assert.equal(globalCardRes.status, 201)
+      const globalCard = (await globalCardRes.json()) as {
+        item: { id: string; scopeLabel: string; personaLabel: string | null }
+      }
+      assert.equal(globalCard.item.scopeLabel, '全部工作区')
+      assert.equal(globalCard.item.personaLabel, null)
+      await fetch(`${baseUrl}/api/memories/${encodeURIComponent(globalCard.item.id)}?permanent=1`, {
+        method: 'DELETE',
+      })
 
       // 6. Short-word Chinese search (`GET /api/memories?q=外链`) -> returns friendly relevance badge
       const searchRes = await fetch(
@@ -196,7 +221,7 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
       })
       assert.equal(tidyRes.status, 200)
       const tidyData = (await tidyRes.json()) as { report: { merged: number }; message: string }
-      assert.ok(tidyData.message.includes('整理') || tidyData.message.includes('完毕'))
+      assert.ok(tidyData.message.includes('清理'))
 
       // 10. Privacy shield: automatic masking in default mode + friendly Chinese alert in strict block mode
       const maskedRes = await fetch(`${baseUrl}/api/memories`, {
@@ -241,7 +266,7 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
       assert.equal(blockedRes.status, 422)
       const blockedBody = (await blockedRes.json()) as { blockedByPrivacy: boolean; message: string }
       assert.equal(blockedBody.blockedByPrivacy, true)
-      assert.ok(blockedBody.message.includes('隐私脱敏提醒'))
+      assert.ok(blockedBody.message.includes('隐私保护拦截'))
       assert.ok(!blockedBody.message.includes('MEMORY_PRIVACY_INTERCEPTED'))
 
       // 11. Cordis unload must immediately release TCP port, and hot-reload can rebind the exact same port!

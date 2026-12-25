@@ -53,15 +53,15 @@ function parseInputTags(raw: unknown): string[] {
 
 function groupLabel(group: FriendlyGroup, lang: UiLanguage): string {
   if (lang === 'en') {
-    if (group === 'permanent') return 'Always-On'
-    if (group === 'project') return 'Notes'
-    if (group === 'pitfalls') return 'Pitfall'
-    return 'Lesson'
+    if (group === 'permanent') return 'Always-On Rules'
+    if (group === 'project') return 'Workspace Notes'
+    if (group === 'pitfalls') return 'Pitfall Fixes'
+    return 'Long-Term Memory'
   }
-  if (group === 'permanent') return '必守规矩'
-  if (group === 'project') return '备忘与待办'
-  if (group === 'pitfalls') return '避坑记录'
-  return '经验积累'
+  if (group === 'permanent') return '常驻规则'
+  if (group === 'project') return '工作区备忘'
+  if (group === 'pitfalls') return '避坑经验'
+  return '长期经验'
 }
 
 function humanizeMaskedText(text: string, lang: UiLanguage): string {
@@ -86,16 +86,16 @@ function formatVitality(
   lang: UiLanguage,
 ): { kind: 'hot' | 'normal' | 'fading'; label: string } {
   if (record.tier === 'L0') {
-    return { kind: 'hot', label: lang === 'en' ? 'Frequent' : '常用' }
+    return { kind: 'hot', label: lang === 'en' ? 'Always-on' : '常驻' }
   }
   const eff = computeEffectiveConfidence(record, config.metabolism, now)
-  if (record.hitCount >= 3 || (record.hitCount >= 1 && eff >= 0.82)) {
-    return { kind: 'hot', label: lang === 'en' ? 'Frequent' : '常用' }
+  if (record.hitCount >= 3) {
+    return { kind: 'hot', label: lang === 'en' ? 'Frequent' : '高频' }
   }
   if (eff >= 0.42) {
-    return { kind: 'normal', label: lang === 'en' ? 'Active' : '正常' }
+    return { kind: 'normal', label: lang === 'en' ? 'Normal' : '正常' }
   }
-  return { kind: 'fading', label: lang === 'en' ? 'Fading' : '较少使用' }
+  return { kind: 'fading', label: lang === 'en' ? 'Low use' : '低频' }
 }
 
 function formatRelevance(score: number, lang: UiLanguage): { high: boolean; label: string } {
@@ -259,6 +259,7 @@ export class MemoryWebUiServer {
     lang: UiLanguage,
     relevanceScore?: number,
     sessionTitles?: Map<string, string>,
+    activePersona?: string,
   ) {
     const group = recordToGroup(record)
     const vitality = formatVitality(record, this.config, now, lang)
@@ -266,16 +267,22 @@ export class MemoryWebUiServer {
     const sessionTitle = record.sourceSessionId ? (sessionTitles?.get(record.sourceSessionId) ?? null) : null
     const folderLabel = record.sessionOnly
       ? lang === 'en'
-        ? sessionTitle ? `Chat: ${sessionTitle}` : 'This chat'
-        : sessionTitle ? `对话：${sessionTitle}` : '仅当前对话'
+        ? sessionTitle ? `Session: ${sessionTitle}` : 'This session'
+        : sessionTitle ? `仅会话：${sessionTitle}` : '仅当前会话'
       : isGlobal
         ? lang === 'en'
-          ? 'Global'
-          : '全局通用'
-        : folderNames.get(record.workspaceId) ?? (lang === 'en' ? 'Folder' : '当前文件夹')
+          ? 'All workspaces'
+          : '全部工作区'
+        : folderNames.get(record.workspaceId) ?? (lang === 'en' ? 'Workspace' : '当前工作区')
 
-    const persona = record.personaId !== 'all' ? personas.get(record.personaId) : undefined
-    const personaLabel = persona ? (lang === 'en' ? persona.nameEn : persona.nameZh) : null
+    const currentPersona = activePersona ?? this.service.getActivePersona()
+    let personaLabel: string | null = null
+    if (record.personaId === 'all') {
+      personaLabel = lang === 'en' ? 'All configs' : '全部配置'
+    } else if (record.personaId !== currentPersona) {
+      const persona = personas.get(record.personaId)
+      personaLabel = persona ? (lang === 'en' ? persona.nameEn : persona.nameZh) : null
+    }
 
     const rel = relevanceScore !== undefined ? formatRelevance(relevanceScore, lang) : null
 
@@ -359,14 +366,14 @@ export class MemoryWebUiServer {
         level: 'easy',
         label: lang === 'en' ? 'Light' : '轻',
         percent,
-        description: lang === 'en' ? 'Current context size is light' : '当前常驻内容精简',
+        description: lang === 'en' ? 'Current active context is light' : '当前常驻上下文精简',
       }
     } else if (percent < 85) {
       health = {
         level: 'moderate',
         label: lang === 'en' ? 'Normal' : '适中',
         percent,
-        description: lang === 'en' ? 'Current context size is balanced' : '当前常驻内容适中',
+        description: lang === 'en' ? 'Current active context is balanced' : '当前常驻上下文适中',
       }
     } else {
       health = {
@@ -375,8 +382,8 @@ export class MemoryWebUiServer {
         percent,
         description:
           lang === 'en'
-            ? 'Context is getting full; consider tidying'
-            : '常驻内容较多，建议整理',
+            ? 'Active context is getting full; consider cleaning up'
+            : '常驻上下文较多，建议去重清理',
       }
     }
 
@@ -547,7 +554,7 @@ export class MemoryWebUiServer {
                 : undefined,
         })
         if (!updated) {
-          sendJson(res, 404, { message: lang === 'en' ? 'Chat not found.' : '找不到这条对话记录。' })
+          sendJson(res, 404, { message: lang === 'en' ? 'Session not found.' : '未找到该会话记录。' })
           return
         }
         sendJson(res, 200, { session: updated })
@@ -620,11 +627,11 @@ export class MemoryWebUiServer {
           selectedModel: next,
           message: next
             ? lang === 'en'
-              ? `Model set to: ${next.model}`
-              : `已切换整理模型：${next.model}`
+              ? `Assistant model set to: ${next.model}`
+              : `已切换辅助模型：${next.model}`
             : lang === 'en'
-              ? 'Set to follow active chat model.'
-              : '已设为跟随当前对话模型。',
+              ? 'Set to follow active session model.'
+              : '已设为跟随当前会话模型。',
         })
         return
       }
@@ -642,10 +649,10 @@ export class MemoryWebUiServer {
         const body = await readJsonBody(req)
         const nameZh = typeof body['nameZh'] === 'string' ? body['nameZh'].trim() : ''
         if (!nameZh) {
-          sendJson(res, 400, { message: lang === 'en' ? 'Please enter a name for the mode.' : '请先给新情景起个名字哦。' })
+          sendJson(res, 400, { message: lang === 'en' ? 'Please enter a config name.' : '请先填写配置名称。' })
           return
         }
-        const icon = typeof body['icon'] === 'string' ? body['icon'].trim() : '✨'
+        const icon = typeof body['icon'] === 'string' ? body['icon'].trim() : ''
         const nameEn = typeof body['nameEn'] === 'string' && body['nameEn'].trim() ? body['nameEn'].trim() : nameZh
         const persona = this.service.createPersona({ icon, nameZh, nameEn })
         if (body['activate'] === true) {
@@ -729,7 +736,7 @@ export class MemoryWebUiServer {
             recordHits: false,
           })
           sendJson(res, 200, {
-            items: hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score, sessionTitles)),
+            items: hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score, sessionTitles, activePersona)),
           })
           return
         }
@@ -778,7 +785,7 @@ export class MemoryWebUiServer {
           : records
 
         sendJson(res, 200, {
-          items: filteredRecords.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles)),
+          items: filteredRecords.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles, activePersona)),
         })
         return
       }
@@ -797,12 +804,12 @@ export class MemoryWebUiServer {
         const now = Date.now()
         const personaObj = personas.get(activePersona)
         const activePersonaLabel = personaObj
-          ? `${personaObj.icon} ${lang === 'en' ? personaObj.nameEn : personaObj.nameZh}`
+          ? lang === 'en' ? personaObj.nameEn : personaObj.nameZh
           : activePersona
         const folderLabel = isGlobalOnly
           ? lang === 'en'
-            ? 'Global'
-            : '全局通用'
+            ? 'All workspaces'
+            : '全部工作区'
           : folderNames.get(folderKey) ?? folderKey
 
         if (!this.service.getMasterEnabled()) {
@@ -868,15 +875,15 @@ export class MemoryWebUiServer {
             limit: 6,
             recordHits: false,
           })
-          recalled = hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score, sessionTitles))
+          recalled = hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score, sessionTitles, activePersona))
         }
 
         sendJson(res, 200, {
           activePersonaLabel,
           folderLabel,
           memoryPaused: false,
-          pinnedItems: pinned.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles)),
-          workingItems: working.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles)),
+          pinnedItems: pinned.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles, activePersona)),
+          workingItems: working.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles, activePersona)),
           recalledItems: recalled,
           totalCount: pinned.length + working.length + recalled.length,
         })
@@ -960,8 +967,8 @@ export class MemoryWebUiServer {
           skipped: result.skipped,
           message:
             lang === 'en'
-              ? `✅ Restored ${result.imported} note(s)${result.skipped > 0 ? ` (${result.skipped} skipped)` : ''}!`
-              : `✅ 已成功导入 ${result.imported} 条记忆${result.skipped > 0 ? `（跳过 ${result.skipped} 条重复或无效项）` : ''}！`,
+              ? `Imported ${result.imported} item(s)${result.skipped > 0 ? ` (${result.skipped} skipped)` : ''}.`
+              : `已导入 ${result.imported} 条记忆${result.skipped > 0 ? `（跳过 ${result.skipped} 条重复或无效项）` : ''}。`,
         })
         return
       }
@@ -971,7 +978,7 @@ export class MemoryWebUiServer {
         const content = typeof body['content'] === 'string' ? body['content'].trim() : ''
         if (!content) {
           sendJson(res, 400, {
-            message: lang === 'en' ? 'Please write a short note before saving.' : '请先写一点具体内容再保存哦。',
+            message: lang === 'en' ? 'Content cannot be empty.' : '请先填写内容。',
           })
           return
         }
@@ -1025,7 +1032,7 @@ export class MemoryWebUiServer {
         const folderNames = this.getFolderNameMap(lang)
         const personas = this.getPersonaMap()
         sendJson(res, 201, {
-          item: this.toFriendlyCard(result.record, folderNames, personas, Date.now(), lang),
+          item: this.toFriendlyCard(result.record, folderNames, personas, Date.now(), lang, undefined, undefined, this.service.getActivePersona()),
           privacyNotice,
         })
         return
@@ -1041,13 +1048,13 @@ export class MemoryWebUiServer {
           if (report.merged > 0) parts.push(`merged ${report.merged} duplicate(s)`)
           if (report.archived > 0) parts.push(`archived ${report.archived} stale item(s)`)
           if (report.purged > 0) parts.push(`purged ${report.purged} expired item(s)`)
-          message = parts.length > 0 ? `Tidy complete: ${parts.join(', ')}.` : 'Nothing to tidy.'
+          message = parts.length > 0 ? `Cleanup complete: ${parts.join(', ')}.` : 'Nothing to clean up.'
         } else {
           const parts: string[] = []
           if (report.merged > 0) parts.push(`合并 ${report.merged} 条重复`)
           if (report.archived > 0) parts.push(`归档 ${report.archived} 条过期`)
           if (report.purged > 0) parts.push(`清理 ${report.purged} 条回收站过期项`)
-          message = parts.length > 0 ? `整理完成：${parts.join('，')}。` : '当前没有需要整理的项。'
+          message = parts.length > 0 ? `去重清理完成：${parts.join('，')}。` : '当前无需清理。'
         }
         sendJson(res, 200, { report, message })
         return
@@ -1085,7 +1092,7 @@ export class MemoryWebUiServer {
           }
           const newContent = typeof body['content'] === 'string' ? body['content'].trim() : existing.content
           if (!newContent) {
-            sendJson(res, 400, { message: lang === 'en' ? 'Content cannot be empty.' : '内容不能为空哦。' })
+            sendJson(res, 400, { message: lang === 'en' ? 'Content cannot be empty.' : '内容不能为空。' })
             return
           }
           const newTitle = deriveFriendlyTitle(
@@ -1135,11 +1142,11 @@ export class MemoryWebUiServer {
           const privacyNotice =
             redactionTotal > 0
               ? lang === 'en'
-                ? `🛡️ Secret Shield masked ${redactionTotal} password/key(s) before saving!`
-                : `🛡️ 已自动帮你把修改内容里的 ${redactionTotal} 处密码或密钥打码后再保存！`
+                ? `Masked ${redactionTotal} secret(s) before saving.`
+                : `已将修改内容中的 ${redactionTotal} 处敏感信息脱敏后保存。`
               : null
           sendJson(res, 200, {
-            item: this.toFriendlyCard(resUpdate.record, folderNames, personas, Date.now(), lang),
+            item: this.toFriendlyCard(resUpdate.record, folderNames, personas, Date.now(), lang, undefined, undefined, this.service.getActivePersona()),
             privacyNotice,
           })
           return
@@ -1154,7 +1161,7 @@ export class MemoryWebUiServer {
             return
           }
           sendJson(res, 200, {
-            item: this.toFriendlyCard(updated, folderNames, personas, Date.now(), lang),
+            item: this.toFriendlyCard(updated, folderNames, personas, Date.now(), lang, undefined, undefined, this.service.getActivePersona()),
             message: paused
               ? lang === 'en'
                 ? 'Paused.'
@@ -1181,14 +1188,14 @@ export class MemoryWebUiServer {
             reason: becomingPermanent ? 'Promoted to always-on rule' : 'Moved back to project notes',
           })
           sendJson(res, 200, {
-            item: this.toFriendlyCard(updated.record, folderNames, personas, Date.now(), lang),
+            item: this.toFriendlyCard(updated.record, folderNames, personas, Date.now(), lang, undefined, undefined, this.service.getActivePersona()),
             message: becomingPermanent
               ? lang === 'en'
-                ? 'Pinned to Always-On.'
-                : '已设为必守规矩。'
+                ? 'Moved to Always-On Rules.'
+                : '已设为常驻规则。'
               : lang === 'en'
-                ? 'Moved back to Notes.'
-                : '已移回备忘与待办。',
+                ? 'Moved back to Workspace Notes.'
+                : '已移回工作区备忘。',
           })
           return
         }
@@ -1219,8 +1226,8 @@ export class MemoryWebUiServer {
             return
           }
           sendJson(res, 200, {
-            item: this.toFriendlyCard(restored, folderNames, personas, Date.now(), lang),
-            message: lang === 'en' ? '⏪ Restored the earlier version!' : '⏪ 已帮你恢复成以前那版记忆啦！',
+            item: this.toFriendlyCard(restored, folderNames, personas, Date.now(), lang, undefined, undefined, this.service.getActivePersona()),
+            message: lang === 'en' ? 'Restored the selected version.' : '已恢复为所选版本。',
           })
           return
         }
@@ -1247,7 +1254,7 @@ export class MemoryWebUiServer {
             return
           }
           sendJson(res, 200, {
-            item: this.toFriendlyCard(restored, folderNames, personas, Date.now(), lang),
+            item: this.toFriendlyCard(restored, folderNames, personas, Date.now(), lang, undefined, undefined, this.service.getActivePersona()),
           })
           return
         }
@@ -1263,8 +1270,8 @@ export class MemoryWebUiServer {
           blockedByPrivacy: true,
           message:
             lang === 'en'
-              ? `Privacy Redaction: detected a possible password or secret key${hintEn}. It was not saved. Remove the secret or turn off strict block to mask it automatically.`
-              : `隐私脱敏提醒：检测到疑似密码或密钥${hintZh}，已阻止写入。请移除敏感信息，或关闭“严格拦截”改为自动脱敏。`,
+              ? `Privacy block: detected a possible password or secret key${hintEn}. It was not saved. Remove the secret or turn off blocking to mask it automatically.`
+              : `隐私保护拦截：检测到疑似密码或密钥${hintZh}，已阻止写入。请移除敏感信息，或关闭「检测到敏感信息时直接拦截」改为自动脱敏。`,
         })
         return
       }

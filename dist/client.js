@@ -18,6 +18,20 @@ window.__ModuleLoader__.load({
     var PANEL_ID = 'dsh-memory-cortex'
     var MOUNT_PATH = '/dsh-memory-cortex'
 
+    var HOST_TOKEN_KEYS = [
+      '--dsw-alias-bg-base',
+      '--dsw-alias-bg-layer-1',
+      '--dsw-alias-bg-layer-2',
+      '--dsw-alias-border-l2',
+      '--dsw-alias-border-l3',
+      '--dsw-alias-label-primary',
+      '--dsw-alias-label-secondary',
+      '--dsw-alias-label-tertiary',
+      '--dsw-alias-interactive-bg-hover',
+      '--dsw-alias-state-business-primary',
+      '--dsw-alias-state-error-primary',
+    ]
+
     var mountPrefix = (function () {
       try {
         var p = String((typeof location !== 'undefined' && location.pathname) || '/')
@@ -62,7 +76,23 @@ window.__ModuleLoader__.load({
       return ''
     }
 
-    function MemoryEmbeddedPanel(props) {
+    function readHostTokens() {
+      var out = {}
+      try {
+        if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return out
+        var cs = getComputedStyle(document.documentElement)
+        for (var i = 0; i < HOST_TOKEN_KEYS.length; i++) {
+          var k = HOST_TOKEN_KEYS[i]
+          var v = cs.getPropertyValue(k)
+          if (v && v.trim()) out[k] = v.trim()
+        }
+      } catch (e) {
+        /* ignore */
+      }
+      return out
+    }
+
+    function MemoryEmbeddedPanel() {
       var loadedState = react.useState(false)
       var loaded = loadedState[0]
       var setLoaded = loadedState[1]
@@ -72,22 +102,26 @@ window.__ModuleLoader__.load({
       var query = '?embedded=1' + (theme ? '&theme=' + theme : '')
       var src = resolvePanelUrl(query)
 
+      var sendTheme = function () {
+        try {
+          if (iframeRef.current && iframeRef.current.contentWindow) {
+            iframeRef.current.contentWindow.postMessage(
+              {
+                type: 'dsh-memory-cortex:theme',
+                theme: detectHostTheme(),
+                tokens: readHostTokens(),
+              },
+              typeof location !== 'undefined' ? location.origin : '*',
+            )
+          }
+        } catch (e) {
+          /* ignore */
+        }
+      }
+
       if (typeof react.useEffect === 'function') {
         react.useEffect(function () {
           if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
-          var sendTheme = function () {
-            try {
-              var next = detectHostTheme()
-              if (next && iframeRef.current && iframeRef.current.contentWindow) {
-                iframeRef.current.contentWindow.postMessage(
-                  { type: 'dsh-memory-cortex:theme', theme: next },
-                  typeof location !== 'undefined' ? location.origin : '*',
-                )
-              }
-            } catch (e) {
-              /* ignore */
-            }
-          }
           var observer = new MutationObserver(sendTheme)
           observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] })
           return function () {
@@ -99,9 +133,8 @@ window.__ModuleLoader__.load({
       var containerStyle = {
         position: 'relative',
         width: '100%',
-        height: 'calc(100vh - 150px)',
-        minHeight: '420px',
-        maxHeight: '920px',
+        height: 'calc(100vh - 140px)',
+        minHeight: '480px',
         marginTop: '0',
         overflow: 'hidden',
         borderRadius: '0',
@@ -127,14 +160,14 @@ window.__ModuleLoader__.load({
         alignItems: 'center',
         justifyContent: 'center',
         fontSize: '13px',
-        color: 'var(--dsw-alias-label-tertiary, #71717a)',
+        color: 'var(--dsw-alias-label-tertiary, #717680)',
         pointerEvents: 'none',
       }
 
       return h(
         'div',
         { style: containerStyle },
-        h('div', { style: loadingStyle }, '正在加载记忆管理…'),
+        h('div', { style: loadingStyle }, '正在加载…'),
         h('iframe', {
           ref: iframeRef,
           src: src,
@@ -142,6 +175,7 @@ window.__ModuleLoader__.load({
           style: iframeStyle,
           onLoad: function () {
             setLoaded(true)
+            sendTheme()
           },
         }),
       )
