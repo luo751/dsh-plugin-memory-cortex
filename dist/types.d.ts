@@ -59,6 +59,24 @@ export interface ToolStepRecord {
     readonly summary: string;
     readonly timestamp?: number;
 }
+/** Auto-extracted memory waiting for user confirmation when review-before-save is enabled. */
+export interface PendingMemoryReview {
+    readonly id: string;
+    readonly profile: string;
+    readonly workspaceId: string;
+    readonly tier: MemoryTier;
+    readonly category: MemoryCategory;
+    readonly scope: MemoryScope;
+    readonly personaId: string;
+    readonly title: string;
+    readonly content: string;
+    readonly pitfallTrigger: string | null;
+    readonly pitfallFix: string | null;
+    readonly tags: readonly string[];
+    readonly confidence: number;
+    readonly sourceSessionId: string | null;
+    readonly createdAt: number;
+}
 /** Core persisted memory record. */
 export interface MemoryRecord {
     readonly id: string;
@@ -414,6 +432,16 @@ export interface MemoryCortexApi {
     }>;
     listPendingConflicts(): RuleConflict[];
     resolveRuleConflict(conflictId: string, decision: 'keep_left' | 'keep_right' | 'keep_both'): RuleConflict | null;
+    getReviewBeforeSave(): boolean;
+    setReviewBeforeSave(enabled: boolean): boolean;
+    listPendingReviews(): PendingMemoryReview[];
+    resolvePendingReview(id: string, decision: 'approve' | 'reject'): Promise<{
+        approved: boolean;
+        record?: MemoryRecord;
+    }>;
+    approveAllPendingReviews(): Promise<{
+        approvedCount: number;
+    }>;
     save(input: UpsertMemoryInput): Promise<UpsertMemoryResult>;
     search(options: SearchOptions): Promise<SearchResult[]>;
     correct(params: {
@@ -459,6 +487,7 @@ export interface MemoryCortexApi {
     drainBackgroundTasks(): Promise<void>;
     stats(): StoreStats;
     exportJson(workspaceId?: string): string;
+    exportMarkdown(workspaceId?: string, lang?: UiLanguage): string;
     importJson(jsonText: string): Promise<{
         imported: number;
         skipped: number;

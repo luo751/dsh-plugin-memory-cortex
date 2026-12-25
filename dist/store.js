@@ -97,6 +97,7 @@ export class MemoryStore {
     cachedEngineMode;
     cachedActivePersona;
     cachedUiLanguage;
+    cachedReviewBeforeSave;
     constructor(config, privacy, embedder) {
         this.config = config;
         this.privacy = privacy;
@@ -105,6 +106,7 @@ export class MemoryStore {
         this.cachedEngineMode = config.smart.defaultMode;
         this.cachedActivePersona = 'general';
         this.cachedUiLanguage = 'zh';
+        this.cachedReviewBeforeSave = false;
         if (this.dbPath !== ':memory:') {
             mkdirSync(dirname(this.dbPath), { recursive: true });
         }
@@ -235,6 +237,27 @@ export class MemoryStore {
       CREATE INDEX IF NOT EXISTS idx_conflicts_pending
         ON rule_conflicts (profile, status, created_at DESC);
 
+      CREATE TABLE IF NOT EXISTS pending_reviews (
+        id TEXT PRIMARY KEY,
+        profile TEXT NOT NULL DEFAULT 'default',
+        workspace_id TEXT NOT NULL DEFAULT 'global',
+        tier TEXT NOT NULL DEFAULT 'L2',
+        category TEXT NOT NULL DEFAULT 'experience',
+        scope TEXT NOT NULL DEFAULT 'workspace',
+        persona_id TEXT NOT NULL DEFAULT 'all',
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        pitfall_trigger TEXT,
+        pitfall_fix TEXT,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        confidence REAL NOT NULL DEFAULT 0.78,
+        source_session_id TEXT,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_pending_reviews_profile
+        ON pending_reviews (profile, created_at DESC);
+
       CREATE VIRTUAL TABLE IF NOT EXISTS fts_unicode USING fts5(
         memory_id UNINDEXED,
         title,
@@ -325,6 +348,113 @@ export class MemoryStore {
         if (lang === 'zh' || lang === 'en') {
             this.cachedUiLanguage = lang;
         }
+        const review = this.getSetting('review_before_save');
+        if (typeof review === 'boolean') {
+            this.cachedReviewBeforeSave = review;
+        }
+    }
+    getReviewBeforeSave() {
+        return this.cachedReviewBeforeSave;
+    }
+    setReviewBeforeSave(enabled) {
+        this.cachedReviewBeforeSave = Boolean(enabled);
+        this.setSetting('review_before_save', this.cachedReviewBeforeSave);
+        return this.cachedReviewBeforeSave;
+    }
+    addPendingReview(input) {
+        this.assertOpen();
+        const profile = input.profile ?? this.config.profile;
+        const scope = input.scope ?? 'workspace';
+        const workspaceId = scope === 'global' ? 'global' : (input.workspaceId ?? 'global');
+        const tier = input.tier ?? 'L2';
+        const category = input.category ?? 'experience';
+        const personaId = input.personaId ?? 'all';
+        // Always apply privacy guard before queueing so secrets never sit in review queue
+        const titleSanitized = this.privacy.sanitize(input.title.trim(), 'redact').text;
+        const contentSanitized = this.privacy.sanitize(input.content.trim(), 'redact').text;
+        const triggerSanitized = input.pitfallTrigger ? this.privacy.sanitize(input.pitfallTrigger.trim(), 'redact').text : null;
+        const fixSanitized = input.pitfallFix ? this.privacy.sanitize(input.pitfallFix.trim(), 'redact').text : null;
+        const dup = this.db
+            .prepare('SELECT id FROM pending_reviews WHERE profile = ? AND title = ? AND content = ? LIMIT 1')
+            .get(profile, titleSanitized, contentSanitized);
+        if (dup) {
+            const existing = this.getPendingReviewById(dup.id);
+            if (existing)
+                return existing;
+        }
+        const id = `rev_${randomBytes(6).toString('hex')}`;
+        const now = Date.now();
+        const tags = Array.isArray(input.tags) ? input.tags.filter(t => typeof t === 'string' && t.trim()) : [];
+        const confidence = Math.max(0.1, Math.min(1, input.confidence ?? 0.78));
+        this.db
+            .prepare(`INSERT INTO pending_reviews (
+          id, profile, workspace_id, tier, category, scope, persona_id,
+          title, content, pitfall_trigger, pitfall_fix, tags_json, confidence, source_session_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .run(id, profile, workspaceId, tier, category, scope, personaId, titleSanitized, contentSanitized, triggerSanitized, fixSanitized, JSON.stringify(tags), confidence, input.sourceSessionId ?? null, now);
+        return {
+            id,
+            profile,
+            workspaceId,
+            tier,
+            category,
+            scope,
+            personaId,
+            title: titleSanitized,
+            content: contentSanitized,
+            pitfallTrigger: triggerSanitized,
+            pitfallFix: fixSanitized,
+            tags,
+            confidence,
+            sourceSessionId: input.sourceSessionId ?? null,
+            createdAt: now,
+        };
+    }
+    rowToPendingReview(row) {
+        let tags = [];
+        try {
+            const parsed = JSON.parse(String(row['tags_json'] ?? '[]'));
+            if (Array.isArray(parsed))
+                tags = parsed.filter(t => typeof t === 'string');
+        }
+        catch {
+            tags = [];
+        }
+        return {
+            id: String(row['id']),
+            profile: String(row['profile']),
+            workspaceId: String(row['workspace_id']),
+            tier: String(row['tier']),
+            category: String(row['category']),
+            scope: String(row['scope']),
+            personaId: String(row['persona_id']),
+            title: String(row['title']),
+            content: String(row['content']),
+            pitfallTrigger: row['pitfall_trigger'] != null ? String(row['pitfall_trigger']) : null,
+            pitfallFix: row['pitfall_fix'] != null ? String(row['pitfall_fix']) : null,
+            tags,
+            confidence: Number(row['confidence'] ?? 0.78),
+            sourceSessionId: row['source_session_id'] != null ? String(row['source_session_id']) : null,
+            createdAt: Number(row['created_at']),
+        };
+    }
+    listPendingReviews(profile) {
+        this.assertOpen();
+        const targetProfile = profile ?? this.config.profile;
+        const rows = this.db
+            .prepare('SELECT * FROM pending_reviews WHERE profile = ? ORDER BY created_at DESC LIMIT 100')
+            .all(targetProfile);
+        return rows.map(r => this.rowToPendingReview(r));
+    }
+    getPendingReviewById(id) {
+        this.assertOpen();
+        const row = this.db.prepare('SELECT * FROM pending_reviews WHERE id = ?').get(id);
+        return row ? this.rowToPendingReview(row) : null;
+    }
+    deletePendingReview(id) {
+        this.assertOpen();
+        const res = this.db.prepare('DELETE FROM pending_reviews WHERE id = ?').run(id);
+        return Number(res.changes) > 0;
     }
     getSetting(key) {
         this.assertOpen();

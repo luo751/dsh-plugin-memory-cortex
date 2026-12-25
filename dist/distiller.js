@@ -126,11 +126,12 @@ export class AsyncDistiller {
         }
         const persisted = [];
         // Check for failure -> recovery Pitfall Vaccine trajectory
+        const reviewMode = this.store.getReviewBeforeSave();
         if (this.intelligence) {
             const pitfall = await this.intelligence.extractPitfallVaccine(payload);
             if (pitfall && !this.disposed && !this.store.isClosed) {
                 try {
-                    const pitfallRes = await this.store.upsertMemory({
+                    const pitfallInput = {
                         tier: 'L1',
                         category: 'pitfall',
                         scope: 'workspace',
@@ -147,8 +148,14 @@ export class AsyncDistiller {
                         importance: 1.3,
                         changeReason: 'Auto-extracted from failure-to-recovery trajectory',
                         sourceSessionId: payload.sessionId ?? null,
-                    });
-                    persisted.push(pitfallRes);
+                    };
+                    if (reviewMode) {
+                        this.store.addPendingReview(pitfallInput);
+                    }
+                    else {
+                        const pitfallRes = await this.store.upsertMemory(pitfallInput);
+                        persisted.push(pitfallRes);
+                    }
                 }
                 catch {
                     // Ignore privacy rejection or shutdown
@@ -178,7 +185,7 @@ export class AsyncDistiller {
             if (cand.action === 'skip' || this.disposed || this.store.isClosed)
                 continue;
             try {
-                const res = await this.store.upsertMemory({
+                const candInput = {
                     tier: cand.tier,
                     category: cand.category,
                     scope: cand.scope,
@@ -193,10 +200,16 @@ export class AsyncDistiller {
                     confidence: cand.confidence,
                     changeReason: cand.reason ?? 'Async turn distillation',
                     sourceSessionId: payload.sessionId ?? null,
-                });
-                persisted.push(res);
-                if (this.intelligence && res.outcome === 'created') {
-                    await this.intelligence.detectRuleClashes(res.record);
+                };
+                if (reviewMode) {
+                    this.store.addPendingReview(candInput);
+                }
+                else {
+                    const res = await this.store.upsertMemory(candInput);
+                    persisted.push(res);
+                    if (this.intelligence && res.outcome === 'created') {
+                        await this.intelligence.detectRuleClashes(res.record);
+                    }
                 }
             }
             catch {

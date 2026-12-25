@@ -37,6 +37,20 @@ function formatDisplayFolderName(rawName: string, lang: UiLanguage): string {
   return rawName
 }
 
+function filterVisibleTags(tags: readonly string[]): string[] {
+  return tags.filter(t => t && !t.startsWith('auto-') && t !== 'habit-observed')
+}
+
+function parseInputTags(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return [...new Set(raw.filter((t): t is string => typeof t === 'string').map(t => t.trim()).filter(Boolean))].slice(0, 8)
+  }
+  if (typeof raw === 'string') {
+    return [...new Set(raw.split(/[,，\s]+/).map(t => t.trim()).filter(Boolean))].slice(0, 8)
+  }
+  return []
+}
+
 function groupLabel(group: FriendlyGroup, lang: UiLanguage): string {
   if (lang === 'en') {
     if (group === 'permanent') return '📌 Always-On Rule'
@@ -264,6 +278,7 @@ export class MemoryWebUiServer {
       preventedCount: record.preventedCount,
       personaId: record.personaId,
       personaLabel,
+      tags: filterVisibleTags(record.tags),
       isGlobal,
       scopeLabel: folderLabel,
       vitalityKind: vitality.kind,
@@ -370,6 +385,33 @@ export class MemoryWebUiServer {
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
 
+    const tagCounts = new Map<string, number>()
+    for (const r of [...permanent, ...project, ...experience, ...pitfalls]) {
+      for (const tag of filterVisibleTags(r.tags)) {
+        tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
+      }
+    }
+    const topTags = [...tagCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 12)
+      .map(([tag, count]) => ({ tag, count }))
+
+    const pendingReviews = this.service.listPendingReviews().map(r => {
+      const grp: FriendlyGroup =
+        r.category === 'pitfall' ? 'pitfalls' : r.tier === 'L0' ? 'permanent' : r.tier === 'L1' ? 'project' : 'experience'
+      return {
+        id: r.id,
+        group: grp,
+        groupLabel: groupLabel(grp, lang),
+        title: humanizeMaskedText(r.title, lang),
+        content: humanizeMaskedText(r.content, lang),
+        pitfallTrigger: r.pitfallTrigger ? humanizeMaskedText(r.pitfallTrigger, lang) : null,
+        pitfallFix: r.pitfallFix ? humanizeMaskedText(r.pitfallFix, lang) : null,
+        tags: filterVisibleTags(r.tags),
+        createdAt: r.createdAt,
+      }
+    })
+
     return {
       currentFolderKey: isGlobalOnly ? 'global' : folderKey,
       folders,
@@ -377,6 +419,7 @@ export class MemoryWebUiServer {
       activePersona,
       engineMode: this.service.getEngineMode(),
       uiLanguage: this.service.getUiLanguage(),
+      reviewBeforeSave: this.service.getReviewBeforeSave(),
       health,
       counts: {
         permanent: permanent.length,
@@ -390,6 +433,8 @@ export class MemoryWebUiServer {
         strictBlock: privacy.mode === 'reject',
         totalRedactions: privacy.totalRedactions,
       },
+      topTags,
+      pendingReviews,
       pendingHabits,
       pendingConflicts,
     }
@@ -550,8 +595,160 @@ export class MemoryWebUiServer {
             .filter(r => r.category !== 'pitfall')
         }
 
+        const tagFilter = (parsedUrl.searchParams.get('tag') ?? '').trim()
+        const filteredRecords = tagFilter
+          ? records.filter(r => r.tags.some(t => t.toLowerCase() === tagFilter.toLowerCase()))
+          : records
+
         sendJson(res, 200, {
-          items: records.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang)),
+          items: filteredRecords.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang)),
+        })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/api/preview') {
+        const folderKey = this.resolveFolderKey(parsedUrl.searchParams.get('folder'))
+        const q = (parsedUrl.searchParams.get('q') ?? '').trim()
+        const isGlobalOnly = folderKey === 'global'
+        const activePersona = this.service.getActivePersona()
+        const folderNames = this.getFolderNameMap(lang)
+        const personas = this.getPersonaMap()
+        const now = Date.now()
+        const personaObj = personas.get(activePersona)
+        const activePersonaLabel = personaObj
+          ? `${personaObj.icon} ${lang === 'en' ? personaObj.nameEn : personaObj.nameZh}`
+          : activePersona
+        const folderLabel = isGlobalOnly
+          ? lang === 'en'
+            ? '🌍 All Chats'
+            : '🌍 所有对话通用'
+          : `📂 ${folderNames.get(folderKey) ?? folderKey}`
+
+        const pinned = this.service
+          .list({
+            workspaceId: isGlobalOnly ? undefined : folderKey,
+            personaId: activePersona,
+            tier: 'L0',
+            status: 'active',
+            scope: isGlobalOnly ? 'global' : 'all',
+            limit: 50,
+          })
+          .filter(r => r.category !== 'pitfall')
+        const working = this.service
+          .list({
+            workspaceId: isGlobalOnly ? undefined : folderKey,
+            personaId: activePersona,
+            tier: 'L1',
+            status: 'active',
+            scope: isGlobalOnly ? 'global' : 'all',
+            limit: 50,
+          })
+          .filter(r => r.category !== 'pitfall')
+
+        let recalled: ReturnType<MemoryWebUiServer['toFriendlyCard']>[] = []
+        if (q.length > 0) {
+          const hits = await this.service.search({
+            query: q,
+            workspaceId: isGlobalOnly ? undefined : folderKey,
+            personaId: activePersona,
+            tiers: ['L1', 'L2'],
+            scope: isGlobalOnly ? 'global' : 'all',
+            limit: 6,
+            recordHits: false,
+          })
+          recalled = hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score))
+        }
+
+        sendJson(res, 200, {
+          activePersonaLabel,
+          folderLabel,
+          pinnedItems: pinned.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang)),
+          workingItems: working.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang)),
+          recalledItems: recalled,
+          totalCount: pinned.length + working.length + recalled.length,
+        })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/review-setting') {
+        const body = await readJsonBody(req)
+        const enabled = this.service.setReviewBeforeSave(Boolean(body['enabled']))
+        sendJson(res, 200, { reviewBeforeSave: enabled })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/reviews/approve-all') {
+        const result = await this.service.approveAllPendingReviews()
+        sendJson(res, 200, {
+          approvedCount: result.approvedCount,
+          message:
+            lang === 'en'
+              ? `✅ Saved all ${result.approvedCount} note(s)!`
+              : `✅ 已全部记住 ${result.approvedCount} 条新内容！`,
+        })
+        return
+      }
+
+      const reviewMatch = pathname.match(/^\/api\/reviews\/([^/]+)\/resolve$/)
+      if (method === 'POST' && reviewMatch) {
+        const reviewId = decodeURIComponent(reviewMatch[1]!)
+        const body = await readJsonBody(req)
+        const decision = body['decision'] === 'approve' ? 'approve' : 'reject'
+        const resReview = await this.service.resolvePendingReview(reviewId, decision)
+        sendJson(res, 200, {
+          approved: resReview.approved,
+          message: resReview.approved
+            ? lang === 'en'
+              ? '✅ Saved to your memories!'
+              : '✅ 已同意并记住这条内容！'
+            : lang === 'en'
+              ? '🙈 Skipped this note.'
+              : '🙈 已忽略这条建议。',
+        })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/api/export') {
+        const format = parsedUrl.searchParams.get('format') === 'md' ? 'md' : 'json'
+        const folderKey = this.resolveFolderKey(parsedUrl.searchParams.get('folder'))
+        const wsArg = folderKey === 'global' ? 'global' : folderKey
+        if (format === 'md') {
+          const md = this.service.exportMarkdown(wsArg, lang)
+          res.writeHead(200, {
+            'Content-Type': 'text/markdown; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="ai-memory-notes.md"',
+            'Cache-Control': 'no-store',
+          })
+          res.end(md)
+          return
+        }
+        const json = this.service.exportJson(wsArg)
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="memory-cortex-backup.json"',
+          'Cache-Control': 'no-store',
+        })
+        res.end(json)
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/import') {
+        const body = await readJsonBody(req)
+        const jsonText = typeof body['jsonText'] === 'string' ? body['jsonText'] : ''
+        if (!jsonText.trim()) {
+          sendJson(res, 400, {
+            message: lang === 'en' ? 'Backup file is empty.' : '备份文件是空的，请重新选择。',
+          })
+          return
+        }
+        const result = await this.service.importJson(jsonText)
+        sendJson(res, 200, {
+          imported: result.imported,
+          skipped: result.skipped,
+          message:
+            lang === 'en'
+              ? `✅ Restored ${result.imported} note(s)${result.skipped > 0 ? ` (${result.skipped} skipped)` : ''}!`
+              : `✅ 已成功导入 ${result.imported} 条记忆${result.skipped > 0 ? `（跳过 ${result.skipped} 条重复或无效项）` : ''}！`,
         })
         return
       }
@@ -579,6 +776,8 @@ export class MemoryWebUiServer {
         const personaId = typeof body['personaId'] === 'string' && body['personaId'].trim() ? body['personaId'].trim() : 'all'
         const category = isPitfall ? 'pitfall' : tier === 'L0' ? 'rule' : tier === 'L1' ? 'decision' : 'experience'
 
+        const tags = parseInputTags(body['tags'])
+
         const result = await this.service.save({
           title,
           content,
@@ -589,6 +788,7 @@ export class MemoryWebUiServer {
           personaId,
           pitfallTrigger: isPitfall ? pitfallTrigger : null,
           pitfallFix: isPitfall ? pitfallFix : null,
+          tags,
           confidence: tier === 'L0' ? 1.0 : 0.85,
           importance: tier === 'L0' ? 2.0 : 1.0,
         })
@@ -686,6 +886,7 @@ export class MemoryWebUiServer {
             newPersonaId,
             newPitfallTrigger: typeof body['pitfallTrigger'] === 'string' ? body['pitfallTrigger'] : undefined,
             newPitfallFix: typeof body['pitfallFix'] === 'string' ? body['pitfallFix'] : undefined,
+            tags: body['tags'] !== undefined ? parseInputTags(body['tags']) : undefined,
             workspaceId:
               newScope === 'global'
                 ? 'global'

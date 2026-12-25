@@ -5,7 +5,7 @@ import { PromptInjector } from './injector.js';
 import { IntelligenceEngine } from './intelligence.js';
 import { PrivacyGuard } from './privacy.js';
 import { MemoryStore } from './store.js';
-import type { DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare const name = "memory-cortex";
 export { Config } from './config.js';
 export { computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
@@ -62,6 +62,16 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     }>;
     listPendingConflicts(): RuleConflict[];
     resolveRuleConflict(conflictId: string, decision: 'keep_left' | 'keep_right' | 'keep_both'): RuleConflict | null;
+    getReviewBeforeSave(): boolean;
+    setReviewBeforeSave(enabled: boolean): boolean;
+    listPendingReviews(): PendingMemoryReview[];
+    resolvePendingReview(id: string, decision: 'approve' | 'reject'): Promise<{
+        approved: boolean;
+        record?: MemoryRecord;
+    }>;
+    approveAllPendingReviews(): Promise<{
+        approvedCount: number;
+    }>;
     save(input: UpsertMemoryInput): Promise<UpsertMemoryResult>;
     search(options: SearchOptions): Promise<SearchResult[]>;
     correct(params: {
@@ -107,6 +117,7 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     drainBackgroundTasks(): Promise<void>;
     stats(): StoreStats;
     exportJson(workspaceId?: string): string;
+    exportMarkdown(workspaceId?: string, lang?: UiLanguage): string;
     importJson(jsonText: string): Promise<{
         imported: number;
         skipped: number;

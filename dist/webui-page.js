@@ -621,6 +621,255 @@ export function renderWebUiHtml(initialLang = 'zh') {
       transition: all 0.25s ease; z-index: 100; max-width: 90vw; text-align: center;
     }
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    /* ===== v1.2.0 Visual Polish & New Feature Styles ===== */
+    .brand-icon {
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.24), rgba(217, 119, 6, 0.08));
+      border: 1px solid rgba(217, 119, 6, 0.22);
+      box-shadow: 0 4px 14px rgba(217, 119, 6, 0.14);
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+      border-color: transparent;
+      color: #ffffff;
+      box-shadow: 0 4px 12px rgba(217, 119, 6, 0.26);
+    }
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #fbbf24, #b45309);
+      transform: translateY(-1px);
+      box-shadow: 0 6px 16px rgba(217, 119, 6, 0.34);
+    }
+    .panel-card {
+      box-shadow: var(--shadow-sm), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+      transition: border-color 160ms ease, box-shadow 160ms ease;
+    }
+    .panel-card:hover {
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-md);
+    }
+    .tabs .tab-btn {
+      position: relative;
+      overflow: hidden;
+      transition: transform 150ms ease, border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
+    }
+    .tabs .tab-btn::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      height: 3px;
+      background: transparent;
+      transition: background 180ms ease;
+    }
+    .tabs .tab-btn[data-group="permanent"].active::before { background: #d97706; }
+    .tabs .tab-btn[data-group="project"].active::before { background: #2563eb; }
+    .tabs .tab-btn[data-group="experience"].active::before { background: #7c3aed; }
+    .tabs .tab-btn[data-group="pitfalls"].active::before { background: #059669; }
+    .tabs .tab-btn[data-group="trash"].active::before { background: #78716c; }
+    .tabs .tab-btn:hover { transform: translateY(-1px); }
+
+    .memory-card {
+      position: relative;
+      border-left: 3.5px solid var(--accent);
+      transition: transform 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
+    }
+    .memory-card[data-group="project"] { border-left-color: var(--blue); }
+    .memory-card[data-group="experience"] { border-left-color: var(--purple); }
+    .memory-card[data-group="pitfalls"] { border-left-color: var(--green); }
+    .memory-card:hover {
+      transform: translateY(-1px);
+      box-shadow: var(--shadow-md);
+    }
+
+    .modal-backdrop {
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    .modal {
+      animation: cortexModalIn 160ms ease-out;
+    }
+    @keyframes cortexModalIn {
+      from { opacity: 0; transform: scale(0.97) translateY(6px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+
+    .review-banner {
+      background: var(--blue-bg);
+      border: 1px solid rgba(37, 99, 235, 0.28);
+      color: var(--text);
+    }
+    .review-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .view-seg {
+      display: inline-flex;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 3px;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .view-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: 9px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+    }
+    .view-btn.active {
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+    }
+    .tag-strip {
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin: -4px 0 14px;
+    }
+    .tag-strip.visible { display: flex; }
+    .tag-chip {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      border-radius: 999px;
+      padding: 4px 11px;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 140ms ease;
+    }
+    .tag-chip:hover { border-color: var(--border-strong); color: var(--text); }
+    .tag-chip.active {
+      background: var(--accent-bg);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .card-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 8px;
+    }
+    .card-tag-pill {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--text-muted);
+      border-radius: 999px;
+      padding: 1px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .card-tag-pill:hover { color: var(--accent); border-color: var(--accent); }
+
+    /* Timeline layout */
+    .timeline-group {
+      margin-bottom: 18px;
+    }
+    .timeline-date {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-muted);
+      margin: 0 0 10px 4px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .timeline-rail {
+      border-left: 2px solid var(--border-strong);
+      margin-left: 10px;
+      padding-left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .timeline-item {
+      position: relative;
+    }
+    .timeline-dot {
+      position: absolute;
+      left: -22px;
+      top: 18px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid var(--bg);
+      box-shadow: 0 0 0 1px var(--border-strong);
+    }
+    .timeline-dot[data-group="project"] { background: var(--blue); }
+    .timeline-dot[data-group="experience"] { background: var(--purple); }
+    .timeline-dot[data-group="pitfalls"] { background: var(--green); }
+
+    /* Preview & Backup modals */
+    .preview-section {
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+    .preview-section h4 {
+      margin: 0 0 8px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .preview-mini-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      margin-bottom: 6px;
+      font-size: 12.5px;
+    }
+    .preview-mini-item:last-child { margin-bottom: 0; }
+    .backup-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .review-card {
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      margin-bottom: 10px;
+    }
+    .review-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .review-card-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      justify-content: flex-end;
+    }
   </style>
 </head>
 <body>
@@ -636,6 +885,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
       </div>
       <div class="top-actions">
         <select id="folderSelect" class="folder-select"><option value="global">${t['scopeGlobal']}</option></select>
+        <button id="previewAiBtn" class="btn">${t['previewAiBtn']}</button>
+        <button id="backupBtn" class="btn">${t['backupBtn']}</button>
         <button id="langToggle" class="btn lang-btn">${t['langSwitchBtn']}</button>
         <button id="themeToggle" class="btn icon-btn">🌓</button>
         <button id="openAddBtn" class="btn btn-primary">${t['addBtn']}</button>
@@ -692,10 +943,19 @@ export function renderWebUiHtml(initialLang = 'zh') {
             <span id="shieldStrictLabel">${t['shieldStrictLabel']}</span>
           </label>
         </div>
+        <label class="review-row">
+          <input type="checkbox" id="reviewBeforeSaveToggle" />
+          <span id="reviewToggleLabel">${t['reviewToggleLabel']}</span>
+        </label>
       </div>
     </section>
 
     <!-- Auto-Hiding Smart Banners (Zero space when empty!) -->
+    <div id="reviewBanner" class="smart-banner review-banner">
+      <strong id="reviewBannerText"></strong>
+      <button type="button" class="btn btn-primary btn-sm" id="reviewOpenBtn">${t['reviewBannerAction']}</button>
+    </div>
+
     <div id="clashBanner" class="smart-banner clash-banner">
       <strong id="clashBannerText"></strong>
       <button type="button" class="btn btn-sm btn-danger" id="clashOpenBtn">${t['clashBannerAction']}</button>
@@ -709,15 +969,20 @@ export function renderWebUiHtml(initialLang = 'zh') {
       </div>
     </div>
 
-    <!-- Search & Tidy Bar -->
+    <!-- Search, View Toggle & Tidy Bar -->
     <section class="search-bar-wrap">
       <div class="search-box">
         <span class="search-icon">🔍</span>
         <input id="searchInput" class="search-input" type="text" placeholder="${t['searchPlaceholder']}" autocomplete="off" />
         <button id="searchClear" class="search-clear">✕</button>
       </div>
+      <div class="view-seg">
+        <button type="button" id="viewCardsBtn" class="view-btn active">${t['viewCards']}</button>
+        <button type="button" id="viewTimelineBtn" class="view-btn">${t['viewTimeline']}</button>
+      </div>
       <button id="tidyBtn" class="btn">${t['tidyBtn']}</button>
     </section>
+    <div id="tagFilterStrip" class="tag-strip"></div>
 
     <!-- 5 Category Tabs -->
     <nav class="tabs" id="tabBar">
@@ -780,6 +1045,10 @@ export function renderWebUiHtml(initialLang = 'zh') {
       <div class="form-group">
         <label class="form-label"><span id="fieldTitleLabel">${t['fieldTitleLabel']}</span><span class="form-hint" id="fieldTitleHint">${t['fieldTitleHint']}</span></label>
         <input id="inputTitle" class="form-input" type="text" />
+      </div>
+      <div class="form-group">
+        <label class="form-label" id="fieldTagsLabel">${t['fieldTagsLabel']}</label>
+        <input id="inputTags" class="form-input" type="text" placeholder="${t['fieldTagsPlaceholder']}" />
       </div>
 
       <div id="pitfallFieldsWrap" style="display:none;">
@@ -856,6 +1125,57 @@ export function renderWebUiHtml(initialLang = 'zh') {
     </div>
   </div>
 
+  <!-- Preview AI View Modal -->
+  <div class="modal-backdrop" id="previewModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2 id="previewModalTitle">${t['previewModalTitle']}</h2>
+        <button class="btn btn-soft btn-sm" id="closePreviewBtn">${t['closeBtn']}</button>
+      </div>
+      <p id="previewModalDesc" style="margin:0 0 12px;font-size:13px;color:var(--text-secondary);">${t['previewModalDesc']}</p>
+      <div class="form-group">
+        <label class="form-label" id="previewTestLabel">${t['previewTestLabel']}</label>
+        <div style="display:flex;gap:8px;">
+          <input id="previewQueryInput" class="form-input" type="text" placeholder="${t['previewTestPlaceholder']}" />
+          <button type="button" class="btn btn-primary" id="previewTestBtn">${t['previewTestBtn']}</button>
+        </div>
+      </div>
+      <div id="previewContent"></div>
+    </div>
+  </div>
+
+  <!-- Pending Review Queue Modal -->
+  <div class="modal-backdrop" id="reviewModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2 id="reviewModalTitle">${t['reviewModalTitle']}</h2>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-primary btn-sm" id="reviewApproveAllBtn">${t['reviewApproveAll']}</button>
+          <button class="btn btn-soft btn-sm" id="closeReviewBtn">${t['closeBtn']}</button>
+        </div>
+      </div>
+      <p id="reviewModalDesc" style="margin:0 0 12px;font-size:13px;color:var(--text-secondary);">${t['reviewModalDesc']}</p>
+      <div id="reviewContent"></div>
+    </div>
+  </div>
+
+  <!-- Backup & Restore Modal -->
+  <div class="modal-backdrop" id="backupModal">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-header">
+        <h2 id="backupModalTitle">${t['backupModalTitle']}</h2>
+        <button class="btn btn-soft btn-sm" id="closeBackupBtn">${t['closeBtn']}</button>
+      </div>
+      <p id="backupModalDesc" style="margin:0 0 12px;font-size:13px;color:var(--text-secondary);">${t['backupModalDesc']}</p>
+      <div class="backup-grid">
+        <button type="button" class="btn btn-primary" id="exportJsonBtn">${t['exportJsonBtn']}</button>
+        <button type="button" class="btn" id="exportMdBtn">${t['exportMdBtn']}</button>
+        <button type="button" class="btn btn-soft" id="importJsonBtn">${t['importJsonBtn']}</button>
+        <input id="importFileInput" type="file" accept=".json,application/json" style="display:none;" />
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
@@ -866,6 +1186,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
       lang: storedLang === 'en' ? 'en' : 'zh',
       activeGroup: 'permanent',
       activeFolder: '',
+      activeTag: '',
+      viewMode: 'cards',
       query: '',
       editingId: null,
       selectedModalGroup: 'permanent',
@@ -925,12 +1247,32 @@ export function renderWebUiHtml(initialLang = 'zh') {
         'fieldScopeLabel','fieldPersonaLabel','fieldTitleLabel','fieldTitleHint',
         'fieldTriggerLabel','fieldFixLabel','fieldContentLabel','quickExamplesLabel',
         'historyModalTitle','historyModalDesc','clashModalTitle','clashModalDesc',
-        'personaModalTitle','personaIconLabel','personaNameLabel'
+        'personaModalTitle','personaIconLabel','personaNameLabel',
+        'reviewToggleLabel','reviewModalTitle','reviewModalDesc',
+        'previewModalTitle','previewModalDesc','previewTestLabel',
+        'fieldTagsLabel','backupModalTitle','backupModalDesc'
       ];
       for (const id of ids) {
         const el = $(id);
         if (el) el.textContent = tr(id);
       }
+      $('previewAiBtn').textContent = tr('previewAiBtn');
+      $('previewAiBtn').title = tr('previewAiBtnTitle');
+      $('backupBtn').textContent = tr('backupBtn');
+      $('backupBtn').title = tr('backupBtnTitle');
+      $('reviewOpenBtn').textContent = tr('reviewBannerAction');
+      $('reviewApproveAllBtn').textContent = tr('reviewApproveAll');
+      $('closeReviewBtn').textContent = tr('closeBtn');
+      $('closePreviewBtn').textContent = tr('closeBtn');
+      $('previewTestBtn').textContent = tr('previewTestBtn');
+      $('previewQueryInput').placeholder = tr('previewTestPlaceholder');
+      $('closeBackupBtn').textContent = tr('closeBtn');
+      $('exportJsonBtn').textContent = tr('exportJsonBtn');
+      $('exportMdBtn').textContent = tr('exportMdBtn');
+      $('importJsonBtn').textContent = tr('importJsonBtn');
+      $('viewCardsBtn').textContent = tr('viewCards');
+      $('viewTimelineBtn').textContent = tr('viewTimeline');
+      $('inputTags').placeholder = tr('fieldTagsPlaceholder');
       $('langToggle').textContent = tr('langSwitchBtn');
       $('langToggle').title = tr('langSwitchTitle');
       $('themeToggle').title = tr('themeToggleTitle');
@@ -1084,6 +1426,32 @@ export function renderWebUiHtml(initialLang = 'zh') {
         habitEl.classList.remove('visible');
       }
 
+      // Review before auto-save toggle & auto-hiding banner
+      $('reviewBeforeSaveToggle').checked = Boolean(ov.reviewBeforeSave);
+      const reviews = ov.pendingReviews || [];
+      const reviewEl = $('reviewBanner');
+      if (reviews.length > 0) {
+        $('reviewBannerText').textContent = tr('reviewBannerPrefix') + reviews.length + tr('reviewBannerSuffix');
+        reviewEl.classList.add('visible');
+      } else {
+        reviewEl.classList.remove('visible');
+      }
+
+      // Tag filter strip (hidden when there are no tags)
+      const topTags = ov.topTags || [];
+      const strip = $('tagFilterStrip');
+      if (topTags.length > 0 && state.activeGroup !== 'trash') {
+        const chips = ['<button type="button" class="tag-chip' + (!state.activeTag ? ' active' : '') + '" onclick="filterByTag(\\'\\')">' + escapeHtml(tr('allTags')) + '</button>'];
+        for (const t of topTags) {
+          const active = state.activeTag.toLowerCase() === t.tag.toLowerCase() ? ' active' : '';
+          chips.push('<button type="button" class="tag-chip' + active + '" onclick="filterByTag(\\'' + escapeHtml(t.tag) + '\\')">#' + escapeHtml(t.tag) + ' (' + t.count + ')</button>');
+        }
+        strip.innerHTML = chips.join('');
+        strip.classList.add('visible');
+      } else {
+        strip.classList.remove('visible');
+      }
+
       // Tab counts
       $('count-permanent').textContent = String(ov.counts.permanent);
       $('count-project').textContent = String(ov.counts.project);
@@ -1097,9 +1465,89 @@ export function renderWebUiHtml(initialLang = 'zh') {
       params.set('folder', state.activeFolder || 'global');
       params.set('group', state.activeGroup);
       if (state.query.trim()) params.set('q', state.query.trim());
+      if (state.activeTag.trim()) params.set('tag', state.activeTag.trim());
       const data = await api('/api/memories?' + params.toString());
       state.items = data.items || [];
       renderCards();
+    }
+
+    function timeBucketLabel(ts) {
+      const now = new Date();
+      const d = new Date(ts || 0);
+      const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const startYesterday = startToday - 86400000;
+      const startWeek = startToday - 6 * 86400000;
+      const t = d.getTime();
+      if (t >= startToday) return tr('timeToday');
+      if (t >= startYesterday) return tr('timeYesterday');
+      if (t >= startWeek) return tr('timeThisWeek');
+      return tr('timeEarlier');
+    }
+
+    function buildCardHtml(item) {
+      const vitalityClass = item.vitalityKind === 'hot' ? 'pill-hot' : (item.vitalityKind === 'fading' ? 'pill-fading' : 'pill-normal');
+      const relevanceHtml = item.relevanceLabel
+        ? '<span class="pill ' + (item.relevanceHigh ? 'pill-match-high' : 'pill-match-mid') + '">' + escapeHtml(item.relevanceLabel) + '</span>'
+        : '';
+      const historyHtml = item.updateCount > 0 && state.activeGroup !== 'trash'
+        ? '<button type="button" class="pill pill-history" onclick="openHistoryModal(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('historyBadgePrefix') + item.updateCount + tr('historyBadgeSuffix')) + '</button>'
+        : '';
+      const preventedHtml = item.group === 'pitfalls'
+        ? '<span class="pill pill-shield">' + escapeHtml(tr('pitfallSavedPrefix') + item.preventedCount + tr('pitfallSavedSuffix')) + '</span>'
+        : '';
+      const personaBadge = item.personaLabel ? '<span class="pill">' + escapeHtml(item.personaLabel) + '</span>' : '';
+      const tagsHtml = (item.tags && item.tags.length > 0)
+        ? '<div class="card-tags">' + item.tags.map(tg => '<button type="button" class="card-tag-pill" onclick="filterByTag(\\'' + escapeHtml(tg) + '\\')">#' + escapeHtml(tg) + '</button>').join('') + '</div>'
+        : '';
+
+      let bodyHtml = '';
+      if (item.group === 'pitfalls' && item.pitfallTrigger && item.pitfallFix) {
+        bodyHtml =
+          '<div class="pitfall-grid">' +
+            '<div class="pitfall-box pitfall-warn"><div class="pitfall-label">' + escapeHtml(tr('pitfallAvoidLabel')) + '</div><div>' + highlightText(item.pitfallTrigger, state.query) + '</div></div>' +
+            '<div class="pitfall-box pitfall-fix"><div class="pitfall-label">' + escapeHtml(tr('pitfallDoLabel')) + '</div><div>' + highlightText(item.pitfallFix, state.query) + '</div></div>' +
+          '</div>';
+      } else {
+        bodyHtml = '<p class="card-content">' + highlightText(item.content, state.query) + '</p>';
+      }
+
+      let actionsHtml = '';
+      if (state.activeGroup === 'trash') {
+        actionsHtml =
+          '<button class="btn btn-primary btn-sm" onclick="restoreItem(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('btnRestore')) + '</button>' +
+          '<button class="btn btn-danger btn-sm" onclick="purgeItem(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('btnPurge')) + '</button>';
+      } else {
+        const pinBtnText = item.group === 'permanent' ? tr('btnUnpin') : tr('btnPin');
+        const pinBtn = item.group === 'pitfalls' ? '' : '<button class="btn btn-soft btn-sm" onclick="togglePin(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(pinBtnText) + '</button>';
+        actionsHtml =
+          '<button class="btn btn-soft btn-sm" onclick="openEditModal(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('btnEdit')) + '</button>' +
+          pinBtn +
+          '<button class="btn btn-danger btn-sm" onclick="deleteItem(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('btnDelete')) + '</button>';
+      }
+
+      return (
+        '<article class="memory-card" data-group="' + escapeHtml(item.group) + '">' +
+          '<div class="card-top">' +
+            '<div class="card-title-row">' +
+              '<h3 class="card-title">' + highlightText(item.title, state.query) + '</h3>' +
+              relevanceHtml +
+              preventedHtml +
+              personaBadge +
+              '<span class="pill ' + vitalityClass + '">' + escapeHtml(item.vitalityLabel) + '</span>' +
+            '</div>' +
+            historyHtml +
+          '</div>' +
+          bodyHtml +
+          tagsHtml +
+          '<div class="card-footer">' +
+            '<div class="card-meta">' +
+              '<span>' + escapeHtml(item.scopeLabel) + '</span>' +
+              '<span>' + escapeHtml(tr('updatedAtPrefix')) + formatTime(item.updatedAt) + '</span>' +
+            '</div>' +
+            '<div class="card-actions">' + actionsHtml + '</div>' +
+          '</div>' +
+        '</article>'
+      );
     }
 
     function renderCards() {
@@ -1140,67 +1588,30 @@ export function renderWebUiHtml(initialLang = 'zh') {
         return;
       }
 
-      container.innerHTML = state.items.map(item => {
-        const vitalityClass = item.vitalityKind === 'hot' ? 'pill-hot' : (item.vitalityKind === 'fading' ? 'pill-fading' : 'pill-normal');
-        const relevanceHtml = item.relevanceLabel
-          ? '<span class="pill ' + (item.relevanceHigh ? 'pill-match-high' : 'pill-match-mid') + '">' + escapeHtml(item.relevanceLabel) + '</span>'
-          : '';
-        const historyHtml = item.updateCount > 0 && state.activeGroup !== 'trash'
-          ? '<button type="button" class="pill pill-history" onclick="openHistoryModal(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('historyBadgePrefix') + item.updateCount + tr('historyBadgeSuffix')) + '</button>'
-          : '';
-        const preventedHtml = item.group === 'pitfalls'
-          ? '<span class="pill pill-shield">' + escapeHtml(tr('pitfallSavedPrefix') + item.preventedCount + tr('pitfallSavedSuffix')) + '</span>'
-          : '';
-        const personaBadge = item.personaLabel ? '<span class="pill">' + escapeHtml(item.personaLabel) + '</span>' : '';
-
-        let bodyHtml = '';
-        if (item.group === 'pitfalls' && item.pitfallTrigger && item.pitfallFix) {
-          bodyHtml =
-            '<div class="pitfall-grid">' +
-              '<div class="pitfall-box pitfall-warn"><div class="pitfall-label">' + escapeHtml(tr('pitfallAvoidLabel')) + '</div><div>' + highlightText(item.pitfallTrigger, state.query) + '</div></div>' +
-              '<div class="pitfall-box pitfall-fix"><div class="pitfall-label">' + escapeHtml(tr('pitfallDoLabel')) + '</div><div>' + highlightText(item.pitfallFix, state.query) + '</div></div>' +
-            '</div>';
-        } else {
-          bodyHtml = '<p class="card-content">' + highlightText(item.content, state.query) + '</p>';
+      if (state.viewMode === 'timeline') {
+        const groups = new Map();
+        const sorted = [...state.items].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        for (const item of sorted) {
+          const label = timeBucketLabel(item.updatedAt);
+          if (!groups.has(label)) groups.set(label, []);
+          groups.get(label).push(item);
         }
-
-        let actionsHtml = '';
-        if (state.activeGroup === 'trash') {
-          actionsHtml =
-            '<button class="btn btn-primary btn-sm" onclick="restoreItem(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('btnRestore')) + '</button>' +
-            '<button class="btn btn-danger btn-sm" onclick="purgeItem(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('btnPurge')) + '</button>';
-        } else {
-          const pinBtnText = item.group === 'permanent' ? tr('btnUnpin') : tr('btnPin');
-          const pinBtn = item.group === 'pitfalls' ? '' : '<button class="btn btn-soft btn-sm" onclick="togglePin(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(pinBtnText) + '</button>';
-          actionsHtml =
-            '<button class="btn btn-soft btn-sm" onclick="openEditModal(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('btnEdit')) + '</button>' +
-            pinBtn +
-            '<button class="btn btn-danger btn-sm" onclick="deleteItem(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('btnDelete')) + '</button>';
+        const sections = [];
+        for (const [label, list] of groups.entries()) {
+          sections.push(
+            '<div class="timeline-group">' +
+              '<div class="timeline-date">🕒 ' + escapeHtml(label) + ' <span class="tab-count">' + list.length + '</span></div>' +
+              '<div class="timeline-rail">' +
+                list.map(item => '<div class="timeline-item"><span class="timeline-dot" data-group="' + escapeHtml(item.group) + '"></span>' + buildCardHtml(item) + '</div>').join('') +
+              '</div>' +
+            '</div>'
+          );
         }
+        container.innerHTML = sections.join('');
+        return;
+      }
 
-        return (
-          '<article class="memory-card">' +
-            '<div class="card-top">' +
-              '<div class="card-title-row">' +
-                '<h3 class="card-title">' + highlightText(item.title, state.query) + '</h3>' +
-                relevanceHtml +
-                preventedHtml +
-                personaBadge +
-                '<span class="pill ' + vitalityClass + '">' + escapeHtml(item.vitalityLabel) + '</span>' +
-              '</div>' +
-              historyHtml +
-            '</div>' +
-            bodyHtml +
-            '<div class="card-footer">' +
-              '<div class="card-meta">' +
-                '<span>' + escapeHtml(item.scopeLabel) + '</span>' +
-                '<span>' + escapeHtml(tr('updatedAtPrefix')) + formatTime(item.updatedAt) + '</span>' +
-              '</div>' +
-              '<div class="card-actions">' + actionsHtml + '</div>' +
-            '</div>' +
-          '</article>'
-        );
-      }).join('');
+      container.innerHTML = state.items.map(buildCardHtml).join('');
     }
 
     function setModalGroup(val) {
@@ -1227,6 +1638,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       $('scopeSelect').value = (prefill && prefill.scope) || (state.activeFolder === 'global' ? 'global' : 'folder');
       $('personaSelect').value = 'all';
       $('inputTitle').value = (prefill && prefill.title) || '';
+      $('inputTags').value = (prefill && prefill.tags && prefill.tags.join(', ')) || '';
       $('inputContent').value = (prefill && prefill.content) || '';
       $('inputTrigger').value = '';
       $('inputFix').value = '';
@@ -1250,6 +1662,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       $('scopeSelect').value = item.isGlobal ? 'global' : 'folder';
       $('personaSelect').value = item.personaId || 'all';
       $('inputTitle').value = item.title;
+      $('inputTags').value = (item.tags || []).join(', ');
       $('inputContent').value = item.content;
       $('inputTrigger').value = item.pitfallTrigger || '';
       $('inputFix').value = item.pitfallFix || '';
@@ -1278,6 +1691,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
         scope: $('scopeSelect').value,
         personaId: $('personaSelect').value,
         folderKey: state.activeFolder,
+        tags: $('inputTags').value.trim(),
         pitfallTrigger: isPitfall ? pitfallTrigger : null,
         pitfallFix: isPitfall ? pitfallFix : null
       };
@@ -1544,6 +1958,145 @@ export function renderWebUiHtml(initialLang = 'zh') {
         document.documentElement.setAttribute('data-theme', qTheme);
       }
     } catch {}
+
+    window.filterByTag = function(tag) {
+      state.activeTag = tag || '';
+      refreshAll();
+    };
+
+    window.resolveReview = async function(id, decision) {
+      try {
+        const res = await api('/api/reviews/' + encodeURIComponent(id) + '/resolve', {
+          method: 'POST',
+          body: JSON.stringify({ decision })
+        });
+        showToast(res.message);
+        await refreshAll();
+        renderReviewModalContent();
+      } catch (err) { showToast(err.message); }
+    };
+
+    function renderReviewModalContent() {
+      const list = (state.overview && state.overview.pendingReviews) || [];
+      $('reviewApproveAllBtn').style.display = list.length > 0 ? 'inline-flex' : 'none';
+      if (list.length === 0) {
+        $('reviewContent').innerHTML = '<div class="empty-state" style="padding:26px;"><div class="empty-icon">✨</div><p>' + escapeHtml(tr('reviewEmpty')) + '</p></div>';
+        return;
+      }
+      $('reviewContent').innerHTML = list.map(r => (
+        '<div class="review-card">' +
+          '<div class="review-card-head"><strong>' + escapeHtml(r.title) + '</strong><span class="pill">' + escapeHtml(r.groupLabel) + '</span></div>' +
+          '<div style="font-size:13px;color:var(--text-secondary);">' + escapeHtml(r.content) + '</div>' +
+          '<div class="review-card-actions">' +
+            '<button type="button" class="btn btn-soft btn-sm" onclick="resolveReview(\\'' + escapeHtml(r.id) + '\\', \\'reject\\')">' + escapeHtml(tr('reviewReject')) + '</button>' +
+            '<button type="button" class="btn btn-primary btn-sm" onclick="resolveReview(\\'' + escapeHtml(r.id) + '\\', \\'approve\\')">' + escapeHtml(tr('reviewApprove')) + '</button>' +
+          '</div>' +
+        '</div>'
+      )).join('');
+    }
+
+    async function loadPreviewAi() {
+      const q = $('previewQueryInput').value.trim();
+      const params = new URLSearchParams();
+      params.set('folder', state.activeFolder || 'global');
+      if (q) params.set('q', q);
+      const data = await api('/api/preview?' + params.toString());
+      const renderMini = (items) => {
+        if (!items || items.length === 0) return '<div style="font-size:12.5px;color:var(--text-muted);">' + escapeHtml(tr('previewNone')) + '</div>';
+        return items.map(it => '<div class="preview-mini-item"><strong>' + escapeHtml(it.title) + '</strong>' + (it.relevanceLabel ? ' <span class="pill ' + (it.relevanceHigh ? 'pill-match-high' : 'pill-match-mid') + '">' + escapeHtml(it.relevanceLabel) + '</span>' : '') + '<div style="color:var(--text-secondary);margin-top:3px;">' + escapeHtml(it.content) + '</div></div>').join('');
+      };
+      let html =
+        '<div class="preview-section"><h4>' + escapeHtml(tr('previewAlwaysTitle')) + ' (' + data.pinnedItems.length + ')</h4>' + renderMini(data.pinnedItems) + '</div>' +
+        '<div class="preview-section"><h4>' + escapeHtml(tr('previewProjectTitle')) + ' (' + data.workingItems.length + ')</h4>' + renderMini(data.workingItems) + '</div>';
+      if (q) {
+        html += '<div class="preview-section"><h4>' + escapeHtml(tr('previewRecallTitle')) + ' (' + data.recalledItems.length + ')</h4>' + (data.recalledItems.length > 0 ? renderMini(data.recalledItems) : '<div style="font-size:12.5px;color:var(--text-muted);">' + escapeHtml(tr('previewRecallEmpty')) + '</div>') + '</div>';
+      }
+      $('previewContent').innerHTML = html;
+    }
+
+    $('reviewBeforeSaveToggle').addEventListener('change', async (e) => {
+      try {
+        const enabled = Boolean(e.target.checked);
+        await api('/api/review-setting', { method: 'POST', body: JSON.stringify({ enabled }) });
+        showToast(enabled ? tr('toastReviewOn') : tr('toastReviewOff'));
+        await refreshAll();
+      } catch (err) { showToast(err.message); }
+    });
+    $('reviewOpenBtn').addEventListener('click', () => {
+      renderReviewModalContent();
+      $('reviewModal').classList.add('open');
+    });
+    $('closeReviewBtn').addEventListener('click', () => $('reviewModal').classList.remove('open'));
+    $('reviewApproveAllBtn').addEventListener('click', async () => {
+      try {
+        const res = await api('/api/reviews/approve-all', { method: 'POST' });
+        showToast(res.message);
+        await refreshAll();
+        renderReviewModalContent();
+      } catch (err) { showToast(err.message); }
+    });
+
+    $('previewAiBtn').addEventListener('click', () => {
+      $('previewModal').classList.add('open');
+      loadPreviewAi().catch(err => showToast(err.message));
+    });
+    $('closePreviewBtn').addEventListener('click', () => $('previewModal').classList.remove('open'));
+    $('previewTestBtn').addEventListener('click', () => loadPreviewAi().catch(err => showToast(err.message)));
+    $('previewQueryInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') loadPreviewAi().catch(err => showToast(err.message));
+    });
+
+    $('viewCardsBtn').addEventListener('click', () => {
+      state.viewMode = 'cards';
+      $('viewCardsBtn').classList.add('active');
+      $('viewTimelineBtn').classList.remove('active');
+      renderCards();
+    });
+    $('viewTimelineBtn').addEventListener('click', () => {
+      state.viewMode = 'timeline';
+      $('viewTimelineBtn').classList.add('active');
+      $('viewCardsBtn').classList.remove('active');
+      renderCards();
+    });
+
+    $('backupBtn').addEventListener('click', () => $('backupModal').classList.add('open'));
+    $('closeBackupBtn').addEventListener('click', () => $('backupModal').classList.remove('open'));
+    $('exportJsonBtn').addEventListener('click', () => {
+      const url = API_BASE + '/api/export?format=json&folder=' + encodeURIComponent(state.activeFolder || 'global') + '&lang=' + state.lang;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'memory-cortex-backup.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast(tr('toastExported'));
+    });
+    $('exportMdBtn').addEventListener('click', () => {
+      const url = API_BASE + '/api/export?format=md&folder=' + encodeURIComponent(state.activeFolder || 'global') + '&lang=' + state.lang;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'ai-memory-notes.md';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast(tr('toastExported'));
+    });
+    $('importJsonBtn').addEventListener('click', () => $('importFileInput').click());
+    $('importFileInput').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = await api('/api/import', { method: 'POST', body: JSON.stringify({ jsonText: text }) });
+        showToast(res.message);
+        $('backupModal').classList.remove('open');
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        e.target.value = '';
+      }
+    });
 
     applyStaticTranslations();
     refreshAll().catch(err => showToast(err.message));

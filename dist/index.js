@@ -179,6 +179,52 @@ export class MemoryCortexService {
     resolveRuleConflict(conflictId, decision) {
         return this.store.resolveRuleConflict(conflictId, decision);
     }
+    getReviewBeforeSave() {
+        return this.store.getReviewBeforeSave();
+    }
+    setReviewBeforeSave(enabled) {
+        return this.store.setReviewBeforeSave(enabled);
+    }
+    listPendingReviews() {
+        return this.store.listPendingReviews(this.profile);
+    }
+    async resolvePendingReview(id, decision) {
+        const item = this.store.getPendingReviewById(id);
+        if (!item)
+            return { approved: false };
+        if (decision === 'reject') {
+            this.store.deletePendingReview(id);
+            return { approved: false };
+        }
+        const res = await this.save({
+            tier: item.tier,
+            category: item.category,
+            scope: item.scope,
+            workspaceId: item.scope === 'global' ? 'global' : item.workspaceId,
+            profile: item.profile,
+            personaId: item.personaId,
+            title: item.title,
+            content: item.content,
+            pitfallTrigger: item.pitfallTrigger,
+            pitfallFix: item.pitfallFix,
+            tags: [...item.tags],
+            confidence: item.confidence,
+            changeReason: 'Approved from pending review queue',
+            sourceSessionId: item.sourceSessionId,
+        });
+        this.store.deletePendingReview(id);
+        return { approved: true, record: res.record };
+    }
+    async approveAllPendingReviews() {
+        const items = this.listPendingReviews();
+        let approvedCount = 0;
+        for (const item of items) {
+            const res = await this.resolvePendingReview(item.id, 'approve');
+            if (res.approved)
+                approvedCount += 1;
+        }
+        return { approvedCount };
+    }
     async save(input) {
         const res = await this.store.upsertMemory({
             ...input,
@@ -289,6 +335,50 @@ export class MemoryCortexService {
     }
     exportJson(workspaceId) {
         return this.store.exportJson(workspaceId ?? this.workspaceId);
+    }
+    exportMarkdown(workspaceId, lang = 'zh') {
+        const isEn = lang === 'en';
+        const mask = (t) => t.replace(/\[REDACTED:[A-Z0-9_]+\]/g, isEn ? '[Secret Masked Safely]' : '【已自动打码的密码/密钥】');
+        const scope = workspaceId === 'global' ? 'global' : 'all';
+        const wsArg = workspaceId === 'global' ? undefined : (workspaceId ?? this.workspaceId);
+        const records = this.store.list({ workspaceId: wsArg, scope, status: 'active', limit: 500 });
+        const permanent = records.filter(r => r.category !== 'pitfall' && r.tier === 'L0');
+        const project = records.filter(r => r.category !== 'pitfall' && r.tier === 'L1');
+        const experience = records.filter(r => r.category !== 'pitfall' && r.tier === 'L2');
+        const pitfalls = records.filter(r => r.category === 'pitfall');
+        const lines = [
+            isEn ? '# AI Memory Notebook' : '# AI 记忆备忘录',
+            '',
+            isEn ? `Exported at: ${new Date().toISOString()}` : `导出时间：${new Date().toLocaleString('zh-CN')}`,
+            '',
+        ];
+        const writeSection = (heading, items, isPitfall = false) => {
+            lines.push(`## ${heading} (${items.length})`, '');
+            if (items.length === 0) {
+                lines.push(isEn ? '_No notes yet._' : '_暂无记录。_', '');
+                return;
+            }
+            for (const r of items) {
+                lines.push(`### ${mask(r.title)}`);
+                if (isPitfall && r.pitfallTrigger && r.pitfallFix) {
+                    lines.push(`- ${isEn ? '⚠️ Pitfall' : '⚠️ 容易踩的坑'}: ${mask(r.pitfallTrigger)}`);
+                    lines.push(`- ${isEn ? '✅ Fix' : '✅ 正确做法'}: ${mask(r.pitfallFix)}`);
+                }
+                else {
+                    lines.push('', mask(r.content));
+                }
+                const visibleTags = r.tags.filter(t => !t.startsWith('auto-') && t !== 'habit-observed');
+                if (visibleTags.length > 0) {
+                    lines.push('', `${isEn ? 'Tags' : '标签'}: ${visibleTags.map(t => `\`${t}\``).join(' ')}`);
+                }
+                lines.push('');
+            }
+        };
+        writeSection(isEn ? '📌 Always-On Rules' : '📌 永久规矩', permanent);
+        writeSection(isEn ? '📁 Workspace Notes' : '📁 当前项目备忘', project);
+        writeSection(isEn ? '💡 Helpful Memories' : '💡 平时攒的经验', experience);
+        writeSection(isEn ? '🛡️ Pitfall Shield' : '🛡️ AI 避坑本', pitfalls, true);
+        return lines.join('\n');
     }
     async importJson(jsonText) {
         return this.store.importJson(jsonText);

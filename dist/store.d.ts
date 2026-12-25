@@ -1,7 +1,7 @@
 import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
 import type { PrivacyGuard } from './privacy.js';
-import type { EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare class MemoryStore {
     readonly dbPath: string;
     private readonly db;
@@ -12,6 +12,7 @@ export declare class MemoryStore {
     private cachedEngineMode;
     private cachedActivePersona;
     private cachedUiLanguage;
+    private cachedReviewBeforeSave;
     constructor(config: Config, privacy: PrivacyGuard, embedder: EmbeddingProvider);
     get isClosed(): boolean;
     private assertOpen;
@@ -19,6 +20,13 @@ export declare class MemoryStore {
     /** Idempotently migrate legacy v1 databases without data loss. */
     private migrateSchema;
     private loadCachedSettings;
+    getReviewBeforeSave(): boolean;
+    setReviewBeforeSave(enabled: boolean): boolean;
+    addPendingReview(input: UpsertMemoryInput): PendingMemoryReview;
+    private rowToPendingReview;
+    listPendingReviews(profile?: string): PendingMemoryReview[];
+    getPendingReviewById(id: string): PendingMemoryReview | null;
+    deletePendingReview(id: string): boolean;
     getSetting<T>(key: string): T | null;
     setSetting(key: string, value: unknown, now?: number): void;
     getEngineMode(): EngineMode;
