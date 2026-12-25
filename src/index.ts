@@ -6,6 +6,7 @@ import { PromptInjector } from './injector.js'
 import { IntelligenceEngine } from './intelligence.js'
 import { PrivacyGuard } from './privacy.js'
 import { MemoryStore } from './store.js'
+import { TurnCapture } from './turn-capture.js'
 import { createMemoryTools } from './tools.js'
 import type {
   DistillLlmAdapter,
@@ -66,6 +67,7 @@ export { PromptInjector } from './injector.js'
 export { IntelligenceEngine } from './intelligence.js'
 export { createMemoryTools } from './tools.js'
 export { MemoryWebUiServer } from './webui.js'
+export { TurnCapture, contentToText } from './turn-capture.js'
 export type * from './types.js'
 
 function extractMessageText(message: DshUserMessage): string {
@@ -546,10 +548,18 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
   })
 
   // 7. Hook turn completion events for non-blocking asynchronous distillation
+  // Real DSH `agent/turn-stopping` carries no text, so collect it from `session/event`.
+  const capture = new TurnCapture()
+  ctx.on('session/event', (session, event) => {
+    if (service.disposed) return
+    capture.onSessionEvent(session, event)
+  })
+
   ctx.on('agent/turn-stopping', (payload) => {
+    const captured = capture.flush(payload.agent?.session)
     if (service.disposed || !config.distill.enabled) return
-    const userText = payload.userText ?? ''
-    const assistantText = payload.assistantText ?? ''
+    const userText = payload.userText ?? captured?.userText ?? ''
+    const assistantText = payload.assistantText ?? captured?.assistantText ?? ''
     if (!userText && !assistantText) return
     service.enqueueDistill({
       sessionId: payload.agent?.session?.id ?? payload.agent?.id,

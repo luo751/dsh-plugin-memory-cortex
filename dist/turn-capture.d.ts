@@ -1,0 +1,23 @@
+/**
+ * Collects the human prompts and the assistant answers of one DSH turn from the
+ * authoritative `session/event` stream.
+ *
+ * Real DSH `agent/turn-stopping` only carries `{ agent, turn, signal }` — it has no
+ * conversation text — so the text has to be captured from `user/message` and
+ * `assistant/message` session events and flushed when the turn is about to close.
+ */
+export interface CapturedTurn {
+    readonly userText: string;
+    readonly assistantText: string;
+}
+/** Flatten a DSH message `content` (string or content-block array) into plain text. */
+export declare function contentToText(content: unknown): string;
+export declare class TurnCapture {
+    private readonly buffers;
+    private bufferOf;
+    /** Feed one committed durable session event. Never throws. */
+    onSessionEvent(session: unknown, event: unknown): void;
+    /** Take and clear everything captured for this session since the last flush. */
+    flush(session: unknown): CapturedTurn | null;
+}
+//# sourceMappingURL=turn-capture.d.ts.map

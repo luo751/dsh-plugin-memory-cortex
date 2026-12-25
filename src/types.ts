@@ -505,6 +505,7 @@ declare module '@deepseek-ai/cordis' {
       next: () => Promise<DshPreStepDecision>,
     ): Promise<DshPreStepDecision>
     'agent/turn-stopping'(payload: DshTurnStoppingPayload): Promise<void> | void
+    'session/event'(session: unknown, event: unknown): void
     'memory-cortex/turn-complete'(payload: DistillTurnPayload): void
   }
 }

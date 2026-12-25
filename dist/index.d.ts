@@ -19,6 +19,7 @@ export { PromptInjector } from './injector.js';
 export { IntelligenceEngine } from './intelligence.js';
 export { createMemoryTools } from './tools.js';
 export { MemoryWebUiServer } from './webui.js';
+export { TurnCapture, contentToText } from './turn-capture.js';
 export type * from './types.js';
 /**
  * Concrete Cordis-managed long-term memory service exposed on `ctx.memoryCortex`.
