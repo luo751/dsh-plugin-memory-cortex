@@ -115,15 +115,17 @@ export class PromptInjector {
     const sess = sessionId ? this.store.getSession(sessionId) : null
     if (sess?.memoryPaused) return ''
     const effectivePersona = personaId ?? sess?.personaOverride ?? this.store.getActivePersona()
-    const records = this.store.list({
-      workspaceId,
-      profile: this.config.profile,
-      personaId: effectivePersona,
-      sessionId: sessionId ?? null,
-      tier: 'L1',
-      status: 'active',
-      limit: 80,
-    })
+    const records = this.store
+      .list({
+        workspaceId,
+        profile: this.config.profile,
+        personaId: effectivePersona,
+        sessionId: sessionId ?? null,
+        tier: 'L1',
+        status: 'active',
+        limit: 80,
+      })
+      .filter(rec => rec.category !== 'pitfall')
     if (records.length === 0) return ''
 
     const scored = records

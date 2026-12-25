@@ -26,7 +26,7 @@ function recordToGroup(record: MemoryRecord): FriendlyGroup {
 
 function groupToTier(group?: string): MemoryTier {
   if (group === 'permanent') return 'L0'
-  if (group === 'project' || group === 'pitfalls') return 'L1'
+  if (group === 'project') return 'L1'
   return 'L2'
 }
 

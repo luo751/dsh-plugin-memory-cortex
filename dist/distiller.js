@@ -18,7 +18,7 @@ const HEURISTIC_RULES = [
     },
     {
         regex: /(?:踩坑|根因是|排查发现|避坑|教训|root\s+cause(?:\s+was|\s+is)?|pitfall|lesson\s+learned)[:：,\s]*(.{8,260})/i,
-        tier: 'L1',
+        tier: 'L2',
         category: 'pitfall',
         scope: 'workspace',
         confidence: 0.86,
@@ -134,7 +134,7 @@ export class AsyncDistiller {
             if (pitfall && !this.disposed && !this.store.isClosed) {
                 try {
                     const pitfallInput = {
-                        tier: 'L1',
+                        tier: 'L2',
                         category: 'pitfall',
                         scope: 'workspace',
                         workspaceId: payload.workspaceId,

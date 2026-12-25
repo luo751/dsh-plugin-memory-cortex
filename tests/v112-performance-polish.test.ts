@@ -256,4 +256,38 @@ describe('v1.12.0 Performance, Caching & Tool Isolation Optimizations', () => {
       await svc.dispose()
     }
   })
+
+  it('keeps pitfalls out of fixed context (0 fixed tokens) while recalling them on demand', async () => {
+    const svc = new MemoryCortexService(
+      resolveConfig({ dbPath: ':memory:', metabolism: { maintenanceIntervalMs: 0 } }),
+    )
+    try {
+      for (let i = 1; i <= 15; i += 1) {
+        await svc.save({
+          tier: i <= 5 ? 'L1' : 'L2',
+          category: 'pitfall',
+          scope: 'workspace',
+          workspaceId: svc.workspaceId,
+          title: `打包避坑 ${i}`,
+          content: `使用 vite 构建子模块 ${i} 时报错，需要加 base 配置。`,
+          pitfallTrigger: `vite 构建子模块 ${i} 路径异常`,
+          pitfallFix: `在 vite.config 中显式设置 base: './'`,
+        })
+      }
+
+      assert.equal(svc.renderPinnedSection(), '')
+      assert.equal(svc.renderWorkingContext(), '', 'Pitfalls must consume 0 fixed working-context tokens')
+
+      const recalled = await svc.buildRecallReminder({
+        sessionId: 'sess-on-demand',
+        workspaceId: svc.workspaceId,
+        query: 'vite 构建子模块 3 报错',
+        turn: 1,
+      })
+      assert.ok(recalled.text && recalled.text.includes('Pitfall Warning'))
+      assert.ok(recalled.estimatedTokens <= svc.config.budgets.recallTokens)
+    } finally {
+      await svc.dispose()
+    }
+  })
 })

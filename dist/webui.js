@@ -15,7 +15,7 @@ function recordToGroup(record) {
 function groupToTier(group) {
     if (group === 'permanent')
         return 'L0';
-    if (group === 'project' || group === 'pitfalls')
+    if (group === 'project')
         return 'L1';
     return 'L2';
 }

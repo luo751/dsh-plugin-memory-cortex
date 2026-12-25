@@ -55,7 +55,7 @@ describe('Token Budget Truncation, KV-Cache Stability & DLP Privacy Guard', () =
       for (let i = 1; i <= 10; i += 1) {
         await service.save({
           tier: i <= 5 ? 'L1' : 'L2',
-          category: 'pitfall',
+          category: i <= 5 ? 'decision' : 'pitfall',
           scope: 'workspace',
           title: `分布式缓存击穿排障经验 ${i}`,
           content: `针对高并发热点缓存 key_${i}，必须使用互斥锁 singleflight 回源并设置随机 TTL 抖动防止雪崩。`,
