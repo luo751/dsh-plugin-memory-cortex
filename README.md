@@ -36,10 +36,7 @@
 - `github:luo751/dsh-plugin-memory-cortex`
 - `https://github.com/luo751/dsh-plugin-memory-cortex`
 
-安装并启用后，重启或刷新 DSH 窗口即可看到两个内置入口：
-
-1. **左侧栏** → 点击 **「AI 记忆」**（全屏管理视图）
-2. **设置** → 选择 **「AI 记忆备忘录」**（内嵌设置面板）
+安装并启用后，重启或刷新 DSH 窗口，打开 **插件 → 我的 → `dsh-memory-cortex` → 设置** 即可直接使用记忆面板（不占用左侧栏和全局设置菜单）。
 
 > 如果你想在独立浏览器端口里打开（默认关闭），可在插件配置中设置 `webUi.standalone: true`，默认绑定 `127.0.0.1:7999`。
 
@@ -63,7 +60,7 @@
 | --- | --- |
 | **0.1.x ~ 0.2.2** | 自动启用 `connection.requestRejection` 路由保护、兼容 `ctx.llm.complete` 与 `ctx.sessions` 实时会话列表；设置页内嵌面板稳定可用 |
 | **0.2.3 ~ 0.3.x** | 自动切换为 `webServer` 平台鉴权（`auth: 'required'`）、标准 JSON Schema 工具契约、`ctx.llm.stream()` 流式聪明档 |
-| **0.4.0+** | 原生适配 `host: 'independent'`、`UserMessage.id`、`ctx.sessionQuery` 历史对话同步、左侧栏 + 设置页双入口及实时主题同步 |
+| **0.4.0+** | 原生适配 `host: 'independent'`、`UserMessage.id`、`ctx.sessionQuery` 历史对话同步、插件设置页内嵌（`plugins.bundle.config`）及实时主题同步 |
 
 ---
 

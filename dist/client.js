@@ -1,9 +1,9 @@
 /**
  * dsh-memory-cortex — DSH Browser Client Module
- * Embeds the plain-language bilingual Memory Management Panel directly inside DSH:
- *   1. Left Sidebar entry ("AI 记忆") + full-height main pane
- *   2. Settings section ("AI 记忆备忘录")
- * Zero separate browser tab required.
+ * Embeds the plain-language bilingual Memory Management Panel exclusively inside
+ * the plugin's own Settings tab ("插件 → 我的 → dsh-memory-cortex → 设置"),
+ * without adding extra entries to the left sidebar or global Settings menu.
+ * Falls back to `settings.plugin.item` only on legacy DSH hosts without `plugins.bundle.config`.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-memory-cortex',
@@ -62,33 +62,7 @@ window.__ModuleLoader__.load({
       return ''
     }
 
-    function BrainIcon(props) {
-      var size = (props && props.size) || 16
-      return h(
-        'svg',
-        {
-          width: size,
-          height: size,
-          viewBox: '0 0 24 24',
-          fill: 'none',
-          stroke: 'currentColor',
-          strokeWidth: 1.8,
-          strokeLinecap: 'round',
-          strokeLinejoin: 'round',
-          'aria-hidden': 'true',
-        },
-        h('path', {
-          d: 'M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z',
-        }),
-        h('path', {
-          d: 'M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z',
-        }),
-        h('path', { d: 'M12 5v14' }),
-      )
-    }
-
     function MemoryEmbeddedPanel(props) {
-      var fullPage = Boolean(props && props.fullPage)
       var loadedState = react.useState(false)
       var loaded = loadedState[0]
       var setLoaded = loadedState[1]
@@ -110,7 +84,9 @@ window.__ModuleLoader__.load({
                   typeof location !== 'undefined' ? location.origin : '*',
                 )
               }
-            } catch (e) { /* ignore */ }
+            } catch (e) {
+              /* ignore */
+            }
           }
           var observer = new MutationObserver(sendTheme)
           observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] })
@@ -123,11 +99,12 @@ window.__ModuleLoader__.load({
       var containerStyle = {
         position: 'relative',
         width: '100%',
-        height: fullPage ? '100vh' : 'min(78vh, 820px)',
-        minHeight: fullPage ? '560px' : '540px',
+        height: 'min(76vh, 840px)',
+        minHeight: '580px',
+        marginTop: '8px',
         overflow: 'hidden',
-        borderRadius: fullPage ? '0' : '12px',
-        border: fullPage ? 'none' : '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.18))',
+        borderRadius: '14px',
+        border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.18))',
         background: 'var(--dsw-alias-bg-layer-1, transparent)',
         boxSizing: 'border-box',
       }
@@ -176,55 +153,39 @@ window.__ModuleLoader__.load({
       if (!ctx || !ctx.slots || typeof ctx.slots.inject !== 'function') return
 
       var disposers = []
+      var hasBundleConfig = false
 
-      // Entry 1: Left sidebar shortcut + full-height main pane
+      // Primary (DSH 0.3.x / 0.4.0+): Plugins -> My Plugins -> dsh-memory-cortex -> Settings tab
       try {
-        var offSidebar = ctx.slots.inject('sidebar.panellist', function () {
-          var offMain = ctx.slots.register(
-            { name: 'main', key: PANEL_ID },
-            function () {
-              return h(MemoryEmbeddedPanel, { fullPage: true })
+        var offBundleConfig = ctx.slots.inject('plugins.bundle.config', function () {
+          hasBundleConfig = true
+          return ctx.slots.register(
+            { name: 'plugins.bundle.config', key: PANEL_ID },
+            function (ownerProps) {
+              if (ownerProps && ownerProps.view === 'summary') return null
+              return h(MemoryEmbeddedPanel, { fullPage: false })
             },
           )
-          var offRow = ctx.slots.register(
-            {
-              name: 'sidebar.panellist',
-              id: PANEL_ID,
-              order: 2,
-              label: 'AI 记忆',
-            },
-            function (owner) {
-              return h(BrainIcon, { size: (owner && owner.size) || 16 })
-            },
-          )
-          return function () {
-            try { if (typeof offRow === 'function') offRow() } catch (e) { /* ignore */ }
-            try { if (typeof offMain === 'function') offMain() } catch (e) { /* ignore */ }
-          }
         })
-        if (typeof offSidebar === 'function') disposers.push(offSidebar)
+        if (typeof offBundleConfig === 'function') disposers.push(offBundleConfig)
       } catch (e) {
-        /* Host may not expose sidebar.panellist — continue gracefully */
+        /* Host may not expose plugins.bundle.config — fall back below */
       }
 
-      // Entry 2: Settings dialog section
+      // Legacy fallback (DSH 0.2.x without plugins.bundle.config)
       try {
-        var offSettings = ctx.slots.inject('settings.section', function () {
+        var offPluginItem = ctx.slots.inject('settings.plugin.item', function () {
+          if (hasBundleConfig) return function () {}
           return ctx.slots.register(
-            {
-              name: 'settings.section',
-              id: 'memory-cortex',
-              order: 26,
-              label: 'AI 记忆备忘录',
-            },
+            { name: 'settings.plugin.item', key: PANEL_ID },
             function () {
               return h(MemoryEmbeddedPanel, { fullPage: false })
             },
           )
         })
-        if (typeof offSettings === 'function') disposers.push(offSettings)
+        if (typeof offPluginItem === 'function') disposers.push(offPluginItem)
       } catch (e) {
-        /* Host may not expose settings.section — continue gracefully */
+        /* ignore */
       }
 
       if (typeof ctx.effect === 'function') {

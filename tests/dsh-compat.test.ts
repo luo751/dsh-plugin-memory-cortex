@@ -285,12 +285,13 @@ describe('DSH 0.4.0 Compatibility & Embedded UI', () => {
     await fork.dispose()
   })
 
-  it('dist/client.js registers sidebar.panellist + main + settings.section cleanly', () => {
+  it('dist/client.js embeds exclusively in plugin settings (plugins.bundle.config)', () => {
     const clientCode = readFileSync(join(process.cwd(), 'dist', 'client.js'), 'utf8')
     type LoadedSpec = { id: string; factory: (req: (id: string) => unknown) => Record<string, unknown> }
     let loadedSpec: LoadedSpec | null = null
 
     const sandbox: Record<string, unknown> = {
+      URL,
       window: {
         __ModuleLoader__: {
           load(spec: LoadedSpec) {
@@ -300,6 +301,7 @@ describe('DSH 0.4.0 Compatibility & Embedded UI', () => {
       },
       location: { pathname: '/' },
       document: {
+        baseURI: 'http://127.0.0.1:3000/',
         documentElement: {
           getAttribute: () => 'dark',
           classList: { contains: () => false },
@@ -314,6 +316,8 @@ describe('DSH 0.4.0 Compatibility & Embedded UI', () => {
     const mockReact = {
       createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
       useState: (init: unknown) => [init, () => {}],
+      useRef: (init: unknown) => ({ current: init }),
+      useEffect: () => {},
     }
     const mod = spec.factory((id: string) => {
       if (id === 'react') return mockReact
@@ -331,9 +335,10 @@ describe('DSH 0.4.0 Compatibility & Embedded UI', () => {
           injectedSlots.push(slotName)
           return fn()
         },
-        register(meta: { name: string; id?: string; key?: string; label?: string }, render: () => unknown) {
+        register(meta: { name: string; id?: string; key?: string; label?: string }, render: (props?: unknown) => unknown) {
           registered.push(meta)
-          const el = render()
+          assert.equal(render({ view: 'summary' }), null, 'Summary view must return null')
+          const el = render({})
           assert.ok(el)
           return () => {}
         },
@@ -344,11 +349,10 @@ describe('DSH 0.4.0 Compatibility & Embedded UI', () => {
     }
 
     ;(mod['apply'] as (ctx: unknown) => void)(mockCtx)
-    assert.ok(injectedSlots.includes('sidebar.panellist'))
-    assert.ok(injectedSlots.includes('settings.section'))
-    assert.ok(registered.some(r => r.name === 'sidebar.panellist' && r.id === 'dsh-memory-cortex'))
-    assert.ok(registered.some(r => r.name === 'main' && r.key === 'dsh-memory-cortex'))
-    assert.ok(registered.some(r => r.name === 'settings.section' && r.id === 'memory-cortex'))
+    assert.ok(injectedSlots.includes('plugins.bundle.config'))
+    assert.ok(!injectedSlots.includes('sidebar.panellist'), 'Must not clutter left sidebar')
+    assert.ok(!injectedSlots.includes('settings.section'), 'Must not clutter global Settings menu')
+    assert.ok(registered.some(r => r.name === 'plugins.bundle.config' && r.key === 'dsh-memory-cortex'))
   })
 
   it('ignores internal DSH profile dirs (desktop) and formats default-workspace cleanly', async () => {
