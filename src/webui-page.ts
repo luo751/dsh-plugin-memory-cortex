@@ -1810,25 +1810,34 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         reviewEl.classList.remove('visible');
       }
 
-      const topTags = ov.topTags || [];
-      const strip = $('tagFilterStrip');
-      if (topTags.length > 0 && state.activeGroup !== 'trash') {
-        const chips = ['<button type="button" class="tag-chip' + (!state.activeTag ? ' active' : '') + '" data-action="filter-tag" data-tag="">' + escapeHtml(tr('allTags')) + '</button>'];
-        for (const t of topTags) {
-          const active = state.activeTag.toLowerCase() === t.tag.toLowerCase() ? ' active' : '';
-          chips.push('<button type="button" class="tag-chip' + active + '" data-action="filter-tag" data-tag="' + escapeAttr(t.tag) + '">' + escapeHtml(t.tag) + ' (' + t.count + ')</button>');
-        }
-        strip.innerHTML = chips.join('');
-        strip.classList.add('visible');
-      } else {
-        strip.classList.remove('visible');
-      }
+      renderTagStrip(ov);
 
       $('count-permanent').textContent = String(ov.counts.permanent);
       $('count-project').textContent = String(ov.counts.project);
       $('count-experience').textContent = String(ov.counts.experience);
       $('count-pitfalls').textContent = String(ov.counts.pitfalls);
       $('count-trash').textContent = String(ov.counts.trash);
+    }
+
+    function renderTagStrip(ov) {
+      const strip = $('tagFilterStrip');
+      const byGroup = (ov && ov.tagsByGroup) || {};
+      const groupTags = state.activeGroup === 'trash' ? [] : (byGroup[state.activeGroup] || []);
+      if (state.activeTag && !groupTags.some(t => t.tag.toLowerCase() === state.activeTag.toLowerCase())) {
+        state.activeTag = '';
+      }
+      if (groupTags.length > 0) {
+        const chips = ['<button type="button" class="tag-chip' + (!state.activeTag ? ' active' : '') + '" data-action="filter-tag" data-tag="">' + escapeHtml(tr('allTags')) + '</button>'];
+        for (const t of groupTags) {
+          const active = state.activeTag.toLowerCase() === t.tag.toLowerCase() ? ' active' : '';
+          chips.push('<button type="button" class="tag-chip' + active + '" data-action="filter-tag" data-tag="' + escapeAttr(t.tag) + '">' + escapeHtml(t.tag) + ' (' + t.count + ')</button>');
+        }
+        strip.innerHTML = chips.join('');
+        strip.classList.add('visible');
+      } else {
+        strip.innerHTML = '';
+        strip.classList.remove('visible');
+      }
     }
 
     let listReqSeq = 0;
@@ -2466,6 +2475,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       btn.addEventListener('click', () => {
         state.activeGroup = btn.dataset.group;
         document.querySelectorAll('#tabBar .tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+        renderTagStrip(state.overview);
         refreshList();
       });
     });

@@ -411,16 +411,25 @@ export class MemoryWebUiServer {
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
 
-    const tagCounts = new Map<string, number>()
-    for (const r of [...permanent, ...project, ...experience, ...pitfalls]) {
-      for (const tag of filterVisibleTags(r.tags)) {
-        tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
+    const computeTopTags = (list: readonly MemoryRecord[]) => {
+      const counts = new Map<string, number>()
+      for (const r of list) {
+        for (const tag of filterVisibleTags(r.tags)) {
+          counts.set(tag, (counts.get(tag) ?? 0) + 1)
+        }
       }
+      return [...counts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, 12)
+        .map(([tag, count]) => ({ tag, count }))
     }
-    const topTags = [...tagCounts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, 12)
-      .map(([tag, count]) => ({ tag, count }))
+    const topTags = computeTopTags([...permanent, ...project, ...experience, ...pitfalls])
+    const tagsByGroup = {
+      permanent: computeTopTags(permanent),
+      project: computeTopTags(project),
+      experience: computeTopTags(experience),
+      pitfalls: computeTopTags(pitfalls),
+    }
 
     const pendingReviews = this.service.listPendingReviews().map(r => {
       const grp: FriendlyGroup =
@@ -476,6 +485,7 @@ export class MemoryWebUiServer {
         totalRedactions: privacy.totalRedactions,
       },
       topTags,
+      tagsByGroup,
       pendingReviews,
       pendingHabits,
       pendingConflicts,

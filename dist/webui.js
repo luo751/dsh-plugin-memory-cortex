@@ -360,16 +360,25 @@ export class MemoryWebUiServer {
             };
         })
             .filter((x) => x !== null);
-        const tagCounts = new Map();
-        for (const r of [...permanent, ...project, ...experience, ...pitfalls]) {
-            for (const tag of filterVisibleTags(r.tags)) {
-                tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+        const computeTopTags = (list) => {
+            const counts = new Map();
+            for (const r of list) {
+                for (const tag of filterVisibleTags(r.tags)) {
+                    counts.set(tag, (counts.get(tag) ?? 0) + 1);
+                }
             }
-        }
-        const topTags = [...tagCounts.entries()]
-            .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-            .slice(0, 12)
-            .map(([tag, count]) => ({ tag, count }));
+            return [...counts.entries()]
+                .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                .slice(0, 12)
+                .map(([tag, count]) => ({ tag, count }));
+        };
+        const topTags = computeTopTags([...permanent, ...project, ...experience, ...pitfalls]);
+        const tagsByGroup = {
+            permanent: computeTopTags(permanent),
+            project: computeTopTags(project),
+            experience: computeTopTags(experience),
+            pitfalls: computeTopTags(pitfalls),
+        };
         const pendingReviews = this.service.listPendingReviews().map(r => {
             const grp = r.category === 'pitfall' ? 'pitfalls' : r.tier === 'L0' ? 'permanent' : r.tier === 'L1' ? 'project' : 'experience';
             return {
@@ -421,6 +430,7 @@ export class MemoryWebUiServer {
                 totalRedactions: privacy.totalRedactions,
             },
             topTags,
+            tagsByGroup,
             pendingReviews,
             pendingHabits,
             pendingConflicts,

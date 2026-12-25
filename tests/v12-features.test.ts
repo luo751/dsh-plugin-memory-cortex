@@ -89,8 +89,13 @@ describe('v1.2.0 Features (AI View Preview, Review Gate, Tags, Backup/Export)', 
       assert.deepEqual(savedCard.item.tags, ['发布流程', '质量检查'])
 
       const ovRes = await fetch(`${base}/api/overview?lang=zh`)
-      const ov = (await ovRes.json()) as { topTags: Array<{ tag: string; count: number }> }
+      const ov = (await ovRes.json()) as {
+        topTags: Array<{ tag: string; count: number }>
+        tagsByGroup: Record<string, Array<{ tag: string; count: number }>>
+      }
       assert.ok(ov.topTags.some(t => t.tag === '发布流程'))
+      assert.ok(ov.tagsByGroup['experience']!.some(t => t.tag === '发布流程'))
+      assert.equal(ov.tagsByGroup['project']!.some(t => t.tag === '发布流程'), false)
 
       const filteredRes = await fetch(`${base}/api/memories?group=experience&tag=${encodeURIComponent('发布流程')}`)
       const filtered = (await filteredRes.json()) as { items: Array<{ title: string }> }
