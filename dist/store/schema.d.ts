@@ -53,6 +53,10 @@ export declare function rowToRevision(row: RawRevisionRow): MemoryRevision;
 export declare function buildAutoSummary(title: string, content: string): string;
 export declare function tierRank(tier: MemoryTier): number;
 export declare function isInternalDshDir(folderPath: string): boolean;
+/** Extract the leaf folder name across Windows (`\`) and POSIX (`/`) paths. */
+export declare function extractCrossPlatformFolderName(folderPath: string): string;
+/** Extract the parent folder name across Windows (`\`) and POSIX (`/`) paths. */
+export declare function extractCrossPlatformParentName(folderPath: string): string;
 export declare function initStoreSchema(db: DatabaseSync, dbPath: string): void;
 /** Idempotently migrate legacy v1 databases without data loss. */
 export declare function migrateStoreSchema(db: DatabaseSync): void;

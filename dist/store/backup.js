@@ -1,6 +1,5 @@
-import { basename } from 'node:path';
 import { mergeTags } from '../metabolism.js';
-import { buildAutoSummary, isInternalDshDir, rowToRecord } from './schema.js';
+import { buildAutoSummary, extractCrossPlatformFolderName, isInternalDshDir, rowToRecord, } from './schema.js';
 /** Export lossless `dsh-memory-cortex/v2` JSON backup (active + paused + workspaces + personas + links). */
 export function executeExportJson(ctx, workspaceId) {
     const isGlobalOnly = workspaceId === 'global';
@@ -149,7 +148,9 @@ export async function executeImportJson(ctx, jsonText) {
                 const fp = typeof w.folderPath === 'string' ? w.folderPath.trim() : '';
                 if (!fp || isInternalDshDir(fp))
                     continue;
-                const fn = typeof w.folderName === 'string' && w.folderName.trim() ? w.folderName.trim() : basename(fp);
+                const fn = typeof w.folderName === 'string' && w.folderName.trim()
+                    ? w.folderName.trim()
+                    : extractCrossPlatformFolderName(fp);
                 const k = fn.toLowerCase();
                 importedNameCounts.set(k, (importedNameCounts.get(k) ?? 0) + 1);
             }
@@ -162,7 +163,9 @@ export async function executeImportJson(ctx, jsonText) {
                 const folderPath = typeof w.folderPath === 'string' ? w.folderPath.trim() : '';
                 if (!folderPath || isInternalDshDir(folderPath))
                     continue;
-                const folderName = typeof w.folderName === 'string' && w.folderName.trim() ? w.folderName.trim() : basename(folderPath);
+                const folderName = typeof w.folderName === 'string' && w.folderName.trim()
+                    ? w.folderName.trim()
+                    : extractCrossPlatformFolderName(folderPath);
                 const lowerName = folderName.toLowerCase();
                 if (!localIds.has(wid) && importedNameCounts.get(lowerName) === 1 && uniqueLocalByName.has(lowerName)) {
                     wsIdRemap.set(wid, uniqueLocalByName.get(lowerName));

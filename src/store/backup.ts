@@ -5,7 +5,13 @@ import type { EmbeddingProvider } from '../embedding.js'
 import { mergeTags } from '../metabolism.js'
 import type { PrivacyGuard } from '../privacy.js'
 import type { UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from '../types.js'
-import { buildAutoSummary, isInternalDshDir, rowToRecord, type RawMemoryRow } from './schema.js'
+import {
+  buildAutoSummary,
+  extractCrossPlatformFolderName,
+  isInternalDshDir,
+  rowToRecord,
+  type RawMemoryRow,
+} from './schema.js'
 
 export interface StoreBackupContext {
   readonly db: DatabaseSync
@@ -238,7 +244,10 @@ export async function executeImportJson(
         if (!w || typeof w.workspaceId !== 'string' || !w.workspaceId.trim() || w.workspaceId === 'global') continue
         const fp = typeof w.folderPath === 'string' ? w.folderPath.trim() : ''
         if (!fp || isInternalDshDir(fp)) continue
-        const fn = typeof w.folderName === 'string' && w.folderName.trim() ? w.folderName.trim() : basename(fp)
+        const fn =
+          typeof w.folderName === 'string' && w.folderName.trim()
+            ? w.folderName.trim()
+            : extractCrossPlatformFolderName(fp)
         const k = fn.toLowerCase()
         importedNameCounts.set(k, (importedNameCounts.get(k) ?? 0) + 1)
       }
@@ -253,7 +262,9 @@ export async function executeImportJson(
         const folderPath = typeof w.folderPath === 'string' ? w.folderPath.trim() : ''
         if (!folderPath || isInternalDshDir(folderPath)) continue
         const folderName =
-          typeof w.folderName === 'string' && w.folderName.trim() ? w.folderName.trim() : basename(folderPath)
+          typeof w.folderName === 'string' && w.folderName.trim()
+            ? w.folderName.trim()
+            : extractCrossPlatformFolderName(folderPath)
         const lowerName = folderName.toLowerCase()
 
         if (!localIds.has(wid) && importedNameCounts.get(lowerName) === 1 && uniqueLocalByName.has(lowerName)) {

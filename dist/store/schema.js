@@ -88,6 +88,16 @@ export function isInternalDshDir(folderPath) {
     }
     return false;
 }
+/** Extract the leaf folder name across Windows (`\`) and POSIX (`/`) paths. */
+export function extractCrossPlatformFolderName(folderPath) {
+    const parts = folderPath.replace(/[\\/]+$/, '').split(/[\\/]+/).filter(Boolean);
+    return parts[parts.length - 1] ?? folderPath.trim();
+}
+/** Extract the parent folder name across Windows (`\`) and POSIX (`/`) paths. */
+export function extractCrossPlatformParentName(folderPath) {
+    const parts = folderPath.replace(/[\\/]+$/, '').split(/[\\/]+/).filter(Boolean);
+    return parts.length >= 2 ? (parts[parts.length - 2] ?? '') : '';
+}
 export function initStoreSchema(db, dbPath) {
     if (dbPath !== ':memory:') {
         db.exec('PRAGMA journal_mode = WAL;');

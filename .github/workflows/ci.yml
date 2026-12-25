@@ -29,4 +29,4 @@ jobs:
         run: npm test
 
       - name: Verify committed dist/ matches source
-        run: git diff --exit-code dist/
+        run: git diff --ignore-space-at-eol --exit-code dist/

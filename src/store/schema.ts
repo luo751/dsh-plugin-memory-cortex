@@ -147,6 +147,18 @@ export function isInternalDshDir(folderPath: string): boolean {
   return false
 }
 
+/** Extract the leaf folder name across Windows (`\`) and POSIX (`/`) paths. */
+export function extractCrossPlatformFolderName(folderPath: string): string {
+  const parts = folderPath.replace(/[\\/]+$/, '').split(/[\\/]+/).filter(Boolean)
+  return parts[parts.length - 1] ?? folderPath.trim()
+}
+
+/** Extract the parent folder name across Windows (`\`) and POSIX (`/`) paths. */
+export function extractCrossPlatformParentName(folderPath: string): string {
+  const parts = folderPath.replace(/[\\/]+$/, '').split(/[\\/]+/).filter(Boolean)
+  return parts.length >= 2 ? (parts[parts.length - 2] ?? '') : ''
+}
+
 export function initStoreSchema(db: DatabaseSync, dbPath: string): void {
   if (dbPath !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL;')

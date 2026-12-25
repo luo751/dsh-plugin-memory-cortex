@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { buildAutoSummary, generateMemoryId, initStoreSchema, isInternalDshDir, migrateStoreSchema, rowToRecord, rowToRevision, tierRank, } from './store/schema.js';
+import { buildAutoSummary, extractCrossPlatformFolderName, extractCrossPlatformParentName, generateMemoryId, initStoreSchema, isInternalDshDir, migrateStoreSchema, rowToRecord, rowToRevision, tierRank, } from './store/schema.js';
 import { executeHybridSearch } from './store/search.js';
 import { executeBucketedTidy, executeMaintenance } from './store/maintenance.js';
 import { executeExportJson, executeImportJson } from './store/backup.js';
@@ -1821,8 +1821,10 @@ export class MemoryStore {
             return;
         if (isInternalDshDir(folderPath))
             return;
-        const resolved = resolve(folderPath);
-        const rawName = basename(resolved) || resolved;
+        const trimmed = folderPath.trim();
+        const isWindowsPath = /^[a-zA-Z]:[\\/]|^\\\\/.test(trimmed);
+        const resolved = isWindowsPath ? trimmed : resolve(trimmed);
+        const rawName = extractCrossPlatformFolderName(resolved) || resolved;
         this.db
             .prepare(`INSERT INTO workspaces (workspace_id, folder_name, folder_path, last_seen_at)
          VALUES (?, ?, ?, ?)
@@ -1846,7 +1848,7 @@ export class MemoryStore {
         return rows.map(r => {
             let displayName = r.folder_name;
             if ((nameCounts.get(r.folder_name) ?? 0) > 1) {
-                const parent = basename(dirname(r.folder_path));
+                const parent = extractCrossPlatformParentName(r.folder_path);
                 if (parent)
                     displayName = `${parent} / ${r.folder_name}`;
             }

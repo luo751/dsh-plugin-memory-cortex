@@ -4,6 +4,8 @@ import { basename, dirname, resolve } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import {
   buildAutoSummary,
+  extractCrossPlatformFolderName,
+  extractCrossPlatformParentName,
   generateMemoryId,
   initStoreSchema,
   isInternalDshDir,
@@ -2429,8 +2431,10 @@ export class MemoryStore {
     this.assertOpen()
     if (!workspaceId || workspaceId === 'global') return
     if (isInternalDshDir(folderPath)) return
-    const resolved = resolve(folderPath)
-    const rawName = basename(resolved) || resolved
+    const trimmed = folderPath.trim()
+    const isWindowsPath = /^[a-zA-Z]:[\\/]|^\\\\/.test(trimmed)
+    const resolved = isWindowsPath ? trimmed : resolve(trimmed)
+    const rawName = extractCrossPlatformFolderName(resolved) || resolved
     this.db
       .prepare(
         `INSERT INTO workspaces (workspace_id, folder_name, folder_path, last_seen_at)
@@ -2460,7 +2464,7 @@ export class MemoryStore {
     return rows.map(r => {
       let displayName = r.folder_name
       if ((nameCounts.get(r.folder_name) ?? 0) > 1) {
-        const parent = basename(dirname(r.folder_path))
+        const parent = extractCrossPlatformParentName(r.folder_path)
         if (parent) displayName = `${parent} / ${r.folder_name}`
       }
       return {
