@@ -125,6 +125,32 @@ function isSelfMemoryStep(step) {
         return true;
     return /\bmemory_(?:save|search|correct|forget)\b|Cannot correct memory/i.test(step.summary);
 }
+/** Internal orchestration tools produce transient logs, not reusable user-facing pitfalls. */
+function isInternalToolStep(step) {
+    const toolName = step.toolName.trim().toLowerCase();
+    if (/^(?:timeline_|session_|job_|schedule_|subagent|send_message|wait_agent|list_agents|cordis_inspect|create_goal|update_goal|get_goal|load_workspace_dependencies)/.test(toolName)) {
+        return true;
+    }
+    const summary = step.summary.trim();
+    return (/\b(?:tree|task)\s*[-:]\s*\{?"?tree"?\s*[:=]\s*"?tree-[a-z0-9]+/i.test(summary) ||
+        /(?:\{\s*"(?:tree|tasks|questions)"\s*:|\b(?:next|counts|progress)\s*:\s*\{)/i.test(summary) ||
+        /(?:\.{3}|…|\[truncated\]|\b(?:truncated|截断|被截断)\b)/i.test(summary));
+}
+/** Reject generic or malformed candidates before they enter review or long-term memory. */
+function isLowQualityPitfall(candidate) {
+    const text = `${candidate.title}\n${candidate.trigger}\n${candidate.fix}`.trim();
+    if (text.length < 24 || text.length > 700)
+        return true;
+    if (/^(?:tool|unknown|command)\s*(?:避坑经验|pitfall|fix)?$/i.test(candidate.title.trim()))
+        return true;
+    if (/tree-[a-z0-9]{8,}|\b(?:timeline|session_event|wait_agent|job_output)\b/i.test(text))
+        return true;
+    if (/(?:\.{3}|…|\[truncated\]|\b(?:truncated|截断|被截断)\b)/i.test(text))
+        return true;
+    if (/\{\s*"|\}\s*$|```|\b(?:tool|error)\s*:\s*\{?/i.test(candidate.trigger) && /\b(?:tool|error)\s*:\s*\{?/i.test(candidate.fix))
+        return true;
+    return false;
+}
 /**
  * Dual-Gear Hybrid Intelligence Engine powering:
  * - Zero-Token Fast Mode vs. Bounded Smart Hybrid Mode (<= 800 tokens/call + cooldown + silent fallback)
@@ -259,7 +285,7 @@ export class IntelligenceEngine {
         const steps = [
             ...this.consumeSessionTrajectory(payload.sessionId),
             ...(payload.toolSteps ?? []),
-        ].filter(s => !isSelfMemoryStep(s));
+        ].filter(s => !isSelfMemoryStep(s) && !isInternalToolStep(s));
         // Find closed loop: an error step followed later by a succeeding step
         let failStep = null;
         let fixStep = null;
@@ -290,12 +316,14 @@ export class IntelligenceEngine {
                         if (match) {
                             const parsed = JSON.parse(match[0]);
                             if (typeof parsed['trigger'] === 'string' && typeof parsed['fix'] === 'string') {
-                                return {
+                                const candidate = {
                                     title: typeof parsed['title'] === 'string' && parsed['title'].trim() ? parsed['title'].trim() : localCandidate.title,
                                     trigger: parsed['trigger'].trim(),
                                     fix: parsed['fix'].trim(),
                                     tags: localCandidate.tags,
                                 };
+                                if (!isLowQualityPitfall(candidate))
+                                    return candidate;
                             }
                         }
                     }
@@ -304,7 +332,7 @@ export class IntelligenceEngine {
                     }
                 }
             }
-            return localCandidate;
+            return isLowQualityPitfall(localCandidate) ? null : localCandidate;
         }
         // Conversational fallback: explicit "报错/失败 ... 改成/解决 ..." closed-loop in turn text
         const combined = `${payload.userText}\n${payload.assistantText ?? ''}`;
@@ -312,12 +340,13 @@ export class IntelligenceEngine {
         if (convMatch) {
             const trigger = convMatch[1].trim();
             const fix = convMatch[2].trim();
-            return {
+            const candidate = {
                 title: trigger.length <= 24 ? `${trigger}避坑` : `${trigger.slice(0, 22)}…避坑`,
                 trigger,
                 fix,
                 tags: ['pitfall-vaccine'],
             };
+            return isLowQualityPitfall(candidate) ? null : candidate;
         }
         return null;
     }

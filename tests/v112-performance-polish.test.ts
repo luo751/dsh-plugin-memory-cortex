@@ -238,6 +238,41 @@ describe('v1.12.0 Performance, Caching & Tool Isolation Optimizations', () => {
       })
       assert.equal(pit, null, 'Pitfall Vaccine must ignore memory_* self-referential failures')
 
+      const timelineNoise = await svc.intelligence.extractPitfallVaccine({
+        sessionId: 's_noise',
+        workspaceId: svc.workspaceId,
+        profile: svc.profile,
+        userText: '继续处理任务',
+        toolSteps: [
+          {
+            sessionId: 's_noise',
+            toolName: 'timeline_tasks',
+            isError: true,
+            summary: 'tool: {"tree":"tree-ccd96e3ddbc8fecd","timeout_ms":5}',
+          },
+          {
+            sessionId: 's_noise',
+            toolName: 'timeline_tasks',
+            isError: false,
+            summary: '{"tree":{"id":"tree-ccd96e3ddbc8fecd","progress":{"bloc..."}',
+          },
+        ],
+      })
+      assert.equal(timelineNoise, null, 'Pitfall Vaccine must ignore internal timeline JSON and truncated logs')
+
+      const realPitfall = await svc.intelligence.extractPitfallVaccine({
+        sessionId: 's_real',
+        workspaceId: svc.workspaceId,
+        profile: svc.profile,
+        userText: '继续修复项目',
+        toolSteps: [
+          { sessionId: 's_real', toolName: 'npm test', isError: true, summary: '测试失败：缺少 dist 文件' },
+          { sessionId: 's_real', toolName: 'npm run build', isError: false, summary: '重新构建 dist 后测试通过' },
+        ],
+      })
+      assert.ok(realPitfall, 'Pitfall Vaccine must retain a concrete user-facing failure and fix')
+      assert.match(realPitfall!.trigger, /缺少 dist/)
+
       // Internal tags (`pitfall-vaccine`, `tool`) must be hidden from Web UI cards
       await svc.save({
         tier: 'L1',
