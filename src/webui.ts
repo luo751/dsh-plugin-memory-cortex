@@ -181,19 +181,30 @@ export class MemoryWebUiServer {
       })
     })
 
-    await new Promise<void>((resolveStart, rejectStart) => {
-      const onError = (err: Error): void => {
-        server.removeListener('listening', onListening)
-        rejectStart(err)
+    const listenOn = (port: number): Promise<void> =>
+      new Promise<void>((resolveStart, rejectStart) => {
+        const onError = (err: Error): void => {
+          server.removeListener('listening', onListening)
+          rejectStart(err)
+        }
+        const onListening = (): void => {
+          server.removeListener('error', onError)
+          resolveStart()
+        }
+        server.once('error', onError)
+        server.once('listening', onListening)
+        server.listen(port, host)
+      })
+
+    try {
+      await listenOn(requestedPort)
+    } catch (err) {
+      if (requestedPort > 0 && (err as NodeJS.ErrnoException)?.code === 'EADDRINUSE') {
+        await listenOn(0)
+      } else {
+        throw err
       }
-      const onListening = (): void => {
-        server.removeListener('error', onError)
-        resolveStart()
-      }
-      server.once('error', onError)
-      server.once('listening', onListening)
-      server.listen(requestedPort, host)
-    })
+    }
 
     const addr = server.address() as AddressInfo
     this.server = server
@@ -533,6 +544,124 @@ export class MemoryWebUiServer {
     }
   }
 
+  private isLoopbackHost(hostname: string): boolean {
+    const clean = hostname.toLowerCase().trim()
+    return clean === '127.0.0.1' || clean === 'localhost' || clean === '[::1]' || clean === '::1'
+  }
+
+  private parseHostParts(hostHeader: string): { hostname: string; port: string } {
+    const trimmed = hostHeader.trim().toLowerCase()
+    if (trimmed.startsWith('[')) {
+      const end = trimmed.indexOf(']')
+      if (end >= 0) {
+        const hostname = trimmed.slice(0, end + 1)
+        const port = trimmed[end + 1] === ':' ? trimmed.slice(end + 2) : ''
+        return { hostname, port }
+      }
+    }
+    const colonIdx = trimmed.lastIndexOf(':')
+    if (colonIdx >= 0) {
+      return { hostname: trimmed.slice(0, colonIdx), port: trimmed.slice(colonIdx + 1) }
+    }
+    return { hostname: trimmed, port: '' }
+  }
+
+  private isSameOriginHost(urlHost: string, reqHost: string | undefined): boolean {
+    if (!reqHost) return true
+    const a = this.parseHostParts(urlHost)
+    const b = this.parseHostParts(reqHost)
+    if (a.hostname === b.hostname && a.port === b.port) return true
+    if (this.isLoopbackHost(a.hostname) && this.isLoopbackHost(b.hostname) && a.port === b.port) {
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Protect local-only HTTP endpoints against DNS rebinding and cross-site CSRF writes.
+   */
+  private validateRequestSecurity(req: IncomingMessage, res: ServerResponse, lang: UiLanguage): boolean {
+    const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim() : ''
+    if (this.server !== null && hostHeader) {
+      const { hostname } = this.parseHostParts(hostHeader)
+      if (!this.isLoopbackHost(hostname)) {
+        sendJson(res, 403, {
+          message: lang === 'en' ? 'Access denied: non-local host.' : '已拒绝非本机来源的访问。',
+        })
+        return false
+      }
+    }
+
+    const method = (req.method ?? 'GET').toUpperCase()
+    if (method === 'POST' || method === 'PUT' || method === 'DELETE' || method === 'PATCH') {
+      const secFetchSite =
+        typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'].trim().toLowerCase() : ''
+      if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+        sendJson(res, 403, {
+          message: lang === 'en' ? 'Cross-site request blocked.' : '已拦截跨站写入请求。',
+        })
+        return false
+      }
+
+      const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : ''
+      if (originHeader) {
+        if (originHeader.toLowerCase() === 'null') {
+          sendJson(res, 403, {
+            message: lang === 'en' ? 'Cross-site request blocked.' : '已拦截跨站写入请求。',
+          })
+          return false
+        }
+        try {
+          const parsedOrigin = new URL(originHeader)
+          if (!this.isSameOriginHost(parsedOrigin.host, hostHeader || undefined)) {
+            sendJson(res, 403, {
+              message: lang === 'en' ? 'Cross-site request blocked.' : '已拦截跨站写入请求。',
+            })
+            return false
+          }
+        } catch {
+          sendJson(res, 403, {
+            message: lang === 'en' ? 'Invalid request origin.' : '请求来源无效，已拦截。',
+          })
+          return false
+        }
+      } else if (!secFetchSite && typeof req.headers.referer === 'string' && req.headers.referer.trim()) {
+        try {
+          const parsedRef = new URL(req.headers.referer.trim())
+          if (!this.isSameOriginHost(parsedRef.host, hostHeader || undefined)) {
+            sendJson(res, 403, {
+              message: lang === 'en' ? 'Cross-site request blocked.' : '已拦截跨站写入请求。',
+            })
+            return false
+          }
+        } catch {
+          sendJson(res, 403, {
+            message: lang === 'en' ? 'Invalid request referer.' : '请求来源无效，已拦截。',
+          })
+          return false
+        }
+      }
+
+      const contentType =
+        typeof req.headers['content-type'] === 'string' ? req.headers['content-type'].trim().toLowerCase() : ''
+      const hasBody = Number(req.headers['content-length'] ?? 0) > 0 || Boolean(req.headers['transfer-encoding'])
+      if (contentType && !contentType.startsWith('application/json')) {
+        sendJson(res, 415, {
+          message: lang === 'en' ? 'Content-Type must be application/json.' : '请求格式必须为 JSON。',
+        })
+        return false
+      }
+      if (method !== 'DELETE' && hasBody && !contentType.startsWith('application/json')) {
+        sendJson(res, 415, {
+          message: lang === 'en' ? 'Content-Type must be application/json.' : '请求格式必须为 JSON。',
+        })
+        return false
+      }
+    }
+
+    return true
+  }
+
   public async handleRequest(
     req: IncomingMessage,
     res: ServerResponse,
@@ -540,6 +669,10 @@ export class MemoryWebUiServer {
   ): Promise<void> {
     const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
     const lang = this.resolveLang(parsedUrl.searchParams.get('lang'))
+
+    if (!this.validateRequestSecurity(req, res, lang)) {
+      return
+    }
 
     try {
       const method = req.method ?? 'GET'
@@ -1013,7 +1146,7 @@ export class MemoryWebUiServer {
           res.end(md)
           return
         }
-        const json = this.service.exportJson(wsArg)
+        const json = this.service.exportJson()
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Disposition': 'attachment; filename="memory-cortex-backup.json"',

@@ -4,7 +4,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { resolveDefaultDbPath } from './config.js';
 import { cosineSimilarity, deserializeEmbedding, serializeEmbedding, } from './embedding.js';
-import { computeDuplicateSimilarity, computeEffectiveConfidence, mergeTags, reinforceConfidence, shouldAutoArchive, shouldPurgeTrashed, stripBoilerplateForDedup, } from './metabolism.js';
+import { computeDuplicateSimilarity, computeEffectiveConfidence, extractCanonicalConcepts, mergeTags, reinforceConfidence, shouldAutoArchive, shouldPurgeTrashed, stripBoilerplateForDedup, } from './metabolism.js';
 import { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, extractLikeFallbackTerms, extractSimilarityShingles, } from './tokenizer.js';
 function generateMemoryId() {
     const ts = Date.now().toString(36);
@@ -2450,15 +2450,19 @@ export class MemoryStore {
                 : "profile = ? AND status = 'active'";
             const params = workspaceId ? [this.config.profile, workspaceId] : [this.config.profile];
             const rawRows = this.db
-                .prepare(`SELECT * FROM memories WHERE ${where} ORDER BY importance DESC, confidence DESC, updated_at DESC`)
+                .prepare(`SELECT * FROM memories WHERE ${where} ORDER BY importance DESC, confidence DESC, updated_at DESC LIMIT 600`)
                 .all(...params);
             const prepared = rawRows.map(r => {
                 const text = `${r.title}\n${r.pitfall_trigger ?? ''}\n${r.pitfall_fix ?? ''}\n${r.content}`;
+                const cleanText = stripBoilerplateForDedup(`${r.title}\n${r.content}`);
+                const shingles = extractSimilarityShingles(cleanText || text);
                 return {
                     row: r,
                     vec: deserializeEmbedding(r.embedding),
                     text,
-                    richness: extractSimilarityShingles(stripBoilerplateForDedup(`${r.title}\n${r.content}`)).size,
+                    richness: shingles.size,
+                    shingles,
+                    concepts: extractCanonicalConcepts(text),
                     tags: rowToRecord(r).tags,
                 };
             });
@@ -2475,6 +2479,30 @@ export class MemoryStore {
                     return b.row.confidence - a.row.confidence;
                 return b.row.updated_at - a.row.updated_at;
             });
+            // Build lightweight inverted bucket index per (persona, session_only) to avoid blind O(N^2) scans
+            const bucketToIndices = new Map();
+            const pushBucket = (key, idx) => {
+                let list = bucketToIndices.get(key);
+                if (!list) {
+                    list = [];
+                    bucketToIndices.set(key, list);
+                }
+                list.push(idx);
+            };
+            for (let idx = 0; idx < prepared.length; idx += 1) {
+                const entry = prepared[idx];
+                const partition = `${entry.row.persona_id || 'all'}|${entry.row.session_only ? 1 : 0}`;
+                let added = 0;
+                for (const s of entry.shingles) {
+                    pushBucket(`${partition}|s:${s}`, idx);
+                    added += 1;
+                    if (added >= 24)
+                        break;
+                }
+                for (const c of entry.concepts) {
+                    pushBucket(`${partition}|c:${c}`, idx);
+                }
+            }
             const consumed = new Set();
             const sameScopeThreshold = Math.min(this.config.metabolism.nearDuplicateThreshold, 0.72);
             const crossScopeThreshold = 0.8;
@@ -2483,7 +2511,32 @@ export class MemoryStore {
                 const keep = keepEntry.row;
                 if (consumed.has(keep.id))
                     continue;
-                for (let j = i + 1; j < prepared.length; j += 1) {
+                const partition = `${keep.persona_id || 'all'}|${keep.session_only ? 1 : 0}`;
+                const candidateSet = new Set();
+                let scannedShingles = 0;
+                for (const s of keepEntry.shingles) {
+                    const list = bucketToIndices.get(`${partition}|s:${s}`);
+                    if (list) {
+                        for (const j of list) {
+                            if (j > i)
+                                candidateSet.add(j);
+                        }
+                    }
+                    scannedShingles += 1;
+                    if (scannedShingles >= 24)
+                        break;
+                }
+                for (const c of keepEntry.concepts) {
+                    const list = bucketToIndices.get(`${partition}|c:${c}`);
+                    if (list) {
+                        for (const j of list) {
+                            if (j > i)
+                                candidateSet.add(j);
+                        }
+                    }
+                }
+                const candidates = [...candidateSet].sort((a, b) => a - b);
+                for (const j of candidates) {
                     const dupEntry = prepared[j];
                     const dup = dupEntry.row;
                     if (consumed.has(dup.id))
@@ -2676,12 +2729,48 @@ export class MemoryStore {
     }
     exportJson(workspaceId) {
         this.assertOpen();
-        const rows = this.list({ workspaceId, status: 'active', limit: 500 });
+        const rawRows = workspaceId && workspaceId !== 'all'
+            ? this.db
+                .prepare(`SELECT * FROM memories
+               WHERE profile = ? AND status = 'active' AND (scope = 'global' OR workspace_id = ?)
+               ORDER BY updated_at DESC`)
+                .all(this.config.profile, workspaceId)
+            : this.db
+                .prepare(`SELECT * FROM memories
+               WHERE profile = ? AND status = 'active'
+               ORDER BY updated_at DESC`)
+                .all(this.config.profile);
+        const rows = rawRows.map(rowToRecord);
+        const idSet = new Set(rows.map(r => r.id));
+        const personaRows = this.db
+            .prepare('SELECT id, icon, name_zh, name_en, builtin, sort_order, created_at FROM personas WHERE builtin = 0 ORDER BY sort_order ASC, created_at ASC')
+            .all();
+        const personas = personaRows.map(p => ({
+            id: p.id,
+            icon: p.icon,
+            nameZh: p.name_zh,
+            nameEn: p.name_en,
+            builtin: false,
+            sortOrder: p.sort_order,
+            createdAt: p.created_at,
+        }));
+        const linkRows = this.db
+            .prepare('SELECT source_id, target_id, weight FROM memory_links WHERE source_id < target_id')
+            .all();
+        const links = linkRows
+            .filter(l => idSet.has(l.source_id) && idSet.has(l.target_id))
+            .map(l => ({
+            sourceId: l.source_id,
+            targetId: l.target_id,
+            weight: Number(l.weight),
+        }));
         return JSON.stringify({
-            format: 'dsh-memory-cortex/v1',
+            format: 'dsh-memory-cortex/v2',
             exportedAt: new Date().toISOString(),
             profile: this.config.profile,
             count: rows.length,
+            personas,
+            links,
             memories: rows,
         }, null, 2);
     }
@@ -2691,15 +2780,58 @@ export class MemoryStore {
         if (!Array.isArray(parsed.memories)) {
             throw new Error('Invalid memory export JSON: missing "memories" array');
         }
+        let restoredMeta = false;
+        if (Array.isArray(parsed.personas) && parsed.personas.length > 0) {
+            const insertPersona = this.db.prepare(`INSERT OR IGNORE INTO personas (id, icon, name_zh, name_en, builtin, sort_order, created_at)
+         VALUES (?, ?, ?, ?, 0, ?, ?)`);
+            for (const p of parsed.personas) {
+                if (!p || typeof p.id !== 'string' || !p.id.trim() || typeof p.nameZh !== 'string' || !p.nameZh.trim()) {
+                    continue;
+                }
+                insertPersona.run(p.id.trim(), typeof p.icon === 'string' ? p.icon : '', p.nameZh.trim(), typeof p.nameEn === 'string' && p.nameEn.trim() ? p.nameEn.trim() : p.nameZh.trim(), typeof p.sortOrder === 'number' ? p.sortOrder : 100, typeof p.createdAt === 'number' ? p.createdAt : Date.now());
+                restoredMeta = true;
+            }
+        }
         let imported = 0;
         let skipped = 0;
+        const idMap = new Map();
+        const metaUpdateStmt = this.db.prepare('UPDATE memories SET prevented_count = MAX(prevented_count, ?), hit_count = MAX(hit_count, ?), paused = ? WHERE id = ?');
         for (const item of parsed.memories) {
             if (!item || typeof item.title !== 'string' || typeof item.content !== 'string') {
                 skipped += 1;
                 continue;
             }
-            await this.upsertMemory(item);
+            const res = await this.upsertMemory({
+                ...item,
+                skipConflictCheck: true,
+            });
+            if (typeof item.id === 'string' && item.id.trim()) {
+                idMap.set(item.id.trim(), res.record.id);
+            }
+            if ((typeof item.preventedCount === 'number' && item.preventedCount > 0) ||
+                (typeof item.hitCount === 'number' && item.hitCount > 0) ||
+                item.paused === true) {
+                metaUpdateStmt.run(Math.max(0, Math.round(item.preventedCount ?? 0)), Math.max(0, Math.round(item.hitCount ?? 0)), item.paused ? 1 : 0, res.record.id);
+            }
             imported += 1;
+        }
+        if (Array.isArray(parsed.links) && parsed.links.length > 0) {
+            this.runInTransaction(() => {
+                for (const l of parsed.links) {
+                    if (!l || typeof l.sourceId !== 'string' || typeof l.targetId !== 'string')
+                        continue;
+                    const src = idMap.get(l.sourceId) ?? l.sourceId;
+                    const dst = idMap.get(l.targetId) ?? l.targetId;
+                    if (src === dst)
+                        continue;
+                    const weight = typeof l.weight === 'number' && Number.isFinite(l.weight) ? Math.max(0.1, l.weight) : 1.0;
+                    this.linkMemories(src, dst, weight);
+                    restoredMeta = true;
+                }
+            });
+        }
+        if (imported > 0 || restoredMeta) {
+            this.bumpMutation();
         }
         return { imported, skipped };
     }

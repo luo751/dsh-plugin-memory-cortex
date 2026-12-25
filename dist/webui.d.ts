@@ -23,6 +23,13 @@ export declare class MemoryWebUiServer {
     private getSessionTitleMap;
     private toFriendlyCard;
     private buildOverview;
+    private isLoopbackHost;
+    private parseHostParts;
+    private isSameOriginHost;
+    /**
+     * Protect local-only HTTP endpoints against DNS rebinding and cross-site CSRF writes.
+     */
+    private validateRequestSecurity;
     handleRequest(req: IncomingMessage, res: ServerResponse, basePath?: string): Promise<void>;
 }
 //# sourceMappingURL=webui.d.ts.map

@@ -1659,13 +1659,36 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
     }
 
     function highlightText(text, query) {
-      const safe = escapeHtml(text);
+      const raw = String(text || '');
       const q = (query || '').trim();
-      if (!q) return safe;
+      if (!q) return escapeHtml(raw);
       const tokens = q.split(/\\s+/).filter(t => t.length >= 1).slice(0, 6);
-      if (tokens.length === 0) return safe;
+      if (tokens.length === 0) return escapeHtml(raw);
       const pattern = tokens.map(t => t.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&')).join('|');
-      try { return safe.replace(new RegExp('(' + pattern + ')', 'gi'), '<mark>$1</mark>'); } catch { return safe; }
+      try {
+        const re = new RegExp(pattern, 'gi');
+        let out = '';
+        let lastIndex = 0;
+        let match;
+        while ((match = re.exec(raw)) !== null) {
+          if (match.index > lastIndex) {
+            out += escapeHtml(raw.slice(lastIndex, match.index));
+          }
+          const matchedText = match[0];
+          if (matchedText.length === 0) {
+            re.lastIndex += 1;
+            continue;
+          }
+          out += '<mark>' + escapeHtml(matchedText) + '</mark>';
+          lastIndex = match.index + matchedText.length;
+        }
+        if (lastIndex < raw.length) {
+          out += escapeHtml(raw.slice(lastIndex));
+        }
+        return out;
+      } catch {
+        return escapeHtml(raw);
+      }
     }
 
     function formatTime(ts) {

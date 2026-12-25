@@ -119,7 +119,38 @@ const HEURISTIC_RULES = [
         confidence: 0.85,
         tag: 'preference',
     },
+    {
+        regex: /(?:我(?:的)?主力(?:机|机器|电脑|系统)|我的电脑是|我平时(?:主要)?用|我(?:现在|目前)?(?:主要)?(?:写|用|在做)|后端统一(?:用|写)|前端统一(?:用|写)|项目统一(?:用|使用)|my\s+main\s+(?:machine|os|setup)\s+is|i\s+(?:usually|mainly)\s+use)\s*[:：]?\s*([^\n。！？!?]{2,160})/i,
+        tier: 'L2',
+        category: 'fact',
+        scope: 'global',
+        confidence: 0.82,
+        tag: 'user-fact',
+        useFullMatch: true,
+        minChars: 6,
+    },
 ];
+const ZH_QUESTION_RE = /(?:吗|呢|么)[？?]?$|还是[^\n。！!]{1,24}[？?]?$|(?:一般用|通常用|怎么|如何|为什么|为啥|啥时候|是不是|能不能|可不可以|有没有|哪个|哪种|什么(?:更好|区别|原因|方案|意思|时候))/;
+const EN_QUESTION_RE = /^(?:what|how|why|which|where|when|who|should|could|would|can|is|are|do|does|did)\b/i;
+const EN_CHOICE_QUESTION_RE = /\bwhich\s+is\s+better\b/i;
+/** Detect Chinese/English interrogative or choice questions so they are never distilled as rules or facts. */
+export function isQuestionClause(text) {
+    const clean = text.trim();
+    if (!clean)
+        return false;
+    if (clean.endsWith('?') || clean.endsWith('？'))
+        return true;
+    if (ZH_QUESTION_RE.test(clean))
+        return true;
+    if (EN_QUESTION_RE.test(clean) || EN_CHOICE_QUESTION_RE.test(clean))
+        return true;
+    return false;
+}
+function splitSentencesWithPunctuation(text) {
+    return (text.match(/[^。！？!?\r\n]+[。！？!?]?/g) ?? [])
+        .map(s => s.trim())
+        .filter(Boolean);
+}
 const LLM_DISTILL_SYSTEM_PROMPT = `You are a concise long-term memory distiller for an AI coding agent.
 Extract ONLY high-signal, reusable facts (hard rules, architectural decisions, bug root-cause pitfalls, persistent user preferences, or unfinished cross-session todos).
 Place core user identity, preferred form of address, and critical dietary/safety constraints in tier "L0" with scope "global".
@@ -319,7 +350,7 @@ export class AsyncDistiller {
         if (TRIVIAL_UTTERANCE_RE.test(userText) && assistantText.length < 80) {
             return { skipped: persisted.length === 0, reason: persisted.length === 0 ? 'trivial-utterance' : undefined, persisted };
         }
-        const heuristicCandidates = this.extractHeuristicCandidates(userText, assistantText);
+        const heuristicCandidates = this.extractHeuristicCandidates(userText);
         let candidates = [...coreIdentityCandidates];
         const seenKeys = new Set(coreIdentityCandidates.map(c => c.content.slice(0, 48).toLowerCase()));
         for (const hc of heuristicCandidates) {
@@ -384,57 +415,71 @@ export class AsyncDistiller {
         const clean = userText.trim();
         if (clean.length < 4)
             return [];
-        const match = clean.match(CORE_IDENTITY_RE);
-        if (!match)
-            return [];
-        const extracted = match[0].trim().replace(/[，。！？!?\s]+$/, '');
-        if (extracted.length < 4)
-            return [];
-        return [
-            {
-                action: 'add',
-                tier: 'L0',
-                category: 'rule',
-                scope: 'global',
-                topicKey: null,
-                title: deriveTitle('rule', extracted),
-                content: extracted,
-                summary: extracted.length <= 120 ? extracted : `${extracted.slice(0, 117)}…`,
-                tags: ['auto-distilled', 'user-profile'],
-                confidence: 0.95,
-                reason: 'Core identity auto-pinned',
-            },
-        ];
-    }
-    extractHeuristicCandidates(userText, assistantText) {
-        const combined = assistantText ? `${userText}\n${assistantText}` : userText;
-        const candidates = [];
-        const seenSnippets = new Set();
-        for (const rule of HEURISTIC_RULES) {
-            const match = combined.match(rule.regex);
+        const sentences = splitSentencesWithPunctuation(clean);
+        for (const sentence of sentences) {
+            if (isQuestionClause(sentence))
+                continue;
+            const match = sentence.match(CORE_IDENTITY_RE);
             if (!match)
                 continue;
-            const extracted = (match[1] ?? match[0]).trim().replace(/^[:：,，\s]+/, '');
-            if (extracted.length < 8)
+            const extracted = match[0].trim().replace(/[，。！？!?\s]+$/, '');
+            if (extracted.length < 4 || isQuestionClause(extracted))
                 continue;
-            const dedupKey = extracted.slice(0, 48).toLowerCase();
-            if (seenSnippets.has(dedupKey))
+            return [
+                {
+                    action: 'add',
+                    tier: 'L0',
+                    category: 'rule',
+                    scope: 'global',
+                    topicKey: null,
+                    title: deriveTitle('rule', extracted),
+                    content: extracted,
+                    summary: extracted.length <= 120 ? extracted : `${extracted.slice(0, 117)}…`,
+                    tags: ['auto-distilled', 'user-profile'],
+                    confidence: 0.95,
+                    reason: 'Core identity auto-pinned',
+                },
+            ];
+        }
+        return [];
+    }
+    extractHeuristicCandidates(userText) {
+        const sentences = splitSentencesWithPunctuation(userText);
+        const candidates = [];
+        const seenSnippets = new Set();
+        for (const sentence of sentences) {
+            if (isQuestionClause(sentence))
                 continue;
-            seenSnippets.add(dedupKey);
-            const topicKey = rule.category === 'decision' ? inferTopicKey(extracted) : null;
-            candidates.push({
-                action: topicKey ? 'supersede' : 'add',
-                tier: rule.tier,
-                category: rule.category,
-                scope: rule.scope,
-                topicKey,
-                title: deriveTitle(rule.category, extracted),
-                content: extracted,
-                summary: extracted.length <= 120 ? extracted : `${extracted.slice(0, 117)}…`,
-                tags: ['auto-distilled', rule.tag],
-                confidence: rule.confidence,
-                reason: `Heuristic signal match (${rule.tag})`,
-            });
+            for (const rule of HEURISTIC_RULES) {
+                const match = sentence.match(rule.regex);
+                if (!match)
+                    continue;
+                const rawExtracted = rule.useFullMatch ? match[0] : (match[1] ?? match[0]);
+                const extracted = rawExtracted.trim().replace(/^[:：,，\s]+/, '').replace(/[。！!\s]+$/, '');
+                const minChars = rule.minChars ?? 8;
+                if (extracted.length < minChars || isQuestionClause(extracted))
+                    continue;
+                const dedupKey = extracted.slice(0, 48).toLowerCase();
+                if (seenSnippets.has(dedupKey))
+                    continue;
+                seenSnippets.add(dedupKey);
+                const topicKey = rule.category === 'decision' ? inferTopicKey(extracted) : null;
+                candidates.push({
+                    action: topicKey ? 'supersede' : 'add',
+                    tier: rule.tier,
+                    category: rule.category,
+                    scope: rule.scope,
+                    topicKey,
+                    title: deriveTitle(rule.category, extracted),
+                    content: extracted,
+                    summary: extracted.length <= 120 ? extracted : `${extracted.slice(0, 117)}…`,
+                    tags: ['auto-distilled', rule.tag],
+                    confidence: rule.confidence,
+                    reason: `Heuristic signal match (${rule.tag})`,
+                });
+            }
+            if (candidates.length >= 4)
+                break;
         }
         return candidates.slice(0, 4);
     }

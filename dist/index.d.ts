@@ -14,7 +14,7 @@ export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicode
 export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
 export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
 export { MemoryStore } from './store.js';
-export { AsyncDistiller, buildLocalSessionSummary, extractForgetQuery } from './distiller.js';
+export { AsyncDistiller, buildLocalSessionSummary, extractForgetQuery, isQuestionClause } from './distiller.js';
 export { PromptInjector } from './injector.js';
 export { IntelligenceEngine } from './intelligence.js';
 export { createMemoryTools } from './tools.js';

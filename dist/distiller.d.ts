@@ -6,6 +6,8 @@ import type { DistillLlmAdapter, DistillResult, DistillTurnPayload } from './typ
 export declare function buildLocalSessionSummary(userText: string, assistantText?: string): string | null;
 /** Extract a specific forget target from natural ZH/EN forget commands, rejecting overly generic words. */
 export declare function extractForgetQuery(userText: string): string | null;
+/** Detect Chinese/English interrogative or choice questions so they are never distilled as rules or facts. */
+export declare function isQuestionClause(text: string): boolean;
 /** Infer temporary expiration TTL (in days) from natural short-term time cues. */
 export declare function inferTtlDays(text: string, category?: string): number | null;
 /**
