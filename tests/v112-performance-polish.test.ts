@@ -191,7 +191,11 @@ describe('v1.12.0 Performance, Caching & Tool Isolation Optimizations', () => {
   })
 
   it('excludes self memory_* tool errors from Pitfall Vaccine and hides internal tags in Web UI', async () => {
-    const cfg = resolveConfig({ dbPath: ':memory:', metabolism: { maintenanceIntervalMs: 0 } })
+    const cfg = resolveConfig({
+      dbPath: ':memory:',
+      metabolism: { maintenanceIntervalMs: 0 },
+      webUi: { port: 0 },
+    })
     const svc = new MemoryCortexService(cfg)
     const webUi = new MemoryWebUiServer(svc, cfg)
     const capturedSteps: Array<{ toolName: string }> = []

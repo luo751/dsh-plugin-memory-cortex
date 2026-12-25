@@ -29,6 +29,29 @@ const BILINGUAL_CONCEPT_CLUSTERS = [
     ['search', 'query', 'recall', 'rank', 'rrf', 'vector', 'embedding', 'bm25', '检索', '查询', '召回', '排序', '向量', '语义'],
     ['todo', 'task', 'roadmap', 'plan', 'milestone', '待办', '任务', '计划', '里程碑'],
     ['rule', 'constraint', 'forbidden', 'never', 'must', 'always', '规则', '约束', '禁止', '必须', '红线'],
+    // Everyday personal & conversational concept clusters (0-token local self-reference recall)
+    ['whoami', 'identity', 'profile', 'username', 'nickname', 'addressing', 'name', '我是谁', '我叫什么', '我叫', '名字', '姓名', '用户姓名', '称呼', '叫我', '怎么称呼', '你记得我吗', '记得我', '认识我', '关于我', '个人信息', '个人资料', '自我介绍', '我的信息', '我是', '本人'],
+    ['student', 'class', 'dorm', 'dormitory', 'roommate', 'school', 'university', 'college', 'major', 'course', 'homework', 'exam', '学号', '班级', '几班', '哪班', '宿舍', '寝室', '舍友', '室友', '学校', '大学', '学院', '专业', '年级', '同学', '课程', '作业', '考试'],
+    ['job', 'career', 'company', 'team', 'colleague', 'role', 'office', '职业', '工作', '公司', '岗位', '职位', '部门', '同事', '团队'],
+    ['preference', 'habit', 'favorite', 'style', 'tone', '偏好', '习惯', '喜欢', '讨厌', '风格', '语气', '要求'],
+    ['family', 'parent', 'friend', 'partner', 'contact', '家人', '父母', '爸妈', '朋友', '同学', '对象', '联系人'],
+    ['city', 'hometown', 'location', 'address', 'timezone', '住在', '城市', '老家', '家乡', '地址', '哪里人', '时区'],
+];
+const IDENTITY_CLUSTER_IDX = BILINGUAL_CONCEPT_CLUSTERS.length - 6;
+const CAMPUS_CLUSTER_IDX = BILINGUAL_CONCEPT_CLUSTERS.length - 5;
+const PHRASE_CONCEPT_CLUSTERS = [
+    ['who am i', IDENTITY_CLUSTER_IDX],
+    ['what is my name', IDENTITY_CLUSTER_IDX],
+    ['my name', IDENTITY_CLUSTER_IDX],
+    ['call me', IDENTITY_CLUSTER_IDX],
+    ['address me', IDENTITY_CLUSTER_IDX],
+    ['remember me', IDENTITY_CLUSTER_IDX],
+    ['about me', IDENTITY_CLUSTER_IDX],
+    ['who i am', IDENTITY_CLUSTER_IDX],
+    ['student id', CAMPUS_CLUSTER_IDX],
+    ['my class', CAMPUS_CLUSTER_IDX],
+    ['my dorm', CAMPUS_CLUSTER_IDX],
+    ['my roommate', CAMPUS_CLUSTER_IDX],
 ];
 const TERM_TO_CLUSTERS = new Map();
 for (let cid = 0; cid < BILINGUAL_CONCEPT_CLUSTERS.length; cid += 1) {
@@ -102,10 +125,25 @@ export class LocalFeatureEmbedder {
                 }
             }
         }
-        // 3. Bilingual concept cluster projection (strong cross-language bridge)
-        for (const cid of matchedClusters) {
-            addFeature(`concept:${cid}:a`, 2.2);
-            addFeature(`concept:${cid}:b`, 1.6);
+        // 2b. Multi-word English conversational phrase matching
+        for (let p = 0; p < PHRASE_CONCEPT_CLUSTERS.length; p += 1) {
+            const [phrase, cid] = PHRASE_CONCEPT_CLUSTERS[p];
+            if (lower.includes(phrase)) {
+                matchedClusters.add(cid);
+            }
+        }
+        // 3. Length-balanced bilingual concept cluster projection (strong cross-language & self-reference bridge)
+        if (matchedClusters.size > 0) {
+            let lexNormSq = 0;
+            for (let i = 0; i < vec.length; i += 1) {
+                const v = vec[i];
+                lexNormSq += v * v;
+            }
+            const conceptScale = Math.max(1, Math.sqrt(lexNormSq / 10));
+            for (const cid of matchedClusters) {
+                addFeature(`concept:${cid}:a`, 2.2 * conceptScale);
+                addFeature(`concept:${cid}:b`, 1.6 * conceptScale);
+            }
         }
         // L2 normalize
         let normSq = 0;

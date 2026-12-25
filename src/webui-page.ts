@@ -303,7 +303,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       padding: 0 10px;
       border-radius: var(--radius-sm);
       border: 1px solid var(--border-strong);
-      background: var(--surface);
+      background-color: var(--surface);
       font-size: 12.5px;
       cursor: pointer;
     }
@@ -467,7 +467,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       padding: 0 8px;
       border-radius: 5px;
       border: 1px solid var(--border-strong);
-      background: var(--surface);
+      background-color: var(--surface);
       font-size: 12px;
     }
 
@@ -932,7 +932,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
     .form-hint { font-size: 11.5px; color: var(--text-muted); font-weight: 400; margin-left: 6px; }
     .form-input, .form-textarea {
       width: 100%;
-      background: var(--bg);
+      background-color: var(--bg);
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-sm);
       padding: 7px 10px;

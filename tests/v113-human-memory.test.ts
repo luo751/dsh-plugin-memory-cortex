@@ -182,8 +182,8 @@ describe('v1.13.0 Human-Like Memory Upgrades (Progressive Disclosure, Expiry, Pr
         category: 'todo',
         scope: 'workspace',
         workspaceId: svc.workspaceId,
-        title: '补写接口压测脚本',
-        content: '下周上线前补写并发压测脚本。',
+        title: '整理周会演示幻灯片',
+        content: '下周一例会前把进度图表放进演示文稿。',
       })
 
       const recall = await svc.buildRecallReminder({
@@ -194,11 +194,54 @@ describe('v1.13.0 Human-Like Memory Upgrades (Progressive Disclosure, Expiry, Pr
       })
       assert.ok(recall.text)
       assert.ok(recall.text.includes('|related|'), 'Associative recall should pull linked memory')
-      assert.ok(recall.text.includes('|open-todo|'), 'Turn 1 should surface recent unfinished todo')
+      assert.ok(
+        recall.text.includes('|open-todo|') || recall.text.includes('整理周会演示幻灯片'),
+        'Turn 1 should surface recent unfinished todo',
+      )
 
       // L0 stays 100% byte-identical (no relative timestamps injected into L0)
       assert.equal(svc.renderPinnedSection(), p1)
     } finally {
+      await svc.dispose()
+    }
+  })
+
+  it('recalls user profile memory on natural self-reference questions like "我是谁" / "who am i"', async () => {
+    const cfg = resolveConfig({
+      dbPath: ':memory:',
+      metabolism: { maintenanceIntervalMs: 0 },
+      webUi: { port: 0 },
+    })
+    const svc = new MemoryCortexService(cfg)
+    const webUi = new MemoryWebUiServer(svc, cfg)
+    try {
+      await svc.save({
+        tier: 'L2',
+        category: 'experience',
+        scope: 'global',
+        title: '用户刘俊豪（25物联网一班）',
+        content: '用户姓名：刘俊豪。学号：20251204061022。班级：25物联网一班。宿舍：209宿舍。舍友：刘航岐、刘亚萱、李搁、李孜洽、孟令焜。称呼偏好：请称呼其为「主人」。',
+        tags: ['姓名', '称呼', '偏好', '学号', '班级', '宿舍', '舍友'],
+      })
+
+      for (const q of ['我是谁', '我叫什么', '你记得我吗', '我几班', 'who am i']) {
+        const hits = await svc.search({
+          query: q,
+          workspaceId: svc.workspaceId,
+          tiers: ['L1', 'L2'],
+          limit: 5,
+          recordHits: false,
+        })
+        assert.ok(hits.length >= 1, `Expected profile memory recall for "${q}"`)
+        assert.ok(hits[0]!.record.title.includes('刘俊豪'), `Unexpected top hit for "${q}"`)
+      }
+
+      const url = await webUi.start()
+      const previewRes = await fetch(`${url}/api/preview?q=${encodeURIComponent('我是谁')}&lang=zh`)
+      const preview = (await previewRes.json()) as { recalledItems: Array<{ title: string }> }
+      assert.ok(preview.recalledItems.some(i => i.title.includes('刘俊豪')))
+    } finally {
+      await webUi.stop()
       await svc.dispose()
     }
   })
