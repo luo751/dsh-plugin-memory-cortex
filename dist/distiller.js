@@ -1,6 +1,7 @@
 const TRIVIAL_UTTERANCE_RE = /^(?:好的|好|谢谢|多谢|收到|明白了|知道了|可以|行|继续|ok|okay|thanks|thank you|got it|sure|yes|no|lgtm|continue)[!！。.\s]*$/i;
 const CORE_IDENTITY_RE = /(?:(?:请?以后)?(?:请)?(?:叫我|称呼我(?:为)?)|我的名字(?:是|叫)|(?:以后)?我叫(?!什么|啥)|我对[^\n。！？!?]{1,16}过敏|我的忌口(?:是)?|call me\s+|address me as\s+|my name is\s+|i(?:'m| am) allergic to\s+)[^\n。！？!?]{1,140}/i;
-const FORGET_ZH_RE = /(?:忘掉|忘记|删除|删掉|移除|清除|别再记(?:着|得)?|不要再记(?:着|得)?|以后别再提|别再提)(?:关于|有关)?\s*[「『"“']?([^，。！？!?\n」』"”']{2,40}?)[」』"”']?(?:的?记忆|的?记录|的?信息|的?事情?|这件事|这个|了吧|了|吧)?(?:[，。！？!?\s]|$)/i;
+const FORGET_ZH_MEMORY_VERB_RE = /(?:忘掉|忘记|别再记(?:着|得)?|不要再记(?:着|得)?|以后别再提|别再提)(?:关于|有关)?\s*[「『"“']?([^，。！？!?\n」』"”']{2,40}?)[」』"”']?(?:的?记忆|的?记录|的?信息|的?事情?|这件事|这个|了吧|了|吧)?(?:[，。！？!?\s]|$)/i;
+const FORGET_ZH_DELETE_EXPLICIT_RE = /(?:(?:从记忆[里中]|把记忆[里中](?:关于|有关)?)\s*(?:删除|删掉|移除|清除)(?:关于|有关)?\s*[「『"“']?([^，。！？!?\n」』"”']{2,40}?)[」』"”']?(?:的?记忆|的?记录|了吧|了|吧)?|(?:删除|删掉|移除|清除)(?:关于|有关)?\s*[「『"“']?([^，。！？!?\n」』"”']{2,40}?)[」』"”']?(?:的?记忆|的?记录|这条备忘|这条规矩|这条规则|这条经验))(?:[，。！？!?\s]|$)/i;
 const FORGET_EN_RE = /(?:forget(?:\s+about)?|delete\s+(?:the\s+)?memor(?:y|ies)\s+(?:about|of)|remove\s+(?:the\s+)?memor(?:y|ies)\s+(?:about|of)|stop\s+remembering|don'?t\s+remember)\s+["']?([^,.!?\n"']{2,50}?)(?:\s+anymore|\s+from\s+memory)?(?:[,.!?]|$)/i;
 const GENERIC_FORGET_TARGETS = new Set([
     '全部',
@@ -60,9 +61,14 @@ export function extractForgetQuery(userText) {
     const clean = userText.trim();
     if (clean.length < 4)
         return null;
-    const zhMatch = clean.match(FORGET_ZH_RE);
-    const enMatch = !zhMatch ? clean.match(FORGET_EN_RE) : null;
-    const rawTarget = (zhMatch?.[1] ?? enMatch?.[1] ?? '').trim();
+    const memVerbMatch = clean.match(FORGET_ZH_MEMORY_VERB_RE);
+    const delExplicitMatch = !memVerbMatch ? clean.match(FORGET_ZH_DELETE_EXPLICIT_RE) : null;
+    const enMatch = !memVerbMatch && !delExplicitMatch ? clean.match(FORGET_EN_RE) : null;
+    const rawTarget = (memVerbMatch?.[1] ??
+        delExplicitMatch?.[1] ??
+        delExplicitMatch?.[2] ??
+        enMatch?.[1] ??
+        '').trim();
     if (!rawTarget)
         return null;
     const normalized = rawTarget
@@ -130,7 +136,10 @@ const HEURISTIC_RULES = [
         minChars: 6,
     },
 ];
-const ZH_QUESTION_RE = /(?:吗|呢|么)[？?]?$|还是[^\n。！!]{1,24}[？?]?$|(?:一般用|通常用|怎么|如何|为什么|为啥|啥时候|是不是|能不能|可不可以|有没有|哪个|哪种|什么(?:更好|区别|原因|方案|意思|时候))/;
+const STRONG_DECLARATIVE_PREFIX_RE = /^(?:请?记住|以后都|永远不要|严禁|必须遵守|硬性规定|最终决定|架构选型|技术选型|决定采用|已迁移至|踩坑|根因是|排查发现|避坑|教训|待办|下一步需要|后续要|我习惯|我的偏好|默认请用)[:：,\s]/i;
+const ZH_CHOICE_QUESTION_RE = /(?:一般用|通常用|选|用|是)[^，。！!]{1,20}还是[^，。！!]{1,24}$/;
+const ZH_FINAL_INTERROGATIVE_RE = /(?:是什么|叫什么|是谁|在哪(?:里|儿)?|怎么办|为什么|为啥|怎么用|哪个更好|哪种更好)$/;
+const ZH_QUESTION_RE = /^(?:怎么|如何|为什么|为啥|请问|能不能|可不可以|是不是|有没有|什么|哪个|哪种)|(?:一般用|通常用|是不是|能不能|可不可以|有没有|什么(?:更好|区别|原因|方案|意思|时候))/;
 const EN_QUESTION_RE = /^(?:what|how|why|which|where|when|who|should|could|would|can|is|are|do|does|did)\b/i;
 const EN_CHOICE_QUESTION_RE = /\bwhich\s+is\s+better\b/i;
 /** Detect Chinese/English interrogative or choice questions so they are never distilled as rules or facts. */
@@ -140,9 +149,20 @@ export function isQuestionClause(text) {
         return false;
     if (clean.endsWith('?') || clean.endsWith('？'))
         return true;
-    if (ZH_QUESTION_RE.test(clean))
+    const body = clean.replace(/[。！!]+$/, '').trim();
+    if (/(?:吗|呢|么)$/.test(body))
         return true;
-    if (EN_QUESTION_RE.test(clean) || EN_CHOICE_QUESTION_RE.test(clean))
+    if (ZH_CHOICE_QUESTION_RE.test(body))
+        return true;
+    if (ZH_FINAL_INTERROGATIVE_RE.test(body))
+        return true;
+    if (EN_CHOICE_QUESTION_RE.test(body))
+        return true;
+    if (STRONG_DECLARATIVE_PREFIX_RE.test(clean))
+        return false;
+    if (ZH_QUESTION_RE.test(body))
+        return true;
+    if (EN_QUESTION_RE.test(body))
         return true;
     return false;
 }

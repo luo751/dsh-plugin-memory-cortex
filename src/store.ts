@@ -3495,12 +3495,31 @@ export class MemoryStore {
         weight: Number(l.weight),
       }))
 
+    const workspaceRows = this.db
+      .prepare('SELECT workspace_id, folder_name, folder_path, last_seen_at FROM workspaces ORDER BY last_seen_at DESC')
+      .all() as Array<{
+      workspace_id: string
+      folder_name: string
+      folder_path: string
+      last_seen_at: number
+    }>
+    const workspaces = workspaceRows
+      .filter(w => !isInternalDshDir(w.folder_path))
+      .filter(w => !workspaceId || workspaceId === 'all' || w.workspace_id === workspaceId)
+      .map(w => ({
+        workspaceId: w.workspace_id,
+        folderName: w.folder_name,
+        folderPath: w.folder_path,
+        lastSeenAt: Number(w.last_seen_at),
+      }))
+
     return JSON.stringify(
       {
         format: 'dsh-memory-cortex/v2',
         exportedAt: new Date().toISOString(),
         profile: this.config.profile,
         count: rows.length,
+        workspaces,
         personas,
         links,
         memories: rows,
@@ -3517,6 +3536,12 @@ export class MemoryStore {
       preventedCount?: number
       hitCount?: number
     }
+    type ImportWorkspaceItem = {
+      workspaceId?: string
+      folderName?: string
+      folderPath?: string
+      lastSeenAt?: number
+    }
     type ImportPersonaItem = {
       id?: string
       icon?: string
@@ -3532,6 +3557,7 @@ export class MemoryStore {
     }
     const parsed = JSON.parse(jsonText) as {
       memories?: ImportMemoryItem[]
+      workspaces?: ImportWorkspaceItem[]
       personas?: ImportPersonaItem[]
       links?: ImportLinkItem[]
     }
@@ -3540,6 +3566,29 @@ export class MemoryStore {
     }
 
     let restoredMeta = false
+    if (Array.isArray(parsed.workspaces) && parsed.workspaces.length > 0) {
+      const insertWs = this.db.prepare(
+        `INSERT OR IGNORE INTO workspaces (workspace_id, folder_name, folder_path, last_seen_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      for (const w of parsed.workspaces) {
+        if (!w || typeof w.workspaceId !== 'string' || !w.workspaceId.trim() || w.workspaceId === 'global') {
+          continue
+        }
+        const folderPath = typeof w.folderPath === 'string' ? w.folderPath.trim() : ''
+        if (!folderPath || isInternalDshDir(folderPath)) continue
+        const folderName =
+          typeof w.folderName === 'string' && w.folderName.trim() ? w.folderName.trim() : basename(folderPath)
+        insertWs.run(
+          w.workspaceId.trim(),
+          folderName,
+          folderPath,
+          typeof w.lastSeenAt === 'number' ? w.lastSeenAt : Date.now(),
+        )
+        restoredMeta = true
+      }
+    }
+
     if (Array.isArray(parsed.personas) && parsed.personas.length > 0) {
       const insertPersona = this.db.prepare(
         `INSERT OR IGNORE INTO personas (id, icon, name_zh, name_en, builtin, sort_order, created_at)

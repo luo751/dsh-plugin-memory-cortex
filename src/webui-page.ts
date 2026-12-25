@@ -1861,7 +1861,10 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       const method = (options && options.method ? String(options.method) : 'GET').toUpperCase();
       if (method !== 'GET') tabCache.clear();
       const res = await fetch(API_BASE + path + sep + 'lang=' + state.lang, {
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'dsh-memory-cortex',
+        },
         ...options
       });
       const data = await res.json().catch(() => ({}));

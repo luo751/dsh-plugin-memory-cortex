@@ -167,11 +167,13 @@ export class MemoryWebUiServer {
             server.once('listening', onListening);
             server.listen(port, host);
         });
+        let fellBackFromPort = null;
         try {
             await listenOn(requestedPort);
         }
         catch (err) {
             if (requestedPort > 0 && err?.code === 'EADDRINUSE') {
+                fellBackFromPort = requestedPort;
                 await listenOn(0);
             }
             else {
@@ -182,6 +184,9 @@ export class MemoryWebUiServer {
         this.server = server;
         this.boundPort = addr.port;
         this.boundUrl = `http://${host}:${addr.port}`;
+        if (fellBackFromPort !== null) {
+            console.warn(`[dsh-memory-cortex] Port ${fellBackFromPort} is in use; standalone Web UI started on ${this.boundUrl}`);
+        }
         return this.boundUrl;
     }
     async stop() {
@@ -584,6 +589,7 @@ export class MemoryWebUiServer {
                 }
             }
             const contentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'].trim().toLowerCase() : '';
+            const requestedWith = typeof req.headers['x-requested-with'] === 'string' ? req.headers['x-requested-with'].trim().toLowerCase() : '';
             const hasBody = Number(req.headers['content-length'] ?? 0) > 0 || Boolean(req.headers['transfer-encoding']);
             if (contentType && !contentType.startsWith('application/json')) {
                 sendJson(res, 415, {
@@ -594,6 +600,15 @@ export class MemoryWebUiServer {
             if (method !== 'DELETE' && hasBody && !contentType.startsWith('application/json')) {
                 sendJson(res, 415, {
                     message: lang === 'en' ? 'Content-Type must be application/json.' : '请求格式必须为 JSON。',
+                });
+                return false;
+            }
+            // Browser-initiated write requests without a JSON body must include the custom header
+            if ((originHeader || secFetchSite) &&
+                !contentType.startsWith('application/json') &&
+                requestedWith !== 'dsh-memory-cortex') {
+                sendJson(res, 415, {
+                    message: lang === 'en' ? 'Missing required request header.' : '缺少必要的安全请求头。',
                 });
                 return false;
             }

@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-cortex",
-  "version": "1.16.0",
+  "version": "1.16.1",
   "description": "Local long-term memory plugin for DeepSeek Harness (DSH 0.1.x–0.4.0+) with native embedded settings UI, CJK hybrid retrieval, progressive disclosure, associative recall, temporary expiry, pre-compaction flush, pitfall fixes, and secret redaction.",
   "type": "module",
   "main": "./dist/index.js",

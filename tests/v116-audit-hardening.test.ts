@@ -3,6 +3,7 @@ import { request as httpRequest } from 'node:http'
 import vm from 'node:vm'
 import { describe, it } from 'node:test'
 import {
+  extractForgetQuery,
   isQuestionClause,
   MemoryCortexService,
   resolveConfig,
@@ -101,6 +102,52 @@ describe('v1.16.0 Independent Code Audit Hardening', () => {
       assert.equal(factRes.persisted[0]!.record.tier, 'L2')
       assert.equal(factRes.persisted[0]!.record.category, 'fact')
       assert.ok(factRes.persisted[0]!.record.content.includes('Windows 11'))
+
+      // 4. Coding commands ("删除/清除/移除...") must NOT trigger natural forget or trash memories
+      assert.equal(extractForgetQuery('删除登录模块的旧兼容代码'), null)
+      assert.equal(extractForgetQuery('清除缓存目录下的临时文件'), null)
+      assert.equal(extractForgetQuery('移除多余的鉴权日志'), null)
+      assert.equal(extractForgetQuery('删除关于旧公司的记忆'), '旧公司')
+      assert.equal(extractForgetQuery('从记忆里删除旧公司地址'), '旧公司地址')
+
+      const loginRule = await svc.save({
+        tier: 'L1',
+        category: 'decision',
+        scope: 'workspace',
+        workspaceId: svc.workspaceId,
+        title: '登录模块规范',
+        content: '登录模块使用 HttpOnly Cookie 保存会话。',
+      })
+      const codingCmd = await svc.distillTurn({
+        sessionId: 's-code-del',
+        workspaceId: svc.workspaceId,
+        profile: svc.profile,
+        userText: '删除登录模块的旧兼容代码',
+      })
+      assert.notEqual(codingCmd.reason, 'natural-forget')
+      assert.equal(svc.getById(loginRule.record.id)?.status, 'active')
+
+      // 5. Declarative rules containing subordinate "为什么/怎么/如何" MUST still be saved
+      assert.equal(isQuestionClause('请记住：报错提示里必须写清楚为什么失败以及怎么修复。'), false)
+      assert.equal(isQuestionClause('最终决定：文档开头统一先讲如何本地启动。'), false)
+
+      const ruleWithWhy = await svc.distillTurn({
+        sessionId: 's-why',
+        workspaceId: svc.workspaceId,
+        profile: svc.profile,
+        userText: '请记住：报错提示里必须写清楚为什么失败以及怎么修复。',
+      })
+      assert.equal(ruleWithWhy.persisted.length, 1)
+      assert.equal(ruleWithWhy.persisted[0]!.record.tier, 'L0')
+
+      const decWithHow = await svc.distillTurn({
+        sessionId: 's-how',
+        workspaceId: svc.workspaceId,
+        profile: svc.profile,
+        userText: '最终决定：所有项目文档开头统一先讲如何本地启动与运行。',
+      })
+      assert.equal(decWithHow.persisted.length, 1)
+      assert.equal(decWithHow.persisted[0]!.record.tier, 'L1')
     } finally {
       await svc.dispose()
     }
@@ -172,17 +219,25 @@ describe('v1.16.0 Independent Code Audit Hardening', () => {
       const parsed = JSON.parse(backupJson) as {
         format: string
         count: number
+        workspaces: Array<{ workspaceId: string; folderName: string }>
         personas: Array<{ id: string }>
         links: Array<{ sourceId: string; targetId: string }>
       }
       assert.equal(parsed.format, 'dsh-memory-cortex/v2')
       assert.equal(parsed.count, 4)
+      assert.ok(parsed.workspaces.some(w => w.folderName === 'alpha-app'))
+      assert.ok(parsed.workspaces.some(w => w.folderName === 'beta-api'))
       assert.ok(parsed.personas.some(p => p.id === customPersona.id))
       assert.ok(parsed.links.length >= 1)
 
       const imp = await dst.importJson(backupJson)
       assert.equal(imp.imported, 4)
       assert.equal(imp.skipped, 0)
+
+      // Workspaces folder-name mapping restored
+      const restoredWsNames = dst.listWorkspaces().map(w => w.folderName)
+      assert.ok(restoredWsNames.includes('alpha-app'))
+      assert.ok(restoredWsNames.includes('beta-api'))
 
       // Custom persona restored
       assert.ok(dst.listPersonas().some(p => p.id === customPersona.id))
@@ -289,6 +344,26 @@ describe('v1.16.0 Independent Code Audit Hardening', () => {
         body: JSON.stringify({ title: '合法写入', content: '同源请求正常保存。', group: 'experience' }),
       })
       assert.equal(goodPost.status, 201)
+
+      // 5b. Bodyless browser POST without JSON Content-Type or X-Requested-With is blocked (415)
+      const bodylessNoHeader = await sendRawHttp(`${url1}/api/usage/reset`, {
+        method: 'POST',
+        headers: {
+          Host: `127.0.0.1:${port1}`,
+          Origin: `http://127.0.0.1:${port1}`,
+        },
+      })
+      assert.equal(bodylessNoHeader.status, 415)
+
+      const bodylessWithHeader = await sendRawHttp(`${url1}/api/usage/reset`, {
+        method: 'POST',
+        headers: {
+          Host: `127.0.0.1:${port1}`,
+          Origin: `http://127.0.0.1:${port1}`,
+          'X-Requested-With': 'dsh-memory-cortex',
+        },
+      })
+      assert.equal(bodylessWithHeader.status, 200)
 
       // 6. Second server on occupied port gracefully falls back to an ephemeral port instead of crashing
       const url2 = await server2.start()

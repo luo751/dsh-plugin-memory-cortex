@@ -1,8 +1,8 @@
 # DeepSeek Harness (DSH) 长期记忆插件：竞品深度调研与下一代架构设计方案
 
-> **版本**：v1.0.0-design  
-> **目标产物**：`dsh-memory-cortex`（遵循 `@deepseek-ai/cordis` ~4.2.1 与 DSH `0.3.0-rc.4` 运行时规范）  
-> **阶段状态**：第一阶段（生态调研）与第二阶段（架构设计）已完成，附文末《架构师自主评审检查点报告》。
+> **版本**：v1.16.1  
+> **目标产物**：`dsh-memory-cortex`（遵循 `@deepseek-ai/cordis` ~4.2.1 与 DSH `0.1.x ~ 0.4.0+` 运行时规范）  
+> **阶段状态**：已实现并上线发布；包含内嵌设置面板（`client.js` + `ctx.webServer`）、上下文压缩前抢救、渐进式披露 + 主题地图、联想记忆网络（`memory_links`）、近期会话摘要衔接、一句话自然遗忘、避坑经验、规则冲突检测、无损 `v2` JSON 备份（含 `workspaces` / `personas` / `links` / 暂停项）以及独立端口 CSRF / DNS-Rebinding 防护。
 
 ---
 
@@ -59,23 +59,23 @@ flowchart TB
         SP["ctx.systemPrompt\n(Section & Context)"]
         AG["ctx.agents\n(agent/pre-step, agent/turn-stopping)"]
         TL["ctx.tools\n(4 Compact memory_* Tools)"]
-        CM["ctx.commands\n(/memory Slash Commands)"]
+        UI["Embedded Settings UI\n(client.js + ctx.webServer)"]
     end
 
     subgraph Plugin["dsh-memory-cortex (Reversible Cordis Service)"]
         PG["PrivacyGuard (DLP)\n正则 + Shannon 信息熵\n写前/注入前双向拦截脱敏"]
-        INJ["PromptInjector\nL0 稳定段 / L1 工作上下文\nL2 Pre-Step 冷却去重召回"]
-        DIST["AsyncDistiller\nStage A 零 LLM 双语规则\nStage B 可选 LLM 异步队列"]
-        META["MetabolismEngine\n艾宾浩斯衰减 / 近似去重\n版本覆盖链 / 回收站回滚"]
+        INJ["PromptInjector\nL0 稳定段 / L1 工作上下文+主题地图\nL2 Pre-Step 渐进式披露与联想召回"]
+        DIST["AsyncDistiller\n仅匹配 userText 的双语规则 + 疑问句过滤\n自然遗忘 + 压缩前抢救 + 可选 LLM"]
+        META["MetabolismEngine\n艾宾浩斯衰减 / 分桶近似去重\n版本覆盖链 / 回收站回滚 / v2 无损备份"]
         RET["Four-Arm Hybrid Retriever\nunicode61 + trigram + cjk_gram\n+ Bilingual FeatureHash/API Vector"]
-        DB[("node:sqlite (WAL)\nmemories + memory_revisions\n+ 3x FTS5 Virtual Tables")]
+        DB[("node:sqlite (WAL)\nmemories + memory_links + sessions\n+ workspaces + 3x FTS5")]
     end
 
     SP <-->|"L0 Pinned (KV-Cache Safe)\nL1 Working Context"| INJ
     AG -->|"pre-step (User Msg Only)"| INJ
-    AG -->|"turn-stopping (Non-blocking)"| DIST
+    AG -->|"turn-stopping / compaction/*"| DIST
     TL <--> PG
-    CM <--> META
+    UI <--> META
     DIST --> PG
     PG --> META
     META <--> DB
