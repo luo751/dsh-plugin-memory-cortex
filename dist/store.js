@@ -289,19 +289,26 @@ export class MemoryStore {
         seedPersona.run('general', '🌍', '日常通用', 'Everyday', 10, now);
         seedPersona.run('work', '💼', '严谨工作', 'Focused Work', 20, now);
         seedPersona.run('casual', '☕', '轻松闲聊', 'Casual Chat', 30, now);
-        // Clean up any stale internal DSH profile directory entries (e.g. ~/.dsh/profiles/desktop)
-        // that have no memories referencing them.
+        // Clean up any stale internal DSH profile directory entries (e.g. ~/.dsh/profiles/desktop).
+        // Any memories mistakenly stored under them are safely migrated to default-workspace
+        // (or the most recently seen real workspace, or global if none exists yet).
         const wsRows = this.db
-            .prepare('SELECT workspace_id, folder_path FROM workspaces')
+            .prepare('SELECT workspace_id, folder_name, folder_path, last_seen_at FROM workspaces ORDER BY last_seen_at DESC')
             .all();
-        const hasMemoryStmt = this.db.prepare('SELECT 1 FROM memories WHERE workspace_id = ? LIMIT 1');
+        const realRows = wsRows.filter(r => !isInternalDshDir(r.folder_path));
+        const targetWs = realRows.find(r => r.folder_name.toLowerCase() === 'default-workspace') ?? realRows[0] ?? null;
+        const moveToTargetStmt = this.db.prepare('UPDATE memories SET workspace_id = ? WHERE workspace_id = ?');
+        const moveToGlobalStmt = this.db.prepare("UPDATE memories SET scope = 'global', workspace_id = 'global' WHERE workspace_id = ?");
         const deleteWsStmt = this.db.prepare('DELETE FROM workspaces WHERE workspace_id = ?');
         for (const row of wsRows) {
             if (isInternalDshDir(row.folder_path)) {
-                const ref = hasMemoryStmt.get(row.workspace_id);
-                if (!ref) {
-                    deleteWsStmt.run(row.workspace_id);
+                if (targetWs) {
+                    moveToTargetStmt.run(targetWs.workspace_id, row.workspace_id);
                 }
+                else {
+                    moveToGlobalStmt.run(row.workspace_id);
+                }
+                deleteWsStmt.run(row.workspace_id);
             }
         }
     }
@@ -1317,8 +1324,7 @@ export class MemoryStore {
         const rawRows = this.db
             .prepare('SELECT workspace_id, folder_name, folder_path, last_seen_at FROM workspaces ORDER BY last_seen_at DESC')
             .all();
-        const hasMemoryStmt = this.db.prepare('SELECT 1 FROM memories WHERE workspace_id = ? LIMIT 1');
-        const rows = rawRows.filter(r => !isInternalDshDir(r.folder_path) || Boolean(hasMemoryStmt.get(r.workspace_id)));
+        const rows = rawRows.filter(r => !isInternalDshDir(r.folder_path));
         const nameCounts = new Map();
         for (const r of rows) {
             nameCounts.set(r.folder_name, (nameCounts.get(r.folder_name) ?? 0) + 1);

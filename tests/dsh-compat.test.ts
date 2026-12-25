@@ -409,6 +409,70 @@ describe('DSH 0.4.0 Compatibility & Embedded UI', () => {
     }
   })
 
+  it('migrates legacy memories off internal .dsh/profiles/desktop to default-workspace', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { DatabaseSync } = await import('node:sqlite')
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-ws-migrate-'))
+    const dbPath = join(dir, 'memories.sqlite')
+
+    try {
+      // Create an initial DB using the plugin
+      const ctx1 = new Context()
+      const fork1 = ctx1.plugin(
+        MemoryCortexPlugin,
+        MemoryCortexPlugin.resolveConfig({
+          dbPath,
+          workspaceRoot: 'C:\\Users\\demo\\Documents\\deepseek-harness\\default-workspace',
+          metabolism: { maintenanceIntervalMs: 0 },
+          webUi: { enabled: false },
+        }),
+      )
+      await fork1
+      const c1 = ctx1.get('memoryCortex')!
+      const defaultWsId = c1.workspaceId
+      const saved = await c1.save({
+        tier: 'L1',
+        category: 'decision',
+        scope: 'workspace',
+        title: '误存记录',
+        content: '这条记录模拟之前误存在 desktop 目录下的记忆',
+      })
+      await fork1.dispose()
+
+      // Inject a fake internal desktop workspace row and move the memory under it
+      const db = new DatabaseSync(dbPath)
+      db.prepare(
+        'INSERT OR REPLACE INTO workspaces (workspace_id, folder_name, folder_path, last_seen_at) VALUES (?, ?, ?, ?)',
+      ).run('ws_desktop_fake', 'desktop', 'C:\\Users\\demo\\.dsh\\profiles\\desktop', Date.now() + 1000)
+      db.prepare('UPDATE memories SET workspace_id = ? WHERE id = ?').run('ws_desktop_fake', saved.record.id)
+      db.close()
+
+      // Reopen plugin: should migrate the memory to default-workspace and delete desktop
+      const ctx2 = new Context()
+      const fork2 = ctx2.plugin(
+        MemoryCortexPlugin,
+        MemoryCortexPlugin.resolveConfig({
+          dbPath,
+          workspaceRoot: 'C:\\Users\\demo\\.dsh\\profiles\\desktop',
+          metabolism: { maintenanceIntervalMs: 0 },
+          webUi: { enabled: false },
+        }),
+      )
+      await fork2
+      const c2 = ctx2.get('memoryCortex')!
+      const wsList = c2.listWorkspaces()
+      assert.equal(wsList.length, 1)
+      assert.equal(wsList[0]!.folderName, 'default-workspace')
+      const migrated = c2.getById(saved.record.id)
+      assert.ok(migrated)
+      assert.equal(migrated!.workspaceId, defaultWsId)
+      await fork2.dispose()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('isolates host service registration errors without crashing apply', async () => {
     const ctx = new Context()
     ctx.provide('tools', {
