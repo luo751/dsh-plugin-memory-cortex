@@ -350,9 +350,12 @@ export class MemoryCortexService implements MemoryCortexApi {
   private _webUiUrl: string | null = null
   private hostSessionSyncer: (() => Promise<number>) | null = null
   private lastSessionSyncAt = 0
+  private sessionSyncInFlight: Promise<number> | null = null
   private hostModelDiscoverer: (() => Promise<AvailableModelInfo[]>) | null = null
   private cachedModels: AvailableModelInfo[] = []
   private lastModelSyncAt = 0
+  private modelSyncInFlight: Promise<AvailableModelInfo[]> | null = null
+  private readonly seenWorkspaces = new Map<string, { id: string; touchedAt: number }>()
 
   constructor(config: Config, llmAdapter?: DistillLlmAdapter) {
     this.config = config
@@ -394,10 +397,21 @@ export class MemoryCortexService implements MemoryCortexApi {
   }
 
   registerWorkspace(cwd: string): string {
+    const key = cwd.replace(/\\/g, '/').toLowerCase()
+    const now = Date.now()
+    const cached = this.seenWorkspaces.get(key)
+    if (cached && now - cached.touchedAt < 300_000) {
+      return cached.id
+    }
     const id = computeWorkspaceId(cwd)
     if (!this.store.isClosed) {
       this.store.upsertWorkspace(id, cwd)
     }
+    if (!this.seenWorkspaces.has(key) && this.seenWorkspaces.size >= 100) {
+      const oldest = this.seenWorkspaces.keys().next().value
+      if (oldest !== undefined) this.seenWorkspaces.delete(oldest)
+    }
+    this.seenWorkspaces.set(key, { id, touchedAt: now })
     return id
   }
 
@@ -440,15 +454,22 @@ export class MemoryCortexService implements MemoryCortexApi {
 
   async syncHostSessions(force = false): Promise<number> {
     if (this._disposed || !this.hostSessionSyncer) return 0
+    if (this.sessionSyncInFlight) return this.sessionSyncInFlight
     const now = Date.now()
     if (!force && now - this.lastSessionSyncAt < 8000) return 0
     this.lastSessionSyncAt = now
-    try {
-      const timeoutPromise = new Promise<number>(resolve => setTimeout(() => resolve(0), 800))
-      return await Promise.race([this.hostSessionSyncer(), timeoutPromise])
-    } catch {
-      return 0
-    }
+    const run = (async (): Promise<number> => {
+      try {
+        const timeoutPromise = new Promise<number>(resolve => setTimeout(() => resolve(0), 800))
+        return await Promise.race([this.hostSessionSyncer!(), timeoutPromise])
+      } catch {
+        return 0
+      } finally {
+        this.sessionSyncInFlight = null
+      }
+    })()
+    this.sessionSyncInFlight = run
+    return run
   }
 
   listSessions(workspaceId?: string): ChatSessionInfo[] {
@@ -533,15 +554,22 @@ export class MemoryCortexService implements MemoryCortexApi {
       }
       return fallback
     }
-    try {
-      const timeoutPromise = new Promise<AvailableModelInfo[]>(resolve => setTimeout(() => resolve(this.cachedModels), 800))
-      const found = await Promise.race([this.hostModelDiscoverer(), timeoutPromise])
-      this.cachedModels = found
-      this.lastModelSyncAt = now
-      return found
-    } catch {
-      return this.cachedModels
-    }
+    if (this.modelSyncInFlight) return this.modelSyncInFlight
+    const run = (async (): Promise<AvailableModelInfo[]> => {
+      try {
+        const timeoutPromise = new Promise<AvailableModelInfo[]>(resolve => setTimeout(() => resolve(this.cachedModels), 800))
+        const found = await Promise.race([this.hostModelDiscoverer!(), timeoutPromise])
+        this.cachedModels = found
+        this.lastModelSyncAt = Date.now()
+        return found
+      } catch {
+        return this.cachedModels
+      } finally {
+        this.modelSyncInFlight = null
+      }
+    })()
+    this.modelSyncInFlight = run
+    return run
   }
 
   getUiLanguage(): UiLanguage {
@@ -595,7 +623,7 @@ export class MemoryCortexService implements MemoryCortexApi {
       tier: 'L0',
       category: 'rule',
       scope: 'global',
-      personaId: 'all',
+      personaId: this.getActivePersona(),
       title: useEn ? habit.titleEn : habit.titleZh,
       content: useEn ? habit.ruleEn : habit.ruleZh,
       tags: ['habit-observed', habit.habitKey],
@@ -799,11 +827,10 @@ export class MemoryCortexService implements MemoryCortexApi {
 
   getPrivacyState(): PrivacyShieldState {
     const policy = this.privacy.getPolicy()
-    const stats = this.store.stats()
     return {
       enabled: policy.enabled,
       mode: policy.mode,
-      totalRedactions: stats.totalRedactions,
+      totalRedactions: this.store.getTotalRedactions(),
     }
   }
 
@@ -874,10 +901,10 @@ export class MemoryCortexService implements MemoryCortexApi {
       }
     }
 
-    writeSection(isEn ? 'Always-On Rules' : '必守规矩', permanent)
-    writeSection(isEn ? 'Notes & Todos' : '备忘与待办', project)
-    writeSection(isEn ? 'Saved Experience' : '经验积累', experience)
-    writeSection(isEn ? 'Pitfalls' : '避坑记录', pitfalls, true)
+    writeSection(isEn ? 'Always-On Rules' : '常驻规则', permanent)
+    writeSection(isEn ? 'Workspace Notes' : '工作区备忘', project)
+    writeSection(isEn ? 'Long-Term Memory' : '长期经验', experience)
+    writeSection(isEn ? 'Pitfall Fixes' : '避坑经验', pitfalls, true)
 
     return lines.join('\n')
   }
@@ -1241,7 +1268,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
                     : Date.now()
           const d = new Date(ts)
           const pad = (n: number) => String(n).padStart(2, '0')
-          const fallbackTitle = `对话 ${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+          const fallbackTitle = `会话 ${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
           service.registerSession({
             sessionId: id,
             workspaceId: wsId,

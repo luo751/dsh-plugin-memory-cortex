@@ -153,7 +153,15 @@ export class IntelligenceEngine {
     /** Record a tool execution step for closed-loop failure -> fix detection. */
     recordToolStep(step) {
         const sid = step.sessionId ?? 'default-session';
-        const list = this.sessionTrajectories.get(sid) ?? [];
+        let list = this.sessionTrajectories.get(sid);
+        if (!list) {
+            if (this.sessionTrajectories.size >= 100) {
+                const oldest = this.sessionTrajectories.keys().next().value;
+                if (oldest !== undefined)
+                    this.sessionTrajectories.delete(oldest);
+            }
+            list = [];
+        }
         list.push({ ...step, timestamp: step.timestamp ?? Date.now() });
         // Keep bounded window per session
         if (list.length > 20)

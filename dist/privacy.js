@@ -30,51 +30,61 @@ const BUILTIN_RULES = [
         name: 'PEM_PRIVATE_KEY',
         regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
         mode: 'full',
+        fastHint: s => s.includes('PRIVATE KEY'),
     },
     {
         name: 'OPENAI_OR_DEEPSEEK_KEY',
         regex: /\bsk-(?:proj-|ant-api\d+-|deepseek-)?[A-Za-z0-9_-]{20,}\b/g,
         mode: 'full',
+        fastHint: s => s.includes('sk-'),
     },
     {
         name: 'GITHUB_TOKEN',
         regex: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,})\b/g,
         mode: 'full',
+        fastHint: s => s.includes('gh') || s.includes('github_pat_'),
     },
     {
         name: 'GITLAB_HF_NPM_TOKEN',
         regex: /\b(?:glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,})\b/g,
         mode: 'full',
+        fastHint: s => s.includes('glpat-') || s.includes('hf_') || s.includes('npm_'),
     },
     {
         name: 'AWS_ACCESS_KEY',
         regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
         mode: 'full',
+        fastHint: s => s.includes('AKIA') || s.includes('ASIA'),
     },
     {
         name: 'GOOGLE_API_KEY',
         regex: /\bAIza[0-9A-Za-z_-]{35}\b/g,
         mode: 'full',
+        fastHint: s => s.includes('AIza'),
     },
     {
         name: 'SLACK_TOKEN',
         regex: /\bxox[baprs]-[0-9A-Za-z-]{18,}\b/g,
         mode: 'full',
+        fastHint: s => s.includes('xox'),
     },
     {
         name: 'JWT_TOKEN',
         regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
         mode: 'full',
+        fastHint: s => s.includes('eyJ'),
     },
     {
         name: 'CONNECTION_URI_SECRET',
         regex: /\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps):\/\/[^:\s/@]+:)([^@\s]+)(@)/gi,
         mode: 'uri-password',
+        fastHint: s => s.includes('://'),
     },
     {
         name: 'GENERIC_SECRET_ASSIGNMENT',
         regex: /\b([A-Za-z0-9_]*(?:password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|bearer)\s*[:=]\s*)(['"]?)([^\s'",;]{8,})\2(?=(?:[\s,;)\]}]|$))(?!\s*=)/gi,
         mode: 'generic-kv',
+        fastHint: s => s.includes(':') || s.includes('='),
     },
 ];
 /** Compute Shannon entropy in bits per character. */
@@ -168,9 +178,11 @@ export class PrivacyGuard {
             }
         };
         for (const rule of BUILTIN_RULES) {
-            const rx = new RegExp(rule.regex.source, rule.regex.flags);
+            if (rule.fastHint && !rule.fastHint(current))
+                continue;
+            rule.regex.lastIndex = 0;
             if (rule.mode === 'full') {
-                current = current.replace(rx, (match) => {
+                current = current.replace(rule.regex, (match) => {
                     if (isSafePlaceholder(match))
                         return match;
                     record(rule.name, match);
@@ -178,7 +190,7 @@ export class PrivacyGuard {
                 });
             }
             else if (rule.mode === 'uri-password') {
-                current = current.replace(rx, (full, prefix, secret, at) => {
+                current = current.replace(rule.regex, (full, prefix, secret, at) => {
                     if (isSafePlaceholder(secret))
                         return full;
                     record(rule.name, secret);
@@ -186,7 +198,7 @@ export class PrivacyGuard {
                 });
             }
             else if (rule.mode === 'generic-kv') {
-                current = current.replace(rx, (full, prefix, quote, secret) => {
+                current = current.replace(rule.regex, (full, prefix, quote, secret) => {
                     if (isSafePlaceholder(secret))
                         return full;
                     const entropy = shannonEntropy(secret);
@@ -201,8 +213,8 @@ export class PrivacyGuard {
             }
         }
         for (const custom of this.customRules) {
-            const rx = new RegExp(custom.regex.source, custom.regex.flags);
-            current = current.replace(rx, (match) => {
+            custom.regex.lastIndex = 0;
+            current = current.replace(custom.regex, (match) => {
                 if (isSafePlaceholder(match))
                     return match;
                 record(custom.name, match);

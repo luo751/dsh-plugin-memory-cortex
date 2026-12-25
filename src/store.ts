@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import type { Config } from './config.js'
 import { resolveDefaultDbPath } from './config.js'
 import {
@@ -211,6 +211,22 @@ export class MemoryStore {
   private cachedReviewBeforeSave: boolean
   private cachedMasterEnabled: boolean
   private cachedSmartModel: { provider: string; model: string } | null = null
+  private _mutationVersion = 0
+  private cachedTotalRedactions: { version: number; total: number } | null = null
+  private stmtGetById!: StatementSync
+  private stmtGetSession!: StatementSync
+  private stmtDeleteFtsUnicode!: StatementSync
+  private stmtDeleteFtsTrigram!: StatementSync
+  private stmtDeleteFtsCjk!: StatementSync
+  private stmtInsertFtsUnicode!: StatementSync
+  private stmtInsertFtsTrigram!: StatementSync
+  private stmtInsertFtsCjk!: StatementSync
+  private stmtInsertRevision!: StatementSync
+  private stmtRecordHit!: StatementSync
+  private stmtTotalRedactions!: StatementSync
+  private stmtSearchUnicode!: StatementSync
+  private stmtSearchTrigram!: StatementSync
+  private stmtSearchCjk!: StatementSync
 
   constructor(config: Config, privacy: PrivacyGuard, embedder: EmbeddingProvider) {
     this.config = config
@@ -230,7 +246,75 @@ export class MemoryStore {
     this.db = new DatabaseSync(this.dbPath)
     this.initSchema()
     this.migrateSchema()
+    this.initPreparedStatements()
     this.loadCachedSettings()
+  }
+
+  get mutationVersion(): number {
+    return this._mutationVersion
+  }
+
+  private bumpMutation(): void {
+    this._mutationVersion += 1
+  }
+
+  private initPreparedStatements(): void {
+    this.stmtGetById = this.db.prepare('SELECT * FROM memories WHERE id = ?')
+    this.stmtGetSession = this.db.prepare('SELECT * FROM sessions WHERE session_id = ?')
+    this.stmtDeleteFtsUnicode = this.db.prepare('DELETE FROM fts_unicode WHERE memory_id = ?')
+    this.stmtDeleteFtsTrigram = this.db.prepare('DELETE FROM fts_trigram WHERE memory_id = ?')
+    this.stmtDeleteFtsCjk = this.db.prepare('DELETE FROM fts_cjk_gram WHERE memory_id = ?')
+    this.stmtInsertFtsUnicode = this.db.prepare(
+      'INSERT INTO fts_unicode (memory_id, title, summary, content, tags) VALUES (?, ?, ?, ?, ?)',
+    )
+    this.stmtInsertFtsTrigram = this.db.prepare(
+      'INSERT INTO fts_trigram (memory_id, title, summary, content, tags) VALUES (?, ?, ?, ?, ?)',
+    )
+    this.stmtInsertFtsCjk = this.db.prepare(
+      'INSERT INTO fts_cjk_gram (memory_id, title_grams, body_grams, tags) VALUES (?, ?, ?, ?)',
+    )
+    this.stmtInsertRevision = this.db.prepare(
+      `INSERT INTO memory_revisions (memory_id, action, prev_status, next_status, related_memory_id, reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    this.stmtRecordHit = this.db.prepare(
+      'UPDATE memories SET hit_count = hit_count + 1, last_accessed_at = ? WHERE id = ?',
+    )
+    this.stmtTotalRedactions = this.db.prepare(
+      'SELECT COALESCE(SUM(redaction_count), 0) AS total FROM memories',
+    )
+    this.stmtSearchUnicode = this.db.prepare(
+      `SELECT memory_id, bm25(fts_unicode, 0.0, 3.0, 2.0, 1.0, 2.5) AS rank_score
+       FROM fts_unicode
+       WHERE fts_unicode MATCH ?
+       ORDER BY rank_score ASC
+       LIMIT ?`,
+    )
+    this.stmtSearchTrigram = this.db.prepare(
+      `SELECT memory_id, bm25(fts_trigram, 0.0, 3.0, 2.0, 1.0, 2.5) AS rank_score
+       FROM fts_trigram
+       WHERE fts_trigram MATCH ?
+       ORDER BY rank_score ASC
+       LIMIT ?`,
+    )
+    this.stmtSearchCjk = this.db.prepare(
+      `SELECT memory_id, bm25(fts_cjk_gram, 0.0, 3.0, 1.5, 2.5) AS rank_score
+       FROM fts_cjk_gram
+       WHERE fts_cjk_gram MATCH ?
+       ORDER BY rank_score ASC
+       LIMIT ?`,
+    )
+  }
+
+  getTotalRedactions(): number {
+    this.assertOpen()
+    if (this.cachedTotalRedactions && this.cachedTotalRedactions.version === this._mutationVersion) {
+      return this.cachedTotalRedactions.total
+    }
+    const row = this.stmtTotalRedactions.get() as { total: number } | undefined
+    const total = Number(row?.total ?? 0)
+    this.cachedTotalRedactions = { version: this._mutationVersion, total }
+    return total
   }
 
   get isClosed(): boolean {
@@ -628,9 +712,9 @@ export class MemoryStore {
     this.setSetting('smart_model', clean)
     this.logActivity({
       kind: 'updated',
-      title: clean ? clean.model : '跟随当前对话',
-      detailZh: clean ? `切换整理模型：${clean.model}` : '整理模型已设为跟随当前对话',
-      detailEn: clean ? `Model set to: ${clean.model}` : 'Model set to follow active chat',
+      title: clean ? clean.model : '跟随当前会话',
+      detailZh: clean ? `切换辅助模型：${clean.model}` : '辅助模型已设为跟随当前会话',
+      detailEn: clean ? `Assistant model set to: ${clean.model}` : 'Assistant model set to follow active session',
     })
     return clean ? { ...clean } : null
   }
@@ -642,12 +726,13 @@ export class MemoryStore {
   setMasterEnabled(enabled: boolean): boolean {
     const next = Boolean(enabled)
     this.cachedMasterEnabled = next
+    this.bumpMutation()
     this.setSetting('memory_master_enabled', next)
     this.logActivity({
       kind: 'master_toggled',
-      title: next ? '已开启记忆' : '已暂停记忆',
-      detailZh: next ? '已恢复记忆带入与自动记录' : '已暂停所有对话的记忆带入与自动记录',
-      detailEn: next ? 'Memory resumed across all chats' : 'Memory paused across all chats',
+      title: next ? '已启用记忆' : '已暂停记忆',
+      detailZh: next ? '已恢复记忆注入与自动记录' : '已暂停所有会话的记忆注入与自动记录',
+      detailEn: next ? 'Memory enabled across all sessions' : 'Memory paused across all sessions',
     })
     return next
   }
@@ -768,8 +853,8 @@ export class MemoryStore {
         {
           kind: 'updated',
           title: model,
-          detailZh: `智能整理（${model}）：消耗 ${totalTokens} Token`,
-          detailEn: `Smart organize (${model}): ${totalTokens} tokens`,
+          detailZh: `模型辅助（${model}）：消耗 ${totalTokens} Token`,
+          detailEn: `Model assist (${model}): ${totalTokens} tokens`,
         },
         now,
       )
@@ -860,7 +945,8 @@ export class MemoryStore {
       this.db
         .prepare('UPDATE memories SET paused = ?, updated_at = ? WHERE id = ?')
         .run(nextPaused ? 1 : 0, now, id)
-      const updated = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as unknown as RawMemoryRow
+      this.bumpMutation()
+      const updated = this.stmtGetById.get(id) as unknown as RawMemoryRow
       this.logActivity(
         {
           kind: nextPaused ? 'paused' : 'resumed',
@@ -1083,6 +1169,7 @@ export class MemoryStore {
       throw new Error(`Persona mode "${personaId}" not found`)
     }
     this.cachedActivePersona = row.id
+    this.bumpMutation()
     this.setSetting('active_persona', row.id)
     return {
       id: row.id,
@@ -1122,7 +1209,7 @@ export class MemoryStore {
   createPersona(input: { icon: string; nameZh: string; nameEn?: string }, now = Date.now()): PersonaMode {
     this.assertOpen()
     const id = `mode_${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`
-    const icon = input.icon.trim() || '✨'
+    const icon = input.icon.trim()
     const nameZh = input.nameZh.trim()
     const nameEn = (input.nameEn ?? nameZh).trim()
     this.db
@@ -1149,6 +1236,7 @@ export class MemoryStore {
         this.cachedActivePersona = 'general'
         this.setSetting('active_persona', 'general')
       }
+      this.bumpMutation()
       return true
     })
   }
@@ -1167,6 +1255,7 @@ export class MemoryStore {
         if (row) titles.push(row.title)
         stmt.run(now, id)
       }
+      this.bumpMutation()
     })
     for (const title of titles) {
       this.logActivity(
@@ -1509,21 +1598,15 @@ export class MemoryStore {
     const tagsStr = row.tags.join(' ')
     const titleGrams = buildCjkGrams(row.title)
     this.removeFts(row.id)
-    this.db
-      .prepare('INSERT INTO fts_unicode (memory_id, title, summary, content, tags) VALUES (?, ?, ?, ?, ?)')
-      .run(row.id, row.title, row.summary, row.content, tagsStr)
-    this.db
-      .prepare('INSERT INTO fts_trigram (memory_id, title, summary, content, tags) VALUES (?, ?, ?, ?, ?)')
-      .run(row.id, row.title, row.summary, row.content, tagsStr)
-    this.db
-      .prepare('INSERT INTO fts_cjk_gram (memory_id, title_grams, body_grams, tags) VALUES (?, ?, ?, ?)')
-      .run(row.id, titleGrams, row.cjkGrams, tagsStr)
+    this.stmtInsertFtsUnicode.run(row.id, row.title, row.summary, row.content, tagsStr)
+    this.stmtInsertFtsTrigram.run(row.id, row.title, row.summary, row.content, tagsStr)
+    this.stmtInsertFtsCjk.run(row.id, titleGrams, row.cjkGrams, tagsStr)
   }
 
   private removeFts(memoryId: string): void {
-    this.db.prepare('DELETE FROM fts_unicode WHERE memory_id = ?').run(memoryId)
-    this.db.prepare('DELETE FROM fts_trigram WHERE memory_id = ?').run(memoryId)
-    this.db.prepare('DELETE FROM fts_cjk_gram WHERE memory_id = ?').run(memoryId)
+    this.stmtDeleteFtsUnicode.run(memoryId)
+    this.stmtDeleteFtsTrigram.run(memoryId)
+    this.stmtDeleteFtsCjk.run(memoryId)
   }
 
   private logRevision(params: {
@@ -1535,20 +1618,15 @@ export class MemoryStore {
     reason?: string | null
     now: number
   }): void {
-    this.db
-      .prepare(
-        `INSERT INTO memory_revisions (memory_id, action, prev_status, next_status, related_memory_id, reason, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        params.memoryId,
-        params.action,
-        params.prevStatus,
-        params.nextStatus,
-        params.relatedMemoryId ?? null,
-        params.reason ?? null,
-        params.now,
-      )
+    this.stmtInsertRevision.run(
+      params.memoryId,
+      params.action,
+      params.prevStatus,
+      params.nextStatus,
+      params.relatedMemoryId ?? null,
+      params.reason ?? null,
+      params.now,
+    )
   }
 
   /**
@@ -1614,6 +1692,7 @@ export class MemoryStore {
     const embeddingBlob = serializeEmbedding(embeddingVec)
 
     return this.runInTransaction(() => {
+      this.bumpMutation()
       // 1. Check explicit supersession or same-topicKey conflict first
       let targetToSupersede: RawMemoryRow | undefined
       if (input.supersedesId) {
@@ -1977,10 +2056,10 @@ export class MemoryStore {
     const cjkGramRanks = new Map<string, number>()
     const likeRanks = new Map<string, number>()
 
-    const runFtsArm = (sql: string, ftsQuery: string | null, rankMap: Map<string, number>): void => {
+    const runFtsArm = (stmt: StatementSync, ftsQuery: string | null, rankMap: Map<string, number>): void => {
       if (!ftsQuery) return
       try {
-        const rows = this.db.prepare(sql).all(ftsQuery, candidateCap) as Array<{ memory_id: string }>
+        const rows = stmt.all(ftsQuery, candidateCap) as Array<{ memory_id: string }>
         rows.forEach((r, idx) => {
           if (!rankMap.has(r.memory_id)) rankMap.set(r.memory_id, idx + 1)
         })
@@ -1990,37 +2069,13 @@ export class MemoryStore {
     }
 
     // Arm 1: FTS5 unicode61 (weighted: title 3.0, summary 2.0, content 1.0, tags 2.5)
-    runFtsArm(
-      `SELECT memory_id, bm25(fts_unicode, 0.0, 3.0, 2.0, 1.0, 2.5) AS rank_score
-       FROM fts_unicode
-       WHERE fts_unicode MATCH ?
-       ORDER BY rank_score ASC
-       LIMIT ?`,
-      buildUnicodeFtsQuery(query),
-      unicodeRanks,
-    )
+    runFtsArm(this.stmtSearchUnicode, buildUnicodeFtsQuery(query), unicodeRanks)
 
     // Arm 2: FTS5 trigram (>=3 char continuous CJK phrases & substrings)
-    runFtsArm(
-      `SELECT memory_id, bm25(fts_trigram, 0.0, 3.0, 2.0, 1.0, 2.5) AS rank_score
-       FROM fts_trigram
-       WHERE fts_trigram MATCH ?
-       ORDER BY rank_score ASC
-       LIMIT ?`,
-      buildTrigramFtsQuery(query),
-      trigramRanks,
-    )
+    runFtsArm(this.stmtSearchTrigram, buildTrigramFtsQuery(query), trigramRanks)
 
     // Arm 3: FTS5 CJK Unigram+Bigram inverted index (fast BM25 for 1-2 char Chinese terms)
-    runFtsArm(
-      `SELECT memory_id, bm25(fts_cjk_gram, 0.0, 3.0, 1.5, 2.5) AS rank_score
-       FROM fts_cjk_gram
-       WHERE fts_cjk_gram MATCH ?
-       ORDER BY rank_score ASC
-       LIMIT ?`,
-      buildCjkGramFtsQuery(query),
-      cjkGramRanks,
-    )
+    runFtsArm(this.stmtSearchCjk, buildCjkGramFtsQuery(query), cjkGramRanks)
 
     // Arm 3b: Parameterized LIKE safety net for 1-2 char terms or symbol queries
     const likeTerms = extractLikeFallbackTerms(query)
@@ -2160,11 +2215,8 @@ export class MemoryStore {
 
     if (options.recordHits !== false && topResults.length > 0) {
       this.runInTransaction(() => {
-        const stmt = this.db.prepare(
-          'UPDATE memories SET hit_count = hit_count + 1, last_accessed_at = ? WHERE id = ?',
-        )
         for (const item of topResults) {
-          stmt.run(now, item.record.id)
+          this.stmtRecordHit.run(now, item.record.id)
         }
       })
     }
@@ -2176,8 +2228,9 @@ export class MemoryStore {
   trashMemory(id: string, reason = 'Deleted by user/agent', now = Date.now()): boolean {
     this.assertOpen()
     return this.runInTransaction(() => {
-      const existing = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as RawMemoryRow | undefined
+      const existing = this.stmtGetById.get(id) as RawMemoryRow | undefined
       if (!existing || existing.status === 'trashed') return false
+      this.bumpMutation()
       this.db
         .prepare("UPDATE memories SET status = 'trashed', trashed_at = ?, updated_at = ?, change_reason = ? WHERE id = ?")
         .run(now, now, reason, id)
@@ -2207,8 +2260,9 @@ export class MemoryStore {
   restoreMemory(id: string, reason = 'Restored from recycle bin', now = Date.now()): MemoryRecord | null {
     this.assertOpen()
     return this.runInTransaction(() => {
-      const existing = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as RawMemoryRow | undefined
+      const existing = this.stmtGetById.get(id) as RawMemoryRow | undefined
       if (!existing || existing.status !== 'trashed') return null
+      this.bumpMutation()
       this.db
         .prepare("UPDATE memories SET status = 'active', trashed_at = NULL, updated_at = ?, last_accessed_at = ? WHERE id = ?")
         .run(now, now, id)
@@ -2252,8 +2306,9 @@ export class MemoryStore {
   rollbackMemory(id: string, reason = 'Rolled back revision', now = Date.now()): MemoryRecord | null {
     this.assertOpen()
     return this.runInTransaction(() => {
-      const target = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as RawMemoryRow | undefined
+      const target = this.stmtGetById.get(id) as RawMemoryRow | undefined
       if (!target) return null
+      this.bumpMutation()
 
       if (target.status === 'trashed') {
         this.db
@@ -2385,7 +2440,7 @@ export class MemoryStore {
 
   getById(id: string): MemoryRecord | null {
     this.assertOpen()
-    const row = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as RawMemoryRow | undefined
+    const row = this.stmtGetById.get(id) as RawMemoryRow | undefined
     return row ? rowToRecord(row) : null
   }
 
@@ -2499,10 +2554,10 @@ export class MemoryStore {
     const cleanTitle = (input.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 48)
     const archivedVal = input.archived ? 1 : 0
     const sortOrderVal = typeof input.sortOrder === 'number' ? input.sortOrder : 0
-    const existing = this.getSession(cleanId)
+    const existingRow = this.stmtGetSession.get(cleanId) as Record<string, unknown> | undefined
 
-    if (!existing) {
-      const initialTitle = cleanTitle || `对话 ${cleanId.slice(-6)}`
+    if (!existingRow) {
+      const initialTitle = cleanTitle || `会话 ${cleanId.slice(-6)}`
       this.db
         .prepare(
           `INSERT INTO sessions (session_id, workspace_id, title, memory_paused, persona_override, last_seen_at, archived, sort_order)
@@ -2519,16 +2574,33 @@ export class MemoryStore {
       }
     }
 
+    const existing = this.rowToSession(existingRow)
+    const existingArchived = Number(existingRow['archived'] ?? 0)
+    const existingSortOrder = Number(existingRow['sort_order'] ?? 0)
     const nextWs = cleanWs !== 'global' ? cleanWs : existing.workspaceId
-    const existingIsGeneric = existing.title.startsWith('对话 ') && existing.title.length <= 16
+    const existingIsGeneric =
+      (existing.title.startsWith('对话 ') || existing.title.startsWith('会话 ')) && existing.title.length <= 16
     const nextTitle =
       cleanTitle && (input.isExplicitTitle || existingIsGeneric) ? cleanTitle : existing.title
     const nextSeen = Math.max(existing.lastSeenAt, now)
+    const nextSortOrder = sortOrderVal > 0 ? sortOrderVal : existingSortOrder
+
+    // Skip redundant SQLite write on hot-path events when metadata is unchanged
+    if (
+      nextWs === existing.workspaceId &&
+      nextTitle === existing.title &&
+      archivedVal === existingArchived &&
+      nextSortOrder === existingSortOrder &&
+      now - existing.lastSeenAt < 30_000
+    ) {
+      return existing
+    }
+
     this.db
       .prepare(
-        'UPDATE sessions SET workspace_id = ?, title = ?, last_seen_at = ?, archived = ?, sort_order = CASE WHEN ? > 0 THEN ? ELSE COALESCE(sort_order, 0) END WHERE session_id = ?',
+        'UPDATE sessions SET workspace_id = ?, title = ?, last_seen_at = ?, archived = ?, sort_order = ? WHERE session_id = ?',
       )
-      .run(nextWs, nextTitle, nextSeen, archivedVal, sortOrderVal, sortOrderVal, cleanId)
+      .run(nextWs, nextTitle, nextSeen, archivedVal, nextSortOrder, cleanId)
 
     return {
       ...existing,
@@ -2560,9 +2632,7 @@ export class MemoryStore {
 
   getSession(sessionId: string): ChatSessionInfo | null {
     this.assertOpen()
-    const row = this.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as
-      | Record<string, unknown>
-      | undefined
+    const row = this.stmtGetSession.get(sessionId) as Record<string, unknown> | undefined
     return row ? this.rowToSession(row) : null
   }
 
@@ -2606,6 +2676,7 @@ export class MemoryStore {
     this.db
       .prepare('UPDATE sessions SET title = ?, memory_paused = ?, persona_override = ? WHERE session_id = ?')
       .run(nextTitle, nextPaused ? 1 : 0, nextPersona, sessionId)
+    this.bumpMutation()
     return {
       ...existing,
       title: nextTitle,
@@ -2703,6 +2774,7 @@ export class MemoryStore {
         if (!existing) return 0
         this.db.prepare('DELETE FROM memories WHERE id = ?').run(id)
         this.removeFts(id)
+        this.bumpMutation()
         return 1
       }
       const rows = this.db
@@ -2712,6 +2784,7 @@ export class MemoryStore {
         this.db.prepare('DELETE FROM memories WHERE id = ?').run(r.id)
         this.removeFts(r.id)
       }
+      if (rows.length > 0) this.bumpMutation()
       return rows.length
     })
   }
@@ -2734,30 +2807,47 @@ export class MemoryStore {
         .prepare(`SELECT * FROM memories WHERE ${where} ORDER BY importance DESC, confidence DESC, updated_at DESC`)
         .all(...params) as unknown as RawMemoryRow[]
 
+      // Precompute embeddings, text, richness, and tags once before the O(N^2) pairwise sweep
+      interface PreparedTidyRow {
+        row: RawMemoryRow
+        vec: Float32Array | null
+        text: string
+        richness: number
+        tags: readonly string[]
+      }
+      const prepared: PreparedTidyRow[] = rawRows.map(r => {
+        const text = `${r.title}\n${r.pitfall_trigger ?? ''}\n${r.pitfall_fix ?? ''}\n${r.content}`
+        return {
+          row: r,
+          vec: deserializeEmbedding(r.embedding),
+          text,
+          richness: extractSimilarityShingles(stripBoilerplateForDedup(`${r.title}\n${r.content}`)).size,
+          tags: rowToRecord(r).tags,
+        }
+      })
+
       // Sort by tier priority first, then semantic richness so higher-tier/complete entries survive
-      const rows = [...rawRows].sort((a, b) => {
-        const rankDiff = tierRank(b.tier) - tierRank(a.tier)
+      prepared.sort((a, b) => {
+        const rankDiff = tierRank(b.row.tier) - tierRank(a.row.tier)
         if (rankDiff !== 0) return rankDiff
-        const richA = extractSimilarityShingles(stripBoilerplateForDedup(`${a.title}\n${a.content}`)).size
-        const richB = extractSimilarityShingles(stripBoilerplateForDedup(`${b.title}\n${b.content}`)).size
-        if (richB !== richA) return richB - richA
-        if (b.importance !== a.importance) return b.importance - a.importance
-        if (b.confidence !== a.confidence) return b.confidence - a.confidence
-        return b.updated_at - a.updated_at
+        if (b.richness !== a.richness) return b.richness - a.richness
+        if (b.row.importance !== a.row.importance) return b.row.importance - a.row.importance
+        if (b.row.confidence !== a.row.confidence) return b.row.confidence - a.row.confidence
+        return b.row.updated_at - a.row.updated_at
       })
 
       const consumed = new Set<string>()
       const sameScopeThreshold = Math.min(this.config.metabolism.nearDuplicateThreshold, 0.72)
       const crossScopeThreshold = 0.8
 
-      for (let i = 0; i < rows.length; i += 1) {
-        const keep = rows[i]!
+      for (let i = 0; i < prepared.length; i += 1) {
+        const keepEntry = prepared[i]!
+        const keep = keepEntry.row
         if (consumed.has(keep.id)) continue
-        const keepVec = deserializeEmbedding(keep.embedding)
-        const keepText = `${keep.title}\n${keep.pitfall_trigger ?? ''}\n${keep.pitfall_fix ?? ''}\n${keep.content}`
 
-        for (let j = i + 1; j < rows.length; j += 1) {
-          const dup = rows[j]!
+        for (let j = i + 1; j < prepared.length; j += 1) {
+          const dupEntry = prepared[j]!
+          const dup = dupEntry.row
           if (consumed.has(dup.id)) continue
           if ((dup.persona_id || 'all') !== (keep.persona_id || 'all')) continue
           if (Boolean(dup.session_only) !== Boolean(keep.session_only)) continue
@@ -2767,19 +2857,15 @@ export class MemoryStore {
           const canAbsorbIntoGlobal = keep.scope === 'global' && dup.scope === 'workspace'
           if (!sameScope && !canAbsorbIntoGlobal) continue
 
-          const dupVec = deserializeEmbedding(dup.embedding)
-          const dupText = `${dup.title}\n${dup.pitfall_trigger ?? ''}\n${dup.pitfall_fix ?? ''}\n${dup.content}`
-          const sim = computeDuplicateSimilarity(keepText, dupText, keepVec, dupVec)
+          const sim = computeDuplicateSimilarity(keepEntry.text, dupEntry.text, keepEntry.vec, dupEntry.vec)
           if (keep.topic_key && dup.topic_key && keep.topic_key !== dup.topic_key && sim < 0.88) continue
 
           const required = sameScope ? sameScopeThreshold : crossScopeThreshold
           if (sim >= required) {
             consumed.add(dup.id)
-            const mergedTags = mergeTags(rowToRecord(keep).tags, rowToRecord(dup).tags)
+            const mergedTags = mergeTags(keepEntry.tags, dupEntry.tags)
             const newConf = reinforceConfidence(keep.confidence, dup.confidence)
-            const keepRich = extractSimilarityShingles(stripBoilerplateForDedup(`${keep.title}\n${keep.content}`)).size
-            const dupRich = extractSimilarityShingles(stripBoilerplateForDedup(`${dup.title}\n${dup.content}`)).size
-            const useDup = dupRich > keepRich
+            const useDup = dupEntry.richness > keepEntry.richness
             const nextTitle = useDup ? dup.title : keep.title
             const nextContent = useDup ? dup.content : keep.content
             const nextSummary = useDup ? dup.summary : keep.summary
@@ -2802,6 +2888,12 @@ export class MemoryStore {
                 now,
                 keep.id,
               )
+            keepEntry.tags = mergedTags
+            if (useDup) {
+              keepEntry.text = dupEntry.text
+              keepEntry.richness = dupEntry.richness
+              keepEntry.vec = dupEntry.vec
+            }
             this.indexFts({
               id: keep.id,
               title: nextTitle,
@@ -2829,6 +2921,7 @@ export class MemoryStore {
           }
         }
       }
+      if (merged > 0) this.bumpMutation()
     })
 
     const maint = this.runMaintenance(now)
@@ -2888,6 +2981,7 @@ export class MemoryStore {
           purged += 1
         }
       }
+      if (archived > 0 || purged > 0) this.bumpMutation()
     })
 
     return {

@@ -141,7 +141,7 @@ export class AsyncDistiller {
                         profile: payload.profile,
                         personaId: effectiveConfig,
                         title: pitfall.title,
-                        content: `容易踩的坑：${pitfall.trigger}\n正确做法：${pitfall.fix}`,
+                        content: `问题：${pitfall.trigger}\n做法：${pitfall.fix}`,
                         summary: `${pitfall.trigger} → ${pitfall.fix}`.slice(0, 150),
                         pitfallTrigger: pitfall.trigger,
                         pitfallFix: pitfall.fix,

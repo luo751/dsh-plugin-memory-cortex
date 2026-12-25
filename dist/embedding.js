@@ -40,6 +40,9 @@ for (let cid = 0; cid < BILINGUAL_CONCEPT_CLUSTERS.length; cid += 1) {
             TERM_TO_CLUSTERS.set(term, [cid]);
     }
 }
+const CJK_TERM_CLUSTERS = [
+    ...TERM_TO_CLUSTERS.entries(),
+].filter(([term]) => /[\u3400-\u9FFF]/.test(term));
 /** Deterministic 32-bit FNV-1a hash with seed. */
 function fnv1a(str, seed = 0x811c9dc5) {
     let hash = seed >>> 0;
@@ -91,8 +94,9 @@ export class LocalFeatureEmbedder {
                     addFeature(`c2:${chars[i]}${chars[i + 1]}`, 1.1);
                 }
             }
-            for (const [term, clusters] of TERM_TO_CLUSTERS.entries()) {
-                if (/[\u3400-\u9FFF]/.test(term) && run.includes(term)) {
+            for (let t = 0; t < CJK_TERM_CLUSTERS.length; t += 1) {
+                const [term, clusters] = CJK_TERM_CLUSTERS[t];
+                if (run.includes(term)) {
                     for (const cid of clusters)
                         matchedClusters.add(cid);
                 }
@@ -184,6 +188,9 @@ export function serializeEmbedding(vec) {
 export function deserializeEmbedding(blob) {
     if (!blob || blob.byteLength === 0 || blob.byteLength % 4 !== 0)
         return null;
+    if (blob.byteOffset % 4 === 0) {
+        return new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4);
+    }
     const copy = new Uint8Array(blob.byteLength);
     copy.set(blob);
     return new Float32Array(copy.buffer);

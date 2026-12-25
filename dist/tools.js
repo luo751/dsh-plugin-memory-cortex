@@ -166,9 +166,20 @@ export function createMemoryTools(api) {
             if (!args || typeof args.query !== 'string') {
                 throw new Error('memory_search requires a string query');
             }
+            if (!api.getMasterEnabled()) {
+                return { count: 0, items: [] };
+            }
+            const sessionId = resolveExecSessionId(exec);
+            const sessionSettings = sessionId ? api.getSessionSettings(sessionId) : null;
+            if (sessionSettings?.memoryPaused) {
+                return { count: 0, items: [] };
+            }
+            const activeConfig = sessionSettings?.personaOverride ?? api.getActivePersona();
             const results = await api.search({
                 query: args.query,
                 workspaceId: resolveExecWorkspace(api, exec),
+                personaId: activeConfig,
+                sessionId,
                 tiers: args.tier ? [args.tier] : undefined,
                 scope: args.scope ?? 'all',
                 includeHistory: args.includeHistory ?? false,

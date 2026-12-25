@@ -14,6 +14,8 @@ export declare class PromptInjector {
     private readonly privacy;
     /** Map<sessionId, Map<memoryId, SessionDedupEntry>> */
     private readonly sessionSeen;
+    /** Cached L0 rendered sections keyed by mutationVersion + scope + persona + sessionId */
+    private readonly pinnedCache;
     constructor(config: Config, store: MemoryStore, privacy: PrivacyGuard);
     /** Clear all in-memory session deduplication caches (called on plugin unload). */
     clearSessionCache(sessionId?: string): void;

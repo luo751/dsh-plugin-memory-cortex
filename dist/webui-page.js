@@ -7,10 +7,14 @@ import { WEBUI_I18N } from './webui-i18n.js';
  * - Windows 11 dark mode palette, subtle hairline borders, crisp SVG controls
  * - Zero decorative emoji clutter, zero technical jargon, zero narrow-pane clipping
  */
+const HTML_CACHE = new Map();
 export function renderWebUiHtml(initialLang = 'zh') {
+    const cached = HTML_CACHE.get(initialLang);
+    if (cached)
+        return cached;
     const i18nJson = JSON.stringify(WEBUI_I18N).replace(/</g, '\\u003c');
     const t = WEBUI_I18N[initialLang];
-    return `<!DOCTYPE html>
+    const html = `<!DOCTYPE html>
 <html lang="${initialLang === 'en' ? 'en' : 'zh-CN'}">
 <head>
   <meta charset="UTF-8" />
@@ -241,6 +245,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
     }
     .btn:hover { background: var(--surface-hover); }
+    .btn:active:not(:disabled) { transform: scale(0.98); }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-primary {
       background: var(--accent);
@@ -625,6 +630,10 @@ export function renderWebUiHtml(initialLang = 'zh') {
       display: flex;
       flex-direction: column;
       gap: 8px;
+      transition: opacity 100ms ease;
+    }
+    .cards-list.is-loading {
+      opacity: 0.62;
     }
     .memory-card {
       background: var(--surface);
@@ -1762,8 +1771,37 @@ export function renderWebUiHtml(initialLang = 'zh') {
       return '';
     })();
 
+    const tabCache = new Map();
+    let listAbortCtrl = null;
+    let listReqSeq = 0;
+
+    function getTabCacheKey() {
+      const persona = (state.overview && state.overview.activePersona) || 'general';
+      return [
+        state.activeFolder || 'global',
+        state.activeSession || '',
+        state.onlyThisChat ? '1' : '0',
+        persona,
+        state.activeGroup,
+        state.activeTag || ''
+      ].join('|');
+    }
+
+    function setSelectOptionsIfChanged(selectEl, optionsHtml, nextValue) {
+      if (!selectEl) return;
+      if (selectEl.dataset.optSig !== optionsHtml) {
+        selectEl.innerHTML = optionsHtml;
+        selectEl.dataset.optSig = optionsHtml;
+      }
+      if (selectEl.value !== nextValue) {
+        selectEl.value = nextValue;
+      }
+    }
+
     async function api(path, options) {
       const sep = path.includes('?') ? '&' : '?';
+      const method = (options && options.method ? String(options.method) : 'GET').toUpperCase();
+      if (method !== 'GET') tabCache.clear();
       const res = await fetch(API_BASE + path + sep + 'lang=' + state.lang, {
         headers: { 'Content-Type': 'application/json' },
         ...options
@@ -1775,7 +1813,6 @@ export function renderWebUiHtml(initialLang = 'zh') {
       return data;
     }
 
-    let listReqSeq = 0;
     async function refreshAll() {
       const folderParam = encodeURIComponent(state.activeFolder || '');
       const sessionParam = state.activeSession ? '&session=' + encodeURIComponent(state.activeSession) : '';
@@ -1788,16 +1825,27 @@ export function renderWebUiHtml(initialLang = 'zh') {
         if (state.activeSession && state.onlyThisChat) listParams.set('onlyThisChat', '1');
         if (state.query.trim()) listParams.set('q', state.query.trim());
         if (state.activeTag.trim()) listParams.set('tag', state.activeTag.trim());
+        if (listAbortCtrl) {
+          try { listAbortCtrl.abort(); } catch {}
+        }
+        const ctrl = new AbortController();
+        listAbortCtrl = ctrl;
         const seq = ++listReqSeq;
-        const [ov, listData] = await Promise.all([
-          api('/api/overview?folder=' + folderParam + sessionParam + onlyParam),
-          api('/api/memories?' + listParams.toString()),
-        ]);
-        state.overview = ov;
-        renderOverview(ov);
-        if (seq === listReqSeq) {
-          state.items = listData.items || [];
-          renderCards();
+        try {
+          const [ov, listData] = await Promise.all([
+            api('/api/overview?folder=' + folderParam + sessionParam + onlyParam),
+            api('/api/memories?' + listParams.toString(), { signal: ctrl.signal }),
+          ]);
+          state.overview = ov;
+          renderOverview(ov);
+          if (seq === listReqSeq) {
+            state.items = listData.items || [];
+            if (!state.query.trim()) tabCache.set(getTabCacheKey(), state.items);
+            renderCards();
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          throw err;
         }
         return;
       }
@@ -1825,8 +1873,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       if (selVal && !seen.has(selVal)) {
         opts.push('<option value="' + escapeAttr(selVal) + '">' + escapeHtml(selected.model + ' (' + selected.provider + ')') + '</option>');
       }
-      selectEl.innerHTML = opts.join('');
-      selectEl.value = selVal;
+      setSelectOptionsIfChanged(selectEl, opts.join(''), selVal);
     }
 
     function renderOverview(ov) {
@@ -1838,8 +1885,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
       const sel = $('folderSelect');
       const opts = ov.folders.map(f => '<option value="' + escapeAttr(f.key) + '">' + escapeHtml(f.name) + '</option>');
       opts.push('<option value="global">' + escapeHtml(tr('folderGlobalOption')) + '</option>');
-      sel.innerHTML = opts.join('');
-      sel.value = state.activeFolder || ov.currentFolderKey || 'global';
+      const targetFolder = state.activeFolder || ov.currentFolderKey || 'global';
+      setSelectOptionsIfChanged(sel, opts.join(''), targetFolder);
       const isGlobalView = sel.value === 'global';
 
       const caps = $('personaCapsules');
@@ -1856,7 +1903,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
         const label = state.lang === 'en' ? p.nameEn : p.nameZh;
         pOpts.push('<option value="' + escapeAttr(p.id) + '">' + escapeHtml(label) + '</option>');
       }
-      pSel.innerHTML = pOpts.join('');
+      setSelectOptionsIfChanged(pSel, pOpts.join(''), pSel.value || ov.activePersona || 'general');
 
       const cSel = $('chatSelect');
       const sessions = ov.sessions || [];
@@ -1865,23 +1912,20 @@ export function renderWebUiHtml(initialLang = 'zh') {
         const label = s.memoryPaused ? s.title + ' (' + tr('pausedBadge') + ')' : s.title;
         cOpts.push('<option value="' + escapeAttr(s.sessionId) + '">' + escapeHtml(label) + '</option>');
       }
-      cSel.innerHTML = cOpts.join('');
       if (isGlobalView) {
         state.activeSession = '';
         state.onlyThisChat = false;
-        cSel.value = '';
+        setSelectOptionsIfChanged(cSel, cOpts.join(''), '');
         cSel.disabled = true;
         cSel.title = tr('chatDisabledGlobalTitle');
       } else {
         cSel.disabled = false;
         cSel.title = tr('chatSelectTitle');
-        if (state.activeSession && sessions.some(s => s.sessionId === state.activeSession)) {
-          cSel.value = state.activeSession;
-        } else if (state.activeSession) {
+        if (state.activeSession && !sessions.some(s => s.sessionId === state.activeSession)) {
           state.activeSession = '';
           state.onlyThisChat = false;
-          cSel.value = '';
         }
+        setSelectOptionsIfChanged(cSel, cOpts.join(''), state.activeSession || '');
       }
 
       const chatBar = $('chatControlBar');
@@ -1896,8 +1940,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
           const label = state.lang === 'en' ? p.nameEn : p.nameZh;
           cpOpts.push('<option value="' + escapeAttr(p.id) + '">' + escapeHtml(label) + '</option>');
         }
-        cpSel.innerHTML = cpOpts.join('');
-        cpSel.value = curSess.personaOverride || 'follow';
+        setSelectOptionsIfChanged(cpSel, cpOpts.join(''), curSess.personaOverride || 'follow');
         chatBar.classList.add('visible');
       } else {
         chatBar.classList.remove('visible');
@@ -2009,18 +2052,42 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
 
     async function refreshList() {
+      const hasQuery = state.query.trim().length > 0;
+      const cacheKey = hasQuery ? '' : getTabCacheKey();
+      const container = $('cardsContainer');
+      if (!hasQuery && tabCache.has(cacheKey)) {
+        state.items = tabCache.get(cacheKey);
+        renderCards();
+      } else if (container) {
+        container.classList.add('is-loading');
+      }
+      if (listAbortCtrl) {
+        try { listAbortCtrl.abort(); } catch {}
+      }
+      const ctrl = new AbortController();
+      listAbortCtrl = ctrl;
       const seq = ++listReqSeq;
       const params = new URLSearchParams();
       params.set('folder', state.activeFolder || 'global');
       params.set('group', state.activeGroup);
       if (state.activeSession) params.set('session', state.activeSession);
       if (state.activeSession && state.onlyThisChat) params.set('onlyThisChat', '1');
-      if (state.query.trim()) params.set('q', state.query.trim());
+      if (hasQuery) params.set('q', state.query.trim());
       if (state.activeTag.trim()) params.set('tag', state.activeTag.trim());
-      const data = await api('/api/memories?' + params.toString());
-      if (seq !== listReqSeq) return;
-      state.items = data.items || [];
-      renderCards();
+      try {
+        const data = await api('/api/memories?' + params.toString(), { signal: ctrl.signal });
+        if (seq !== listReqSeq) return;
+        state.items = data.items || [];
+        if (!hasQuery) tabCache.set(cacheKey, state.items);
+        renderCards();
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        throw err;
+      } finally {
+        if (seq === listReqSeq && container) {
+          container.classList.remove('is-loading');
+        }
+      }
     }
 
     function timeBucketLabel(ts) {
@@ -2279,6 +2346,9 @@ export function renderWebUiHtml(initialLang = 'zh') {
         pitfallFix: isPitfall ? pitfallFix : null
       };
 
+      const saveBtn = $('saveEditorBtn');
+      if (saveBtn.disabled) return;
+      saveBtn.disabled = true;
       try {
         const res = state.editingId
           ? await api('/api/memories/' + encodeURIComponent(state.editingId), { method: 'PUT', body: JSON.stringify(payload) })
@@ -2289,6 +2359,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
       } catch (err) {
         $('editorAlert').textContent = err.message;
         $('editorAlert').classList.add('show');
+      } finally {
+        saveBtn.disabled = false;
       }
     }
 
@@ -2565,13 +2637,23 @@ export function renderWebUiHtml(initialLang = 'zh') {
     $('navMemoriesBtn').addEventListener('click', () => switchView('memories'));
     $('navSettingsBtn').addEventListener('click', () => switchView('settings'));
 
-    // Master memory switch
+    // Master memory switch (optimistic update with rollback)
     async function toggleMasterMemory(nextEnabled) {
+      const next = Boolean(nextEnabled);
+      const prev = state.overview ? state.overview.masterEnabled !== false : true;
+      $('masterEnabledToggle').checked = next;
+      $('settingsAlertDot').classList.toggle('visible', !next);
+      $('masterPausedBanner').classList.toggle('visible', !next);
       try {
-        await api('/api/master-toggle', { method: 'POST', body: JSON.stringify({ enabled: Boolean(nextEnabled) }) });
-        showToast(nextEnabled ? tr('toastMasterOn') : tr('toastMasterOff'));
+        await api('/api/master-toggle', { method: 'POST', body: JSON.stringify({ enabled: next }) });
+        showToast(next ? tr('toastMasterOn') : tr('toastMasterOff'));
         await refreshAll();
-      } catch (err) { showToast(err.message); }
+      } catch (err) {
+        $('masterEnabledToggle').checked = prev;
+        $('settingsAlertDot').classList.toggle('visible', !prev);
+        $('masterPausedBanner').classList.toggle('visible', !prev);
+        showToast(err.message);
+      }
     }
     $('masterEnabledToggle').addEventListener('change', (e) => void toggleMasterMemory(e.target.checked));
     $('masterResumeBannerBtn').addEventListener('click', () => void toggleMasterMemory(true));
@@ -2579,23 +2661,33 @@ export function renderWebUiHtml(initialLang = 'zh') {
     // Language switch
     $('langToggle').addEventListener('click', async () => {
       state.lang = state.lang === 'zh' ? 'en' : 'zh';
+      tabCache.clear();
       try { localStorage.setItem('cortex_ui_lang', state.lang); } catch {}
       applyStaticTranslations();
       await api('/api/settings', { method: 'POST', body: JSON.stringify({ uiLanguage: state.lang }) }).catch(() => {});
       await refreshAll();
     });
 
-    // Extraction mode
-    $('gearFastBtn').addEventListener('click', async () => {
-      await api('/api/engine-mode', { method: 'POST', body: JSON.stringify({ mode: 'fast' }) });
-      showToast(tr('toastEngineFast'));
-      await refreshAll();
-    });
-    $('gearSmartBtn').addEventListener('click', async () => {
-      await api('/api/engine-mode', { method: 'POST', body: JSON.stringify({ mode: 'smart' }) });
-      showToast(tr('toastEngineSmart'));
-      await refreshAll();
-    });
+    // Extraction mode (optimistic update with rollback)
+    async function setEngineMode(nextMode) {
+      const isSmart = nextMode === 'smart';
+      const prevSmart = $('gearSmartBtn').classList.contains('active');
+      $('gearFastBtn').classList.toggle('active', !isSmart);
+      $('gearSmartBtn').classList.toggle('active', isSmart);
+      $('smartModelRow').style.display = isSmart ? 'flex' : 'none';
+      try {
+        await api('/api/engine-mode', { method: 'POST', body: JSON.stringify({ mode: nextMode }) });
+        showToast(isSmart ? tr('toastEngineSmart') : tr('toastEngineFast'));
+        await refreshAll();
+      } catch (err) {
+        $('gearFastBtn').classList.toggle('active', !prevSmart);
+        $('gearSmartBtn').classList.toggle('active', prevSmart);
+        $('smartModelRow').style.display = prevSmart ? 'flex' : 'none';
+        showToast(err.message);
+      }
+    }
+    $('gearFastBtn').addEventListener('click', () => void setEngineMode('fast'));
+    $('gearSmartBtn').addEventListener('click', () => void setEngineMode('smart'));
 
     // Conflict & Habit banners
     $('clashBanner').addEventListener('click', openClashModal);
@@ -2624,12 +2716,27 @@ export function renderWebUiHtml(initialLang = 'zh') {
     $('closePersonaBtn').addEventListener('click', () => $('personaModal').classList.remove('open'));
     $('cancelPersonaBtn').addEventListener('click', () => $('personaModal').classList.remove('open'));
     $('createPersonaBtn').addEventListener('click', async () => {
+      const btn = $('createPersonaBtn');
+      if (btn.disabled) return;
       const name = $('inputPersonaName').value.trim();
       if (!name) { showToast(tr('errEmptyPersona')); return; }
-      await api('/api/personas', { method: 'POST', body: JSON.stringify({ icon: '', nameZh: name, nameEn: name, activate: true }) });
-      $('personaModal').classList.remove('open');
-      showToast(tr('toastPersonaSwitched') + name);
-      await refreshAll();
+      btn.disabled = true;
+      try {
+        await api('/api/personas', { method: 'POST', body: JSON.stringify({ icon: '', nameZh: name, nameEn: name, activate: true }) });
+        $('personaModal').classList.remove('open');
+        showToast(tr('toastPersonaSwitched') + name);
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $('inputPersonaName').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        $('createPersonaBtn').click();
+      }
     });
 
     // Editor & History modals
@@ -2712,15 +2819,18 @@ export function renderWebUiHtml(initialLang = 'zh') {
 
     $('chatPauseToggle').addEventListener('change', async (e) => {
       if (!state.activeSession) return;
+      const paused = Boolean(e.target.checked);
       try {
-        const paused = Boolean(e.target.checked);
         await api('/api/sessions/' + encodeURIComponent(state.activeSession), {
           method: 'POST',
           body: JSON.stringify({ memoryPaused: paused })
         });
         showToast(paused ? tr('toastChatPaused') : tr('toastChatResumed'));
         await refreshAll();
-      } catch (err) { showToast(err.message); }
+      } catch (err) {
+        e.target.checked = !paused;
+        showToast(err.message);
+      }
     });
 
     $('chatPersonaSelect').addEventListener('change', async (e) => {
@@ -2755,36 +2865,55 @@ export function renderWebUiHtml(initialLang = 'zh') {
       refreshList();
     });
 
-    // Clean up action (wired in both Memories toolbar and Settings view)
+    // Clean up action (guarded against double-click)
     async function runTidy() {
+      const b1 = $('tidyBtn');
+      const b2 = $('settingsTidyBtn');
+      if (b1.disabled) return;
+      b1.disabled = true;
+      b2.disabled = true;
       try {
         const res = await api('/api/tidy', { method: 'POST', body: JSON.stringify({ folderKey: state.activeFolder }) });
         showToast(res.message);
         await refreshAll();
-      } catch (err) { showToast(err.message); }
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        b1.disabled = false;
+        b2.disabled = false;
+      }
     }
     $('tidyBtn').addEventListener('click', () => void runTidy());
     $('settingsTidyBtn').addEventListener('click', () => void runTidy());
 
-    // Privacy settings
+    // Privacy settings (optimistic toggle with rollback)
     async function updatePrivacy() {
       const enabled = $('privacyEnabledToggle').checked;
       const strictBlock = $('privacyStrictToggle').checked;
-      await api('/api/privacy', { method: 'POST', body: JSON.stringify({ enabled, strictBlock }) });
-      showToast(enabled ? tr('toastPrivacyUpdated') : tr('toastPrivacyPaused'));
-      await refreshAll();
+      $('privacyStrictToggle').disabled = !enabled;
+      try {
+        await api('/api/privacy', { method: 'POST', body: JSON.stringify({ enabled, strictBlock }) });
+        showToast(enabled ? tr('toastPrivacyUpdated') : tr('toastPrivacyPaused'));
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message);
+        await refreshAll();
+      }
     }
     $('privacyEnabledToggle').addEventListener('change', updatePrivacy);
     $('privacyStrictToggle').addEventListener('change', updatePrivacy);
 
-    // Review settings
+    // Review settings (optimistic toggle with rollback)
     $('reviewBeforeSaveToggle').addEventListener('change', async (e) => {
+      const enabled = Boolean(e.target.checked);
       try {
-        const enabled = Boolean(e.target.checked);
         await api('/api/review-setting', { method: 'POST', body: JSON.stringify({ enabled }) });
         showToast(enabled ? tr('toastReviewOn') : tr('toastReviewOff'));
         await refreshAll();
-      } catch (err) { showToast(err.message); }
+      } catch (err) {
+        e.target.checked = !enabled;
+        showToast(err.message);
+      }
     });
     $('reviewOpenBtn').addEventListener('click', () => {
       renderReviewModalContent();
@@ -2923,6 +3052,34 @@ export function renderWebUiHtml(initialLang = 'zh') {
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         document.querySelectorAll('.modal-backdrop.open').forEach(el => el.classList.remove('open'));
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        switchView('memories');
+        const input = $('searchInput');
+        input.focus();
+        input.select();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && $('editorModal').classList.contains('open')) {
+        e.preventDefault();
+        void saveEditor();
+        return;
+      }
+      if (
+        e.key === '/' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !document.querySelector('.modal-backdrop.open')
+      ) {
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          e.preventDefault();
+          switchView('memories');
+          $('searchInput').focus();
+        }
       }
     });
     document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
@@ -2936,5 +3093,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
   </script>
 </body>
 </html>`;
+    HTML_CACHE.set(initialLang, html);
+    return html;
 }
 //# sourceMappingURL=webui-page.js.map

@@ -13,6 +13,8 @@ export class PromptInjector {
     privacy;
     /** Map<sessionId, Map<memoryId, SessionDedupEntry>> */
     sessionSeen = new Map();
+    /** Cached L0 rendered sections keyed by mutationVersion + scope + persona + sessionId */
+    pinnedCache = new Map();
     constructor(config, store, privacy) {
         this.config = config;
         this.store = store;
@@ -25,6 +27,7 @@ export class PromptInjector {
         }
         else {
             this.sessionSeen.clear();
+            this.pinnedCache.clear();
         }
     }
     safeLine(text) {
@@ -45,6 +48,10 @@ export class PromptInjector {
         if (sess?.memoryPaused)
             return '';
         const effectivePersona = personaId ?? sess?.personaOverride ?? this.store.getActivePersona();
+        const cacheKey = `${this.store.mutationVersion}:${workspaceId}:${effectivePersona}:${sessionId ?? ''}`;
+        const cached = this.pinnedCache.get(cacheKey);
+        if (cached !== undefined)
+            return cached;
         const records = this.store.list({
             workspaceId,
             profile: this.config.profile,
@@ -54,8 +61,15 @@ export class PromptInjector {
             status: 'active',
             limit: 50,
         });
-        if (records.length === 0)
+        if (records.length === 0) {
+            if (this.pinnedCache.size >= 32) {
+                const oldest = this.pinnedCache.keys().next().value;
+                if (oldest !== undefined)
+                    this.pinnedCache.delete(oldest);
+            }
+            this.pinnedCache.set(cacheKey, '');
             return '';
+        }
         // Deterministic order: higher importance first, then workspace over global, then id ascending
         const sorted = [...records].sort((a, b) => {
             if (b.importance !== a.importance)
@@ -70,6 +84,12 @@ export class PromptInjector {
             line: `- [${rec.scope === 'workspace' ? 'Project' : 'Global'} Rule] ${this.safeLine(rec.title)}: ${this.safeLine(rec.summary)}`,
         }));
         const packed = packWithinBudget(candidates, this.config.budgets.pinnedTokens, '## Persistent Memory Rules (L0 - Mandatory)');
+        if (this.pinnedCache.size >= 32) {
+            const oldest = this.pinnedCache.keys().next().value;
+            if (oldest !== undefined)
+                this.pinnedCache.delete(oldest);
+        }
+        this.pinnedCache.set(cacheKey, packed.text);
         return packed.text;
     }
     /**
@@ -180,6 +200,11 @@ export class PromptInjector {
                 pitfallIds.push(sel.item.id);
             }
             seenMap.set(sel.item.id, { lastTurn: turn, revision: sel.item.revision });
+        }
+        if (!this.sessionSeen.has(params.sessionId) && this.sessionSeen.size >= 200) {
+            const oldestSession = this.sessionSeen.keys().next().value;
+            if (oldestSession !== undefined)
+                this.sessionSeen.delete(oldestSession);
         }
         this.sessionSeen.set(params.sessionId, seenMap);
         if (pitfallIds.length > 0) {

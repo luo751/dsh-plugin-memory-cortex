@@ -23,6 +23,8 @@ export class PromptInjector {
   private readonly privacy: PrivacyGuard
   /** Map<sessionId, Map<memoryId, SessionDedupEntry>> */
   private readonly sessionSeen = new Map<string, Map<string, SessionDedupEntry>>()
+  /** Cached L0 rendered sections keyed by mutationVersion + scope + persona + sessionId */
+  private readonly pinnedCache = new Map<string, string>()
 
   constructor(config: Config, store: MemoryStore, privacy: PrivacyGuard) {
     this.config = config
@@ -36,6 +38,7 @@ export class PromptInjector {
       this.sessionSeen.delete(sessionId)
     } else {
       this.sessionSeen.clear()
+      this.pinnedCache.clear()
     }
   }
 
@@ -55,6 +58,10 @@ export class PromptInjector {
     const sess = sessionId ? this.store.getSession(sessionId) : null
     if (sess?.memoryPaused) return ''
     const effectivePersona = personaId ?? sess?.personaOverride ?? this.store.getActivePersona()
+    const cacheKey = `${this.store.mutationVersion}:${workspaceId}:${effectivePersona}:${sessionId ?? ''}`
+    const cached = this.pinnedCache.get(cacheKey)
+    if (cached !== undefined) return cached
+
     const records = this.store.list({
       workspaceId,
       profile: this.config.profile,
@@ -64,7 +71,14 @@ export class PromptInjector {
       status: 'active',
       limit: 50,
     })
-    if (records.length === 0) return ''
+    if (records.length === 0) {
+      if (this.pinnedCache.size >= 32) {
+        const oldest = this.pinnedCache.keys().next().value
+        if (oldest !== undefined) this.pinnedCache.delete(oldest)
+      }
+      this.pinnedCache.set(cacheKey, '')
+      return ''
+    }
 
     // Deterministic order: higher importance first, then workspace over global, then id ascending
     const sorted = [...records].sort((a, b) => {
@@ -84,6 +98,11 @@ export class PromptInjector {
       this.config.budgets.pinnedTokens,
       '## Persistent Memory Rules (L0 - Mandatory)',
     )
+    if (this.pinnedCache.size >= 32) {
+      const oldest = this.pinnedCache.keys().next().value
+      if (oldest !== undefined) this.pinnedCache.delete(oldest)
+    }
+    this.pinnedCache.set(cacheKey, packed.text)
     return packed.text
   }
 
@@ -222,6 +241,10 @@ export class PromptInjector {
         pitfallIds.push(sel.item.id)
       }
       seenMap.set(sel.item.id, { lastTurn: turn, revision: sel.item.revision })
+    }
+    if (!this.sessionSeen.has(params.sessionId) && this.sessionSeen.size >= 200) {
+      const oldestSession = this.sessionSeen.keys().next().value
+      if (oldestSession !== undefined) this.sessionSeen.delete(oldestSession)
     }
     this.sessionSeen.set(params.sessionId, seenMap)
 
