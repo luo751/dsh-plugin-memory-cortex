@@ -17,6 +17,87 @@ import { renderWebUiHtml } from './webui-page.js'
 
 type FriendlyGroup = 'permanent' | 'project' | 'experience' | 'pitfalls'
 
+interface RuleTemplate {
+  readonly id: string
+  readonly icon: string
+  readonly group: 'permanent'
+  readonly titleZh: string
+  readonly titleEn: string
+  readonly descZh: string
+  readonly descEn: string
+  readonly contentZh: string
+  readonly contentEn: string
+}
+
+const RULE_TEMPLATES: readonly RuleTemplate[] = [
+  {
+    id: 'concise_direct',
+    icon: '⚡',
+    group: 'permanent',
+    titleZh: '回答简短直接',
+    titleEn: 'Concise & Direct Answers',
+    descZh: '先给重点结论，少说客套和铺垫',
+    descEn: 'Lead with the main takeaway and skip fluff',
+    contentZh: '回答请尽量简短直接，少说客套话，先把最重要的结论放在第一行。',
+    contentEn: 'Keep answers brief and direct — skip filler and put the key takeaway on the first line.',
+  },
+  {
+    id: 'plan_before_edit',
+    icon: '🗺️',
+    group: 'permanent',
+    titleZh: '改动前先说清楚方案',
+    titleEn: 'Explain Plan Before Editing',
+    descZh: '改重要文件前先用大白话打个招呼',
+    descEn: 'Briefly share what will change before touching important files',
+    contentZh: '修改重要文件前，先用通俗的话告诉我准备改哪里、为什么改，不要擅自删掉旧内容。',
+    contentEn: 'Before editing important files, briefly explain what you plan to change and why without removing unrelated parts.',
+  },
+  {
+    id: 'plain_examples',
+    icon: '💬',
+    group: 'permanent',
+    titleZh: '多用大白话和例子',
+    titleEn: 'Plain Words & Examples',
+    descZh: '少说难懂的术语，最好举个小例子',
+    descEn: 'Explain clearly using everyday words and a short example',
+    contentZh: '解释概念或问题时请尽量说人话、少堆砌生僻术语，尽量附带一个简单好懂的小例子。',
+    contentEn: 'Explain concepts in plain, everyday language with a short, easy-to-follow example whenever helpful.',
+  },
+  {
+    id: 'verify_first',
+    icon: '✅',
+    group: 'permanent',
+    titleZh: '先验证再下结论',
+    titleEn: 'Verify Before Claiming Done',
+    descZh: '确认真的跑通后再说已完成',
+    descEn: 'Double-check actual results before saying a task is finished',
+    contentZh: '在告诉我“已经好了”或“没问题”之前，先亲自检查或验证一下实际结果，不要靠猜。',
+    contentEn: 'Check and confirm the real result before saying something is finished or working — never guess.',
+  },
+  {
+    id: 'test_after_change',
+    icon: '🧪',
+    group: 'permanent',
+    titleZh: '改完代码顺手测一下',
+    titleEn: 'Check After Code Changes',
+    descZh: '每次修改后运行对应检查，及时修报错',
+    descEn: 'Run quick checks after edits and fix any issues right away',
+    contentZh: '每次修改完代码或配置后，顺手运行一次相关的检查或验证，确保没有引入新问题。',
+    contentEn: 'After editing files, run the relevant check right away to make sure nothing broke.',
+  },
+  {
+    id: 'keep_docs_sync',
+    icon: '📝',
+    group: 'permanent',
+    titleZh: '改完功能顺手更新说明',
+    titleEn: 'Keep Guides Up to Date',
+    descZh: '用法变化时同步改一下说明文字',
+    descEn: 'Update usage notes whenever a feature changes',
+    contentZh: '每次新增或调整功能用法后，记得顺手把对应的说明文档也更新一致，方便以后查看。',
+    contentEn: 'Whenever you add or change how something works, update the matching guide so it stays accurate.',
+  },
+]
+
 function recordToGroup(record: MemoryRecord): FriendlyGroup {
   if (record.category === 'pitfall') return 'pitfalls'
   if (record.tier === 'L0') return 'permanent'
@@ -38,7 +119,7 @@ function formatDisplayFolderName(rawName: string, lang: UiLanguage): string {
 }
 
 function filterVisibleTags(tags: readonly string[]): string[] {
-  return tags.filter(t => t && !t.startsWith('auto-') && t !== 'habit-observed')
+  return tags.filter(t => t && !t.startsWith('auto-') && !t.startsWith('tpl:') && t !== 'habit-observed')
 }
 
 function parseInputTags(raw: unknown): string[] {
@@ -295,6 +376,7 @@ export class MemoryWebUiServer {
       tags: filterVisibleTags(record.tags),
       isGlobal,
       sessionOnly: record.sessionOnly,
+      paused: record.paused,
       sourceSessionId: record.sourceSessionId,
       sessionTitle,
       scopeLabel: folderLabel,
@@ -311,27 +393,31 @@ export class MemoryWebUiServer {
     const isGlobalOnly = folderKey === 'global'
     const scopeArg = isGlobalOnly ? 'global' : 'all'
     const wsArg = isGlobalOnly ? undefined : folderKey
-    const selectedSession = sessionId ? this.service.getSessionSettings(sessionId) : null
+    const effectiveSessionId = isGlobalOnly ? null : (sessionId ?? null)
+    const selectedSession = effectiveSessionId ? this.service.getSessionSettings(effectiveSessionId) : null
     const activePersona = selectedSession?.personaOverride ?? this.service.getActivePersona()
-    const sessions = this.service.listSessions(wsArg)
+    const sessions = isGlobalOnly ? [] : this.service.listSessions(wsArg)
+    const masterEnabled = this.service.getMasterEnabled()
 
-    // Single batched query partitioned in memory instead of 4 separate SQLite scans
+    // Single batched query partitioned in memory (includePaused: true so paused items stay visible in UI)
     const allActive = this.service.list({
       workspaceId: wsArg,
       personaId: activePersona,
-      sessionId: sessionId ?? null,
+      sessionId: effectiveSessionId,
       status: 'active',
       scope: scopeArg,
+      includePaused: true,
       limit: 500,
     })
     const permanent = allActive.filter(r => r.category !== 'pitfall' && r.tier === 'L0')
     const project = allActive.filter(r => r.category !== 'pitfall' && r.tier === 'L1')
     const experience = allActive.filter(r => r.category !== 'pitfall' && r.tier === 'L2')
     const pitfalls = allActive.filter(r => r.category === 'pitfall')
+    const pausedCount = allActive.filter(r => r.paused).length
     const trash = this.service.list({ workspaceId: wsArg, status: 'trashed', scope: scopeArg, limit: 200 })
 
-    const pinnedText = this.service.renderPinnedSection(wsArg, activePersona, sessionId ?? undefined)
-    const workingText = this.service.renderWorkingContext(wsArg, activePersona, sessionId ?? undefined)
+    const pinnedText = this.service.renderPinnedSection(wsArg, activePersona, effectiveSessionId ?? undefined)
+    const workingText = this.service.renderWorkingContext(wsArg, activePersona, effectiveSessionId ?? undefined)
     const usedUnits = estimateTokens(pinnedText) + estimateTokens(workingText)
     const capUnits = Math.max(1, this.config.budgets.pinnedTokens + this.config.budgets.workingTokens)
     const percent = Math.min(100, Math.round((usedUnits / capUnits) * 100))
@@ -435,6 +521,8 @@ export class MemoryWebUiServer {
       personas,
       activePersona: this.service.getActivePersona(),
       engineMode: this.service.getEngineMode(),
+      masterEnabled,
+      pausedCount,
       uiLanguage: this.service.getUiLanguage(),
       reviewBeforeSave: this.service.getReviewBeforeSave(),
       health,
@@ -531,6 +619,88 @@ export class MemoryWebUiServer {
         return
       }
 
+      if (method === 'POST' && pathname === '/api/master-toggle') {
+        const body = await readJsonBody(req)
+        const enabled = this.service.setMasterEnabled(Boolean(body['enabled']))
+        sendJson(res, 200, { masterEnabled: enabled })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/api/templates') {
+        const allActive = this.service.list({ status: 'active', includePaused: true, scope: 'all', limit: 500 })
+        const appliedTags = new Set<string>()
+        for (const rec of allActive) {
+          for (const tag of rec.tags) {
+            if (tag.startsWith('tpl:')) appliedTags.add(tag.slice(4))
+          }
+        }
+        sendJson(res, 200, {
+          templates: RULE_TEMPLATES.map(tpl => ({
+            id: tpl.id,
+            icon: tpl.icon,
+            title: lang === 'en' ? tpl.titleEn : tpl.titleZh,
+            desc: lang === 'en' ? tpl.descEn : tpl.descZh,
+            content: lang === 'en' ? tpl.contentEn : tpl.contentZh,
+            applied: appliedTags.has(tpl.id),
+          })),
+        })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/templates/apply') {
+        const body = await readJsonBody(req)
+        const templateId = typeof body['templateId'] === 'string' ? body['templateId'].trim() : ''
+        const tpl = RULE_TEMPLATES.find(t => t.id === templateId)
+        if (!tpl) {
+          sendJson(res, 404, { message: lang === 'en' ? 'Template not found.' : '找不到这个模板。' })
+          return
+        }
+        const tplTag = `tpl:${tpl.id}`
+        const existing = this.service
+          .list({ status: 'active', includePaused: true, scope: 'all', limit: 500 })
+          .find(r => r.tags.includes(tplTag))
+        if (existing) {
+          sendJson(res, 200, {
+            alreadyApplied: true,
+            message: lang === 'en' ? '✅ This rule is already added.' : '✅ 这条规矩已经在列表里啦。',
+          })
+          return
+        }
+        const created = await this.service.save({
+          title: lang === 'en' ? tpl.titleEn : tpl.titleZh,
+          content: lang === 'en' ? tpl.contentEn : tpl.contentZh,
+          tier: 'L0',
+          category: 'rule',
+          scope: 'global',
+          workspaceId: 'global',
+          personaId: 'all',
+          tags: [tplTag],
+          confidence: 1.0,
+          importance: 2.0,
+          changeReason: 'Added from rule template library',
+        })
+        const folderNames = this.getFolderNameMap(lang)
+        const personas = this.getPersonaMap()
+        sendJson(res, 201, {
+          alreadyApplied: false,
+          item: this.toFriendlyCard(created.record, folderNames, personas, Date.now(), lang),
+          message: lang === 'en' ? `✅ Added "${tpl.titleEn}"!` : `✅ 已添加「${tpl.titleZh}」！`,
+        })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/api/activity') {
+        const items = this.service.listActivity(40).map(a => ({
+          id: a.id,
+          kind: a.kind,
+          title: humanizeMaskedText(a.title, lang),
+          detail: humanizeMaskedText(lang === 'en' ? a.detailEn : a.detailZh, lang),
+          createdAt: a.createdAt,
+        }))
+        sendJson(res, 200, { items })
+        return
+      }
+
       if (method === 'POST' && pathname === '/api/personas') {
         const body = await readJsonBody(req)
         const nameZh = typeof body['nameZh'] === 'string' ? body['nameZh'].trim() : ''
@@ -600,9 +770,10 @@ export class MemoryWebUiServer {
             query: q,
             workspaceId: isGlobalOnly ? 'global' : folderKey,
             personaId: activePersona,
-            sessionId: sessionParam,
-            onlySessionMemories: onlyThisChat && Boolean(sessionParam),
+            sessionId: isGlobalOnly ? null : sessionParam,
+            onlySessionMemories: !isGlobalOnly && onlyThisChat && Boolean(sessionParam),
             scope: isGlobalOnly ? 'global' : 'all',
+            includePaused: true,
             limit: 30,
             recordHits: false,
           })
@@ -616,8 +787,8 @@ export class MemoryWebUiServer {
         if (group === 'trash') {
           records = this.service.list({
             workspaceId: isGlobalOnly ? undefined : folderKey,
-            sessionId: sessionParam,
-            onlySessionMemories: onlyThisChat && Boolean(sessionParam),
+            sessionId: isGlobalOnly ? null : sessionParam,
+            onlySessionMemories: !isGlobalOnly && onlyThisChat && Boolean(sessionParam),
             status: 'trashed',
             scope: isGlobalOnly ? 'global' : 'all',
             limit: 100,
@@ -626,11 +797,12 @@ export class MemoryWebUiServer {
           records = this.service.list({
             workspaceId: isGlobalOnly ? undefined : folderKey,
             personaId: activePersona,
-            sessionId: sessionParam,
-            onlySessionMemories: onlyThisChat && Boolean(sessionParam),
+            sessionId: isGlobalOnly ? null : sessionParam,
+            onlySessionMemories: !isGlobalOnly && onlyThisChat && Boolean(sessionParam),
             category: 'pitfall',
             status: 'active',
             scope: isGlobalOnly ? 'global' : 'all',
+            includePaused: true,
             limit: 100,
           })
         } else {
@@ -638,11 +810,12 @@ export class MemoryWebUiServer {
             .list({
               workspaceId: isGlobalOnly ? undefined : folderKey,
               personaId: activePersona,
-              sessionId: sessionParam,
-              onlySessionMemories: onlyThisChat && Boolean(sessionParam),
+              sessionId: isGlobalOnly ? null : sessionParam,
+              onlySessionMemories: !isGlobalOnly && onlyThisChat && Boolean(sessionParam),
               tier: groupToTier(group),
               status: 'active',
               scope: isGlobalOnly ? 'global' : 'all',
+              includePaused: true,
               limit: 100,
             })
             .filter(r => r.category !== 'pitfall')
@@ -681,10 +854,25 @@ export class MemoryWebUiServer {
             : '🌍 仅看全局通用'
           : `📂 ${folderNames.get(folderKey) ?? folderKey}`
 
+        if (!this.service.getMasterEnabled()) {
+          sendJson(res, 200, {
+            activePersonaLabel,
+            folderLabel,
+            masterPaused: true,
+            memoryPaused: false,
+            pinnedItems: [],
+            workingItems: [],
+            recalledItems: [],
+            totalCount: 0,
+          })
+          return
+        }
+
         if (memoryPaused) {
           sendJson(res, 200, {
             activePersonaLabel,
             folderLabel,
+            masterPaused: false,
             memoryPaused: true,
             pinnedItems: [],
             workingItems: [],
@@ -927,7 +1115,7 @@ export class MemoryWebUiServer {
         return
       }
 
-      const memMatch = pathname.match(/^\/api\/memories\/([^/]+)(?:\/(pin|history|rollback|restore))?$/)
+      const memMatch = pathname.match(/^\/api\/memories\/([^/]+)(?:\/(pin|pause|history|rollback|restore))?$/)
       if (memMatch) {
         const id = decodeURIComponent(memMatch[1]!)
         const action = memMatch[2]
@@ -999,6 +1187,27 @@ export class MemoryWebUiServer {
           sendJson(res, 200, {
             item: this.toFriendlyCard(resUpdate.record, folderNames, personas, Date.now(), lang),
             privacyNotice,
+          })
+          return
+        }
+
+        if (method === 'POST' && action === 'pause') {
+          const body = await readJsonBody(req)
+          const paused = Boolean(body['paused'])
+          const updated = this.service.setMemoryPaused(id, paused)
+          if (!updated) {
+            sendJson(res, 404, { message: lang === 'en' ? 'Memory not found.' : '找不到这条记忆。' })
+            return
+          }
+          sendJson(res, 200, {
+            item: this.toFriendlyCard(updated, folderNames, personas, Date.now(), lang),
+            message: paused
+              ? lang === 'en'
+                ? '⏸️ Paused — AI will skip this until you resume it.'
+                : '⏸️ 已暂停，AI 暂时不会带入这条内容。'
+              : lang === 'en'
+                ? '▶️ Resumed — AI will use this again!'
+                : '▶️ 已恢复生效！',
           })
           return
         }

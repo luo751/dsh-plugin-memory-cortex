@@ -1,7 +1,7 @@
 import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
 import type { PrivacyGuard } from './privacy.js';
-import type { ChatSessionInfo, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare class MemoryStore {
     readonly dbPath: string;
     private readonly db;
@@ -13,6 +13,7 @@ export declare class MemoryStore {
     private cachedActivePersona;
     private cachedUiLanguage;
     private cachedReviewBeforeSave;
+    private cachedMasterEnabled;
     constructor(config: Config, privacy: PrivacyGuard, embedder: EmbeddingProvider);
     get isClosed(): boolean;
     private assertOpen;
@@ -20,6 +21,16 @@ export declare class MemoryStore {
     /** Idempotently migrate legacy v1 databases without data loss. */
     private migrateSchema;
     private loadCachedSettings;
+    getMasterEnabled(): boolean;
+    setMasterEnabled(enabled: boolean): boolean;
+    logActivity(entry: {
+        kind: ActivityKind;
+        title: string;
+        detailZh: string;
+        detailEn: string;
+    }, now?: number): void;
+    listActivity(limit?: number): ActivityLogEntry[];
+    setMemoryPaused(id: string, paused: boolean, now?: number): MemoryRecord | null;
     getReviewBeforeSave(): boolean;
     setReviewBeforeSave(enabled: boolean): boolean;
     addPendingReview(input: UpsertMemoryInput): PendingMemoryReview;
@@ -102,6 +113,7 @@ export declare class MemoryStore {
         scope?: MemoryScope | 'all';
         sessionId?: string | null;
         onlySessionMemories?: boolean;
+        includePaused?: boolean;
         limit?: number;
     }): MemoryRecord[];
     getRevisions(memoryId: string): MemoryRevision[];

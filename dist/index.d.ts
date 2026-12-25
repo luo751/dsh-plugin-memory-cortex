@@ -5,7 +5,7 @@ import { PromptInjector } from './injector.js';
 import { IntelligenceEngine } from './intelligence.js';
 import { PrivacyGuard } from './privacy.js';
 import { MemoryStore } from './store.js';
-import type { ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare const name = "memory-cortex";
 export { Config } from './config.js';
 export { computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
@@ -62,6 +62,16 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     }): ChatSessionInfo | null;
     getEngineMode(): EngineMode;
     setEngineMode(mode: EngineMode): EngineMode;
+    getMasterEnabled(): boolean;
+    setMasterEnabled(enabled: boolean): boolean;
+    setMemoryPaused(id: string, paused: boolean): MemoryRecord | null;
+    listActivity(limit?: number): ActivityLogEntry[];
+    logActivity(entry: {
+        kind: ActivityKind;
+        title: string;
+        detailZh: string;
+        detailEn: string;
+    }): void;
     getUiLanguage(): UiLanguage;
     setUiLanguage(lang: UiLanguage): UiLanguage;
     getActivePersona(): string;
@@ -124,6 +134,7 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         scope?: MemoryScope | 'all';
         sessionId?: string | null;
         onlySessionMemories?: boolean;
+        includePaused?: boolean;
         limit?: number;
     }): MemoryRecord[];
     getRevisions(memoryId: string): MemoryRevision[];

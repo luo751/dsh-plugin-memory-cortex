@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import memoryCortex, { resolveConfig } from '../src/index.js'
+import { WEBUI_I18N } from '../src/webui-i18n.js'
+import { renderWebUiHtml } from '../src/webui-page.js'
+
+const BANNED_JARGON = [
+  /\bL0\b/,
+  /\bL1\b/,
+  /\bL2\b/,
+  /KV-Cache/i,
+  /\bToken Budget\b/i,
+  /\bworkspaceId\b/,
+  /\btopicKey\b/,
+  /\bunicode61\b/i,
+  /\btrigram\b/i,
+  /\bcjk_gram\b/i,
+  /\bRRF\b/,
+  /\bBM25\b/,
+  /\bDLP\b/,
+  /信息熵/,
+  /\bCRUD\b/,
+]
+
+function makeTempDir(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), prefix))
+}
+
+describe('v1.5.0 Polish & Contradiction Elimination', () => {
+  it('master memory switch suppresses injection, recall, and auto-distillation until resumed', async () => {
+    const dir = makeTempDir('cortex-v15-master-')
+    const ctx = new Context()
+    let fork: ReturnType<Context['plugin']> | null = null
+    try {
+      fork = ctx.plugin(
+        memoryCortex,
+        resolveConfig({
+          dbPath: join(dir, 'memory.sqlite'),
+          workspaceRoot: dir,
+          metabolism: { maintenanceIntervalMs: 0 },
+          webUi: { enabled: true, standalone: true, host: '127.0.0.1', port: 0 },
+        }),
+      )
+      await fork
+
+      const svc = ctx.get('memoryCortex')!
+      await svc.save({
+        tier: 'L0',
+        category: 'rule',
+        scope: 'global',
+        title: '简短直接回答',
+        content: '每次回答先给重点结论。',
+      })
+      await svc.save({
+        tier: 'L1',
+        category: 'decision',
+        scope: 'workspace',
+        title: '使用 pnpm',
+        content: '本仓库统一使用 pnpm 安装依赖。',
+      })
+      await svc.save({
+        tier: 'L2',
+        category: 'experience',
+        scope: 'global',
+        title: '构建验证经验',
+        content: '发布前先运行完整构建和检查。',
+      })
+
+      assert.equal(svc.getMasterEnabled(), true)
+      assert.match(svc.renderPinnedSection(), /简短直接回答/)
+      assert.match(svc.renderWorkingContext(), /使用 pnpm/)
+
+      // Pause globally via Web UI endpoint
+      const base = svc.webUiUrl!
+      const offRes = await fetch(`${base}/api/master-toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      })
+      assert.equal(offRes.status, 200)
+      const offJson = (await offRes.json()) as { masterEnabled: boolean }
+      assert.equal(offJson.masterEnabled, false)
+
+      assert.equal(svc.renderPinnedSection(), '')
+      assert.equal(svc.renderWorkingContext(), '')
+      const recallWhileOff = await svc.buildRecallReminder({
+        sessionId: 's1',
+        workspaceId: svc.workspaceId,
+        query: '构建验证经验',
+      })
+      assert.equal(recallWhileOff.text, null)
+
+      const previewWhileOff = (await (await fetch(`${base}/api/preview?folder=${svc.workspaceId}`)).json()) as {
+        masterPaused: boolean
+        pinnedItems: unknown[]
+      }
+      assert.equal(previewWhileOff.masterPaused, true)
+      assert.equal(previewWhileOff.pinnedItems.length, 0)
+
+      // Resume globally
+      const onRes = await fetch(`${base}/api/master-toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      })
+      assert.equal(onRes.status, 200)
+      assert.match(svc.renderPinnedSection(), /简短直接回答/)
+    } finally {
+      if (fork) await fork.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('per-memory pause hides item from AI context and preview while keeping it visible in UI list', async () => {
+    const dir = makeTempDir('cortex-v15-pause-')
+    const ctx = new Context()
+    let fork: ReturnType<Context['plugin']> | null = null
+    try {
+      fork = ctx.plugin(
+        memoryCortex,
+        resolveConfig({
+          dbPath: join(dir, 'memory.sqlite'),
+          workspaceRoot: dir,
+          metabolism: { maintenanceIntervalMs: 0 },
+          webUi: { enabled: true, standalone: true, host: '127.0.0.1', port: 0 },
+        }),
+      )
+      await fork
+
+      const svc = ctx.get('memoryCortex')!
+      const base = svc.webUiUrl!
+      const created = await svc.save({
+        tier: 'L0',
+        category: 'rule',
+        scope: 'global',
+        title: '临时暂停的规矩',
+        content: '这条规矩只在特定时候启用。',
+      })
+
+      assert.match(svc.renderPinnedSection(), /临时暂停的规矩/)
+
+      // Pause single memory
+      const pauseRes = await fetch(`${base}/api/memories/${created.record.id}/pause`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paused: true }),
+      })
+      assert.equal(pauseRes.status, 200)
+
+      // Excluded from AI injection, default search, and AI View preview
+      assert.doesNotMatch(svc.renderPinnedSection(), /临时暂停的规矩/)
+      const defaultSearch = await svc.search({ query: '临时暂停的规矩' })
+      assert.equal(defaultSearch.length, 0)
+      const preview = (await (await fetch(`${base}/api/preview?folder=${svc.workspaceId}`)).json()) as {
+        pinnedItems: Array<{ id: string }>
+      }
+      assert.equal(preview.pinnedItems.some(i => i.id === created.record.id), false)
+
+      // Still visible in UI list with paused: true
+      const listData = (await (
+        await fetch(`${base}/api/memories?folder=${svc.workspaceId}&group=permanent`)
+      ).json()) as { items: Array<{ id: string; paused: boolean }> }
+      const item = listData.items.find(i => i.id === created.record.id)
+      assert.ok(item)
+      assert.equal(item.paused, true)
+
+      // Resume restores immediately
+      const resumeRes = await fetch(`${base}/api/memories/${created.record.id}/pause`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paused: false }),
+      })
+      assert.equal(resumeRes.status, 200)
+      assert.match(svc.renderPinnedSection(), /临时暂停的规矩/)
+    } finally {
+      if (fork) await fork.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rule templates apply once and prevent duplicates, and activity log records plain-language events', async () => {
+    const dir = makeTempDir('cortex-v15-tpl-')
+    const ctx = new Context()
+    let fork: ReturnType<Context['plugin']> | null = null
+    try {
+      fork = ctx.plugin(
+        memoryCortex,
+        resolveConfig({
+          dbPath: join(dir, 'memory.sqlite'),
+          workspaceRoot: dir,
+          metabolism: { maintenanceIntervalMs: 0 },
+          webUi: { enabled: true, standalone: true, host: '127.0.0.1', port: 0 },
+        }),
+      )
+      await fork
+
+      const svc = ctx.get('memoryCortex')!
+      const base = svc.webUiUrl!
+
+      const tplListBefore = (await (await fetch(`${base}/api/templates`)).json()) as {
+        templates: Array<{ id: string; applied: boolean; title: string; desc: string }>
+      }
+      assert.ok(tplListBefore.templates.length >= 6)
+      assert.equal(tplListBefore.templates.every(t => !t.applied), true)
+
+      // Apply template
+      const apply1 = await fetch(`${base}/api/templates/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ templateId: 'concise_direct' }),
+      })
+      assert.equal(apply1.status, 201)
+      const json1 = (await apply1.json()) as { alreadyApplied: boolean; item: { tags: string[] } }
+      assert.equal(json1.alreadyApplied, false)
+      // Internal tpl: tag must stay hidden from UI card tags
+      assert.equal(json1.item.tags.some(t => t.startsWith('tpl:')), false)
+
+      // Second apply is idempotent
+      const apply2 = await fetch(`${base}/api/templates/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ templateId: 'concise_direct' }),
+      })
+      assert.equal(apply2.status, 200)
+      const json2 = (await apply2.json()) as { alreadyApplied: boolean }
+      assert.equal(json2.alreadyApplied, true)
+
+      // Global folder + session contradiction guard
+      svc.registerSession({ sessionId: 'sess_ws', workspaceId: svc.workspaceId, title: '某工作区对话' })
+      const globalOv = (await (await fetch(`${base}/api/overview?folder=global&session=sess_ws`)).json()) as {
+        selectedSession: unknown
+        sessions: unknown[]
+      }
+      assert.equal(globalOv.selectedSession, null)
+      assert.equal(globalOv.sessions.length, 0)
+
+      // Activity feed returns plain-language events with zero jargon
+      const actData = (await (await fetch(`${base}/api/activity?lang=zh`)).json()) as {
+        items: Array<{ kind: string; detail: string }>
+      }
+      assert.ok(actData.items.length >= 1)
+      for (const a of actData.items) {
+        for (const pat of BANNED_JARGON) {
+          assert.doesNotMatch(a.detail, pat)
+        }
+      }
+
+      // Check both ZH and EN dictionaries and rendered HTML for zero banned jargon
+      for (const lang of ['zh', 'en'] as const) {
+        for (const [k, val] of Object.entries(WEBUI_I18N[lang])) {
+          for (const pat of BANNED_JARGON) {
+            assert.doesNotMatch(val, pat, `Banned jargon found in ${lang}.${k}: ${val}`)
+          }
+        }
+        const html = renderWebUiHtml(lang)
+        for (const pat of BANNED_JARGON) {
+          assert.doesNotMatch(html, pat, `Banned jargon found in rendered HTML (${lang})`)
+        }
+      }
+    } finally {
+      if (fork) await fork.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

@@ -48,6 +48,7 @@ function rowToRecord(row) {
         changeReason: row.change_reason,
         sourceSessionId: row.source_session_id,
         sessionOnly: Boolean(row.session_only),
+        paused: Boolean(row.paused),
         redactionCount: row.redaction_count,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
@@ -99,6 +100,7 @@ export class MemoryStore {
     cachedActivePersona;
     cachedUiLanguage;
     cachedReviewBeforeSave;
+    cachedMasterEnabled;
     constructor(config, privacy, embedder) {
         this.config = config;
         this.privacy = privacy;
@@ -108,6 +110,7 @@ export class MemoryStore {
         this.cachedActivePersona = 'general';
         this.cachedUiLanguage = 'zh';
         this.cachedReviewBeforeSave = false;
+        this.cachedMasterEnabled = true;
         if (this.dbPath !== ':memory:') {
             mkdirSync(dirname(this.dbPath), { recursive: true });
         }
@@ -273,6 +276,18 @@ export class MemoryStore {
       CREATE INDEX IF NOT EXISTS idx_sessions_workspace
         ON sessions (workspace_id, last_seen_at DESC);
 
+      CREATE TABLE IF NOT EXISTS activity_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail_zh TEXT NOT NULL,
+        detail_en TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_activity_created
+        ON activity_log (created_at DESC);
+
       CREATE VIRTUAL TABLE IF NOT EXISTS fts_unicode USING fts5(
         memory_id UNINDEXED,
         title,
@@ -309,6 +324,9 @@ export class MemoryStore {
         }
         if (!colSet.has('session_only')) {
             this.db.exec('ALTER TABLE memories ADD COLUMN session_only INTEGER NOT NULL DEFAULT 0;');
+        }
+        if (!colSet.has('paused')) {
+            this.db.exec('ALTER TABLE memories ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;');
         }
         this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_memories_session
@@ -374,6 +392,78 @@ export class MemoryStore {
         if (typeof review === 'boolean') {
             this.cachedReviewBeforeSave = review;
         }
+        const master = this.getSetting('memory_master_enabled');
+        if (typeof master === 'boolean') {
+            this.cachedMasterEnabled = master;
+        }
+    }
+    getMasterEnabled() {
+        return this.cachedMasterEnabled;
+    }
+    setMasterEnabled(enabled) {
+        const next = Boolean(enabled);
+        this.cachedMasterEnabled = next;
+        this.setSetting('memory_master_enabled', next);
+        this.logActivity({
+            kind: 'master_toggled',
+            title: next ? '记忆已开启' : '记忆已暂停',
+            detailZh: next ? '已恢复所有对话的记忆带入与自动记录' : '已全局暂停记忆带入与自动记录，AI 将保持空白状态',
+            detailEn: next ? 'Memory is back on across all chats' : 'Paused memory globally — AI starts fresh until resumed',
+        });
+        return next;
+    }
+    logActivity(entry, now = Date.now()) {
+        if (this.closed)
+            return;
+        try {
+            const safeTitle = this.privacy.sanitize(entry.title.trim().slice(0, 60), 'redact').text;
+            const safeZh = this.privacy.sanitize(entry.detailZh.trim().slice(0, 140), 'redact').text;
+            const safeEn = this.privacy.sanitize(entry.detailEn.trim().slice(0, 140), 'redact').text;
+            this.db
+                .prepare('INSERT INTO activity_log (kind, title, detail_zh, detail_en, created_at) VALUES (?, ?, ?, ?, ?)')
+                .run(entry.kind, safeTitle, safeZh, safeEn, now);
+            this.db.exec('DELETE FROM activity_log WHERE id NOT IN (SELECT id FROM activity_log ORDER BY id DESC LIMIT 80)');
+        }
+        catch {
+            // Never let audit logging disrupt core memory mutations
+        }
+    }
+    listActivity(limit = 40) {
+        this.assertOpen();
+        const cap = Math.max(1, Math.min(80, Math.floor(limit)));
+        const rows = this.db
+            .prepare('SELECT id, kind, title, detail_zh, detail_en, created_at FROM activity_log ORDER BY id DESC LIMIT ?')
+            .all(cap);
+        return rows.map(r => ({
+            id: r.id,
+            kind: r.kind,
+            title: r.title,
+            detailZh: r.detail_zh,
+            detailEn: r.detail_en,
+            createdAt: r.created_at,
+        }));
+    }
+    setMemoryPaused(id, paused, now = Date.now()) {
+        this.assertOpen();
+        const nextPaused = Boolean(paused);
+        return this.runInTransaction(() => {
+            const existing = this.db
+                .prepare("SELECT * FROM memories WHERE id = ? AND status = 'active'")
+                .get(id);
+            if (!existing)
+                return null;
+            this.db
+                .prepare('UPDATE memories SET paused = ?, updated_at = ? WHERE id = ?')
+                .run(nextPaused ? 1 : 0, now, id);
+            const updated = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id);
+            this.logActivity({
+                kind: nextPaused ? 'paused' : 'resumed',
+                title: updated.title,
+                detailZh: nextPaused ? `已暂停使用「${updated.title}」` : `已恢复生效「${updated.title}」`,
+                detailEn: nextPaused ? `Paused "${updated.title}"` : `Resumed "${updated.title}"`,
+            }, now);
+            return rowToRecord(updated);
+        });
     }
     getReviewBeforeSave() {
         return this.cachedReviewBeforeSave;
@@ -566,12 +656,25 @@ export class MemoryStore {
         this.assertOpen();
         if (memoryIds.length === 0)
             return;
+        const titles = [];
         this.runInTransaction(() => {
+            const selectStmt = this.db.prepare("SELECT title FROM memories WHERE id = ? AND category = 'pitfall'");
             const stmt = this.db.prepare("UPDATE memories SET prevented_count = prevented_count + 1, last_accessed_at = ? WHERE id = ? AND category = 'pitfall'");
             for (const id of memoryIds) {
+                const row = selectStmt.get(id);
+                if (row)
+                    titles.push(row.title);
                 stmt.run(now, id);
             }
         });
+        for (const title of titles) {
+            this.logActivity({
+                kind: 'pitfall_prevented',
+                title,
+                detailZh: `主动提醒避开了一次历史坑：「${title}」`,
+                detailEn: `Helped avoid a known pitfall: "${title}"`,
+            }, now);
+        }
     }
     recordHabitSignal(params, now = Date.now()) {
         this.assertOpen();
@@ -1024,9 +1127,28 @@ export class MemoryStore {
                 });
             }
             const created = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(newId);
+            const createdRecord = rowToRecord(created);
+            if (totalRedactions > 0) {
+                this.logActivity({
+                    kind: 'privacy_masked',
+                    title: createdRecord.title,
+                    detailZh: `自动给「${createdRecord.title}」中的 ${totalRedactions} 处敏感信息打了码`,
+                    detailEn: `Safely masked ${totalRedactions} secret(s) in "${createdRecord.title}"`,
+                }, now);
+            }
+            this.logActivity({
+                kind: targetToSupersede ? 'updated' : 'saved',
+                title: createdRecord.title,
+                detailZh: targetToSupersede
+                    ? `更新了记忆：「${createdRecord.title}」`
+                    : `记下了新内容：「${createdRecord.title}」`,
+                detailEn: targetToSupersede
+                    ? `Updated "${createdRecord.title}"`
+                    : `Saved "${createdRecord.title}"`,
+            }, now);
             return {
                 outcome: targetToSupersede ? 'superseded' : 'created',
-                record: rowToRecord(created),
+                record: createdRecord,
                 supersededRecord,
                 redactions: findings,
             };
@@ -1146,6 +1268,8 @@ export class MemoryStore {
                 continue;
             if (includeHistory && row.status === 'trashed')
                 continue;
+            if (!options.includePaused && row.status === 'active' && Boolean(row.paused))
+                continue;
             // Scope, Persona & Per-Chat isolation
             if (row.scope === 'workspace' && row.workspace_id !== workspaceId)
                 continue;
@@ -1244,6 +1368,12 @@ export class MemoryStore {
                 reason,
                 now,
             });
+            this.logActivity({
+                kind: 'trashed',
+                title: existing.title,
+                detailZh: `移入回收站：「${existing.title}」`,
+                detailEn: `Moved "${existing.title}" to Trash`,
+            }, now);
             return true;
         });
     }
@@ -1275,6 +1405,12 @@ export class MemoryStore {
                 reason,
                 now,
             });
+            this.logActivity({
+                kind: 'restored',
+                title: record.title,
+                detailZh: `从回收站找回：「${record.title}」`,
+                detailEn: `Restored "${record.title}" from Trash`,
+            }, now);
             return record;
         });
     }
@@ -1421,6 +1557,9 @@ export class MemoryStore {
         const limit = Math.max(1, Math.min(500, filter?.limit ?? 100));
         const where = ['profile = ?', 'status = ?'];
         const params = [profile, status];
+        if (!filter?.includePaused && status === 'active') {
+            where.push('COALESCE(paused, 0) = 0');
+        }
         if (filter?.tier) {
             where.push('tier = ?');
             params.push(filter.tier);

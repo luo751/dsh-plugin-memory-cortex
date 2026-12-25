@@ -114,6 +114,28 @@ export interface PendingMemoryReview {
   readonly createdAt: number
 }
 
+/** Lightweight plain-language activity feed entry kinds. */
+export type ActivityKind =
+  | 'saved'
+  | 'updated'
+  | 'paused'
+  | 'resumed'
+  | 'trashed'
+  | 'restored'
+  | 'pitfall_prevented'
+  | 'privacy_masked'
+  | 'master_toggled'
+
+/** Plain-language recent activity log entry shown in the Activity modal. */
+export interface ActivityLogEntry {
+  readonly id: number
+  readonly kind: ActivityKind
+  readonly title: string
+  readonly detailZh: string
+  readonly detailEn: string
+  readonly createdAt: number
+}
+
 /** Core persisted memory record. */
 export interface MemoryRecord {
   readonly id: string
@@ -142,6 +164,7 @@ export interface MemoryRecord {
   readonly changeReason: string | null
   readonly sourceSessionId: string | null
   readonly sessionOnly: boolean
+  readonly paused: boolean
   readonly redactionCount: number
   readonly createdAt: number
   readonly updatedAt: number
@@ -213,6 +236,7 @@ export interface SearchOptions {
   readonly sessionId?: string | null
   readonly onlySessionMemories?: boolean
   readonly includeHistory?: boolean
+  readonly includePaused?: boolean
   readonly limit?: number
   readonly minConfidence?: number
   readonly now?: number
@@ -534,6 +558,11 @@ export interface MemoryCortexApi {
   syncHostSessions(force?: boolean): Promise<number>
   getEngineMode(): EngineMode
   setEngineMode(mode: EngineMode): EngineMode
+  getMasterEnabled(): boolean
+  setMasterEnabled(enabled: boolean): boolean
+  setMemoryPaused(id: string, paused: boolean): MemoryRecord | null
+  listActivity(limit?: number): ActivityLogEntry[]
+  logActivity(entry: { kind: ActivityKind; title: string; detailZh: string; detailEn: string }): void
   getUiLanguage(): UiLanguage
   setUiLanguage(lang: UiLanguage): UiLanguage
   getActivePersona(): string
@@ -584,6 +613,7 @@ export interface MemoryCortexApi {
     scope?: MemoryScope | 'all'
     sessionId?: string | null
     onlySessionMemories?: boolean
+    includePaused?: boolean
     limit?: number
   }): MemoryRecord[]
   getRevisions(memoryId: string): MemoryRevision[]

@@ -39,6 +39,8 @@ export class PromptInjector {
     renderPinnedSection(workspaceId, personaId, sessionId) {
         if (this.store.isClosed)
             return '';
+        if (!this.store.getMasterEnabled())
+            return '';
         const sess = sessionId ? this.store.getSession(sessionId) : null;
         if (sess?.memoryPaused)
             return '';
@@ -75,6 +77,8 @@ export class PromptInjector {
      */
     renderWorkingContext(workspaceId, now = Date.now(), personaId, sessionId) {
         if (this.store.isClosed)
+            return '';
+        if (!this.store.getMasterEnabled())
             return '';
         const sess = sessionId ? this.store.getSession(sessionId) : null;
         if (sess?.memoryPaused)
@@ -114,7 +118,7 @@ export class PromptInjector {
      * Applies persona isolation, proactive pitfall vaccine counting, and session-level Seen-ID cooldown.
      */
     async buildRecallReminder(params) {
-        if (this.store.isClosed) {
+        if (this.store.isClosed || !this.store.getMasterEnabled()) {
             return { text: null, injectedIds: [], estimatedTokens: 0 };
         }
         const query = params.query.trim();

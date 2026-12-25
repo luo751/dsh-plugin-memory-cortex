@@ -965,6 +965,98 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       font-size: 12.5px;
       color: var(--text);
     }
+
+    /* ===== v1.5.0 Polish: Master Switch, Contradiction Clarity, Paused State, Templates & Activity ===== */
+    .master-btn-on {
+      border-color: rgba(5, 150, 105, 0.35);
+      background: var(--green-bg);
+      color: var(--green);
+      font-weight: 600;
+    }
+    .master-btn-off {
+      border-color: rgba(217, 119, 6, 0.45);
+      background: var(--amber-bg);
+      color: var(--amber);
+      font-weight: 600;
+    }
+    .master-banner {
+      background: var(--amber-bg);
+      border: 1px solid var(--amber);
+      color: var(--text);
+    }
+    .focus-bar.is-overridden {
+      opacity: 0.78;
+      border-style: dashed;
+    }
+    .focus-override-note {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--blue);
+      margin-left: auto;
+    }
+    .focus-override-note:empty { display: none; }
+    .memory-card.is-paused {
+      opacity: 0.68;
+      border-style: dashed;
+    }
+    .pill-paused {
+      background: var(--amber-bg);
+      color: var(--amber);
+      font-weight: 600;
+    }
+    .folder-select:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .template-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+    }
+    .template-card {
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      border-radius: var(--radius-md);
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 9px;
+    }
+    .template-card-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 650;
+      font-size: 14px;
+    }
+    .template-card-desc {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+    .activity-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .activity-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .activity-time {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
   </style>
 </head>
 <body>
@@ -985,16 +1077,25 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       </div>
     </header>
 
-    <!-- Dedicated Fixed Sub-Toolbar (Workspace / Chat selectors + AI View / Backup) -->
+    <!-- Dedicated Fixed Sub-Toolbar (Workspace / Chat selectors + Master / Templates / Activity / AI View / Backup) -->
     <div class="sub-toolbar">
       <div class="sub-toolbar-group">
-        <select id="folderSelect" class="folder-select"><option value="global">${t['scopeGlobal']}</option></select>
+        <select id="folderSelect" class="folder-select"><option value="global">${t['folderGlobalOption']}</option></select>
         <select id="chatSelect" class="folder-select" title="${t['chatSelectTitle']}"><option value="">${t['chatAllOption']}</option></select>
       </div>
-      <div class="sub-toolbar-group">
+      <div class="sub-toolbar-group" style="flex-wrap:wrap;">
+        <button id="masterToggleBtn" class="btn btn-sm master-btn-on">${t['masterOnBtn']}</button>
+        <button id="templatesBtn" class="btn btn-sm" title="${t['templatesBtnTitle']}">${t['templatesBtn']}</button>
+        <button id="activityBtn" class="btn btn-sm" title="${t['activityBtnTitle']}">${t['activityBtn']}</button>
         <button id="previewAiBtn" class="btn btn-sm">${t['previewAiBtn']}</button>
         <button id="backupBtn" class="btn btn-sm">${t['backupBtn']}</button>
       </div>
+    </div>
+
+    <!-- Auto-Hiding Global Pause Banner -->
+    <div id="masterPausedBanner" class="smart-banner master-banner">
+      <strong id="masterPausedBannerText">${t['masterPausedBanner']}</strong>
+      <button type="button" class="btn btn-primary btn-sm" id="masterResumeBannerBtn">${t['masterResumeBtn']}</button>
     </div>
 
     <!-- Focus Mode Capsules -->
@@ -1002,6 +1103,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       <span class="focus-label" id="focusLabel">${t['focusLabel']}</span>
       <div id="personaCapsules" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
       <button id="openPersonaBtn" class="capsule capsule-add">${t['addPersonaBtn']}</button>
+      <span id="focusOverrideNote" class="focus-override-note"></span>
     </section>
 
     <!-- Per-Chat Memory Control Bar (shown only when a single chat is selected) -->
@@ -1298,6 +1400,30 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
     </div>
   </div>
 
+  <!-- Curated Rule Templates Modal -->
+  <div class="modal-backdrop" id="templatesModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2 id="templatesModalTitle">${t['templatesModalTitle']}</h2>
+        <button class="btn btn-soft btn-sm" id="closeTemplatesBtn">${t['closeBtn']}</button>
+      </div>
+      <p id="templatesModalDesc" style="margin:0 0 14px;font-size:13px;color:var(--text-secondary);">${t['templatesModalDesc']}</p>
+      <div id="templatesList" class="template-grid"></div>
+    </div>
+  </div>
+
+  <!-- Recent Memory Activity Modal -->
+  <div class="modal-backdrop" id="activityModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2 id="activityModalTitle">${t['activityModalTitle']}</h2>
+        <button class="btn btn-soft btn-sm" id="closeActivityBtn">${t['closeBtn']}</button>
+      </div>
+      <p id="activityModalDesc" style="margin:0 0 14px;font-size:13px;color:var(--text-secondary);">${t['activityModalDesc']}</p>
+      <div id="activityList" class="activity-list"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
@@ -1374,12 +1500,21 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         'personaModalTitle','personaIconLabel','personaNameLabel',
         'reviewToggleLabel','reviewModalTitle','reviewModalDesc',
         'previewModalTitle','previewModalDesc','previewTestLabel',
-        'fieldTagsLabel','backupModalTitle','backupModalDesc'
+        'fieldTagsLabel','backupModalTitle','backupModalDesc',
+        'templatesModalTitle','templatesModalDesc','activityModalTitle','activityModalDesc'
       ];
       for (const id of ids) {
         const el = $(id);
         if (el) el.textContent = tr(id);
       }
+      $('templatesBtn').textContent = tr('templatesBtn');
+      $('templatesBtn').title = tr('templatesBtnTitle');
+      $('activityBtn').textContent = tr('activityBtn');
+      $('activityBtn').title = tr('activityBtnTitle');
+      $('closeTemplatesBtn').textContent = tr('closeBtn');
+      $('closeActivityBtn').textContent = tr('closeBtn');
+      $('masterPausedBannerText').textContent = tr('masterPausedBanner');
+      $('masterResumeBannerBtn').textContent = tr('masterResumeBtn');
       $('previewAiBtn').textContent = tr('previewAiBtn');
       $('previewAiBtn').title = tr('previewAiBtnTitle');
       $('backupBtn').textContent = tr('backupBtn');
@@ -1425,11 +1560,8 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       $('inputFix').placeholder = tr('fieldFixPlaceholder');
       $('inputPersonaName').placeholder = tr('personaNamePlaceholder');
 
-      $('scopeSelect').innerHTML =
-        '<option value="folder">' + escapeHtml(tr('scopeFolder')) + '</option>' +
-        '<option value="global">' + escapeHtml(tr('scopeGlobal')) + '</option>' +
-        '<option value="chat">' + escapeHtml(tr('scopeChatOption')) + '</option>';
-      $('chatSelect').title = tr('chatSelectTitle');
+      populateScopeSelect(null);
+      $('chatSelect').title = state.activeFolder === 'global' ? tr('chatDisabledGlobalTitle') : tr('chatSelectTitle');
       $('chatBarLabel').textContent = tr('chatBarLabel');
       $('chatPauseLabel').textContent = tr('chatPauseLabel');
       $('chatPersonaLabel').textContent = tr('chatPersonaLabel');
@@ -1475,12 +1607,20 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
     }
 
     function renderOverview(ov) {
+      // Master memory switch & paused banner
+      const masterOn = ov.masterEnabled !== false;
+      const mBtn = $('masterToggleBtn');
+      mBtn.textContent = masterOn ? tr('masterOnBtn') : tr('masterOffBtn');
+      mBtn.className = 'btn btn-sm ' + (masterOn ? 'master-btn-on' : 'master-btn-off');
+      $('masterPausedBanner').classList.toggle('visible', !masterOn);
+
       // Folder dropdown
       const sel = $('folderSelect');
       const opts = ov.folders.map(f => '<option value="' + escapeHtml(f.key) + '">📂 ' + escapeHtml(f.name) + '</option>');
-      opts.push('<option value="global">' + escapeHtml(tr('allChatsOption')) + '</option>');
+      opts.push('<option value="global">' + escapeHtml(tr('folderGlobalOption')) + '</option>');
       sel.innerHTML = opts.join('');
       sel.value = state.activeFolder || ov.currentFolderKey || 'global';
+      const isGlobalView = sel.value === 'global';
 
       // Focus Mode capsules
       const caps = $('personaCapsules');
@@ -1499,7 +1639,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       }
       pSel.innerHTML = pOpts.join('');
 
-      // Per-chat selector dropdown & control bar
+      // Per-chat selector dropdown & control bar (synced with folderSelect so no contradiction)
       const cSel = $('chatSelect');
       const sessions = ov.sessions || [];
       const cOpts = ['<option value="">' + escapeHtml(tr('chatAllOption')) + '</option>'];
@@ -1508,16 +1648,26 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         cOpts.push('<option value="' + escapeHtml(s.sessionId) + '">' + escapeHtml(prefix + s.title) + '</option>');
       }
       cSel.innerHTML = cOpts.join('');
-      if (state.activeSession && sessions.some(s => s.sessionId === state.activeSession)) {
-        cSel.value = state.activeSession;
-      } else if (state.activeSession) {
+      if (isGlobalView) {
         state.activeSession = '';
         state.onlyThisChat = false;
         cSel.value = '';
+        cSel.disabled = true;
+        cSel.title = tr('chatDisabledGlobalTitle');
+      } else {
+        cSel.disabled = false;
+        cSel.title = tr('chatSelectTitle');
+        if (state.activeSession && sessions.some(s => s.sessionId === state.activeSession)) {
+          cSel.value = state.activeSession;
+        } else if (state.activeSession) {
+          state.activeSession = '';
+          state.onlyThisChat = false;
+          cSel.value = '';
+        }
       }
 
       const chatBar = $('chatControlBar');
-      const curSess = ov.selectedSession;
+      const curSess = isGlobalView ? null : ov.selectedSession;
       if (curSess) {
         $('chatBarTitle').textContent = '💬 ' + curSess.title;
         $('chatPauseToggle').checked = Boolean(curSess.memoryPaused);
@@ -1533,6 +1683,25 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         chatBar.classList.add('visible');
       } else {
         chatBar.classList.remove('visible');
+      }
+
+      // Focus bar precedence indicator so global vs chat settings never feel contradictory
+      const focusBar = $('focusBar');
+      const focusNote = $('focusOverrideNote');
+      if (!masterOn) {
+        focusBar.classList.add('is-overridden');
+        focusNote.textContent = tr('focusNoteMasterOff');
+      } else if (curSess && curSess.memoryPaused) {
+        focusBar.classList.add('is-overridden');
+        focusNote.textContent = tr('focusNoteChatPaused');
+      } else if (curSess && curSess.personaOverride) {
+        const op = (ov.personas || []).find(p => p.id === curSess.personaOverride);
+        const opLabel = op ? (op.icon + ' ' + (state.lang === 'en' ? op.nameEn : op.nameZh)) : curSess.personaOverride;
+        focusBar.classList.add('is-overridden');
+        focusNote.textContent = tr('focusNoteChatOverridePrefix') + opLabel + tr('focusNoteChatOverrideSuffix');
+      } else {
+        focusBar.classList.remove('is-overridden');
+        focusNote.textContent = '';
       }
 
       // Brain health
@@ -1683,6 +1852,10 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         bodyHtml = '<p class="card-content">' + highlightText(item.content, state.query) + '</p>';
       }
 
+      const pausedHtml = item.paused && state.activeGroup !== 'trash'
+        ? '<span class="pill pill-paused">' + escapeHtml(tr('pausedBadge')) + '</span>'
+        : '';
+
       let actionsHtml = '';
       if (state.activeGroup === 'trash') {
         actionsHtml =
@@ -1691,17 +1864,22 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       } else {
         const pinBtnText = item.group === 'permanent' ? tr('btnUnpin') : tr('btnPin');
         const pinBtn = item.group === 'pitfalls' ? '' : '<button class="btn btn-soft btn-sm" onclick="togglePin(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(pinBtnText) + '</button>';
+        const pauseBtn = '<button class="btn btn-soft btn-sm" onclick="togglePause(\\'' + escapeHtml(item.id) + '\\', ' + (item.paused ? 'false' : 'true') + ')">' + escapeHtml(item.paused ? tr('btnResume') : tr('btnPause')) + '</button>';
+        const copyBtn = '<button class="btn btn-soft btn-sm" onclick="copyItem(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('btnCopy')) + '</button>';
         actionsHtml =
+          copyBtn +
+          pauseBtn +
           '<button class="btn btn-soft btn-sm" onclick="openEditModal(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('btnEdit')) + '</button>' +
           pinBtn +
           '<button class="btn btn-danger btn-sm" onclick="deleteItem(\\'' + escapeHtml(item.id) + '\\')">' + escapeHtml(tr('btnDelete')) + '</button>';
       }
 
       return (
-        '<article class="memory-card" data-group="' + escapeHtml(item.group) + '">' +
+        '<article class="memory-card' + (item.paused && state.activeGroup !== 'trash' ? ' is-paused' : '') + '" data-group="' + escapeHtml(item.group) + '">' +
           '<div class="card-top">' +
             '<div class="card-title-row">' +
               '<h3 class="card-title">' + highlightText(item.title, state.query) + '</h3>' +
+              pausedHtml +
               relevanceHtml +
               preventedHtml +
               personaBadge +
@@ -1786,6 +1964,24 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       container.innerHTML = state.items.map(buildCardHtml).join('');
     }
 
+    function populateScopeSelect(editingItem) {
+      const sel = $('scopeSelect');
+      const opts = ['<option value="global">' + escapeHtml(tr('scopeGlobal')) + '</option>'];
+      if (state.activeFolder !== 'global' || (editingItem && !editingItem.isGlobal && !editingItem.sessionOnly)) {
+        opts.push('<option value="folder">' + escapeHtml(tr('scopeFolder')) + '</option>');
+      }
+      const curSess = state.overview && state.overview.selectedSession;
+      if (curSess) {
+        const label = state.lang === 'en'
+          ? '💬 Only in "' + curSess.title + '"'
+          : '💬 仅在对话「' + curSess.title + '」生效';
+        opts.push('<option value="chat">' + escapeHtml(label) + '</option>');
+      } else if (editingItem && editingItem.sessionOnly) {
+        opts.push('<option value="chat">' + escapeHtml(tr('scopeChatOption')) + '</option>');
+      }
+      sel.innerHTML = opts.join('');
+    }
+
     function setModalGroup(val) {
       state.selectedModalGroup = val;
       document.querySelectorAll('#groupChoices .choice-card').forEach(btn => {
@@ -1794,8 +1990,13 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       const isPitfall = val === 'pitfalls';
       $('pitfallFieldsWrap').style.display = isPitfall ? 'block' : 'none';
       $('contentFieldWrap').style.display = isPitfall ? 'none' : 'block';
-      if (val === 'project' || val === 'pitfalls') {
-        $('scopeSelect').value = 'folder';
+      const hasFolderOpt = Array.from($('scopeSelect').options).some(o => o.value === 'folder');
+      if (!state.editingId) {
+        if ((val === 'project' || val === 'pitfalls') && hasFolderOpt) {
+          $('scopeSelect').value = 'folder';
+        } else if (val === 'permanent' && !state.activeSession) {
+          $('scopeSelect').value = 'global';
+        }
       }
     }
 
@@ -1805,9 +2006,12 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       $('editorAlert').className = 'alert-box alert-warn';
       $('editorAlert').textContent = '';
       $('quickExamplesWrap').style.display = 'block';
+      populateScopeSelect(null);
       const defaultGroup = (prefill && prefill.group) || (state.activeGroup === 'trash' ? 'permanent' : state.activeGroup);
       setModalGroup(defaultGroup);
-      $('scopeSelect').value = (prefill && prefill.scope) || (state.activeFolder === 'global' ? 'global' : 'folder');
+      const wantedScope = (prefill && prefill.scope) || (defaultGroup === 'permanent' ? 'global' : (state.activeFolder === 'global' ? 'global' : 'folder'));
+      const canSelectWanted = Array.from($('scopeSelect').options).some(o => o.value === wantedScope);
+      $('scopeSelect').value = canSelectWanted ? wantedScope : 'global';
       $('personaSelect').value = 'all';
       $('inputTitle').value = (prefill && prefill.title) || '';
       $('inputTags').value = (prefill && prefill.tags && prefill.tags.join(', ')) || '';
@@ -1830,6 +2034,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       $('editorAlert').className = 'alert-box alert-warn';
       $('editorAlert').textContent = '';
       $('quickExamplesWrap').style.display = 'none';
+      populateScopeSelect(item);
       setModalGroup(item.group);
       $('scopeSelect').value = item.sessionOnly ? 'chat' : (item.isGlobal ? 'global' : 'folder');
       $('personaSelect').value = item.personaId || 'all';
@@ -1902,6 +2107,98 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         await refreshAll();
       } catch (err) { showToast(err.message); }
     };
+
+    window.togglePause = async function(id, nextPaused) {
+      try {
+        const res = await api('/api/memories/' + encodeURIComponent(id) + '/pause', {
+          method: 'POST',
+          body: JSON.stringify({ paused: Boolean(nextPaused) })
+        });
+        showToast(res.message || (nextPaused ? tr('toastPaused') : tr('toastResumed')));
+        await refreshAll();
+      } catch (err) { showToast(err.message); }
+    };
+
+    window.copyItem = async function(id) {
+      const item = state.items.find(x => x.id === id);
+      if (!item) return;
+      const text = item.group === 'pitfalls' && item.pitfallTrigger && item.pitfallFix
+        ? item.title + '\\n' + item.pitfallTrigger + ' -> ' + item.pitfallFix
+        : (item.title ? item.title + '\\n' + item.content : item.content);
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        showToast(tr('toastCopied'));
+      } catch {
+        showToast(tr('toastCopied'));
+      }
+    };
+
+    window.applyTemplate = async function(templateId) {
+      try {
+        const res = await api('/api/templates/apply', {
+          method: 'POST',
+          body: JSON.stringify({ templateId })
+        });
+        showToast(res.message);
+        await loadTemplates();
+        await refreshAll();
+      } catch (err) { showToast(err.message); }
+    };
+
+    async function loadTemplates() {
+      const data = await api('/api/templates');
+      const list = data.templates || [];
+      $('templatesList').innerHTML = list.map(tpl => (
+        '<div class="template-card">' +
+          '<div>' +
+            '<div class="template-card-head"><span>' + escapeHtml(tpl.icon) + '</span><span>' + escapeHtml(tpl.title) + '</span></div>' +
+            '<div class="template-card-desc">' + escapeHtml(tpl.desc) + '</div>' +
+          '</div>' +
+          '<div>' +
+            '<button type="button" class="btn btn-sm ' + (tpl.applied ? 'btn-soft' : 'btn-primary') + '"' + (tpl.applied ? ' disabled' : ' onclick="applyTemplate(\\'' + escapeHtml(tpl.id) + '\\')"') + '>' +
+              escapeHtml(tpl.applied ? tr('templateAppliedBtn') : tr('templateApplyBtn')) +
+            '</button>' +
+          '</div>' +
+        '</div>'
+      )).join('');
+    }
+
+    async function loadActivity() {
+      const data = await api('/api/activity');
+      const list = data.items || [];
+      if (list.length === 0) {
+        $('activityList').innerHTML = '<div class="empty-state" style="padding:24px;"><div class="empty-icon">📡</div><p>' + escapeHtml(tr('activityEmpty')) + '</p></div>';
+        return;
+      }
+      const iconMap = {
+        saved: '💾',
+        updated: '✏️',
+        paused: '⏸️',
+        resumed: '▶️',
+        trashed: '🗑️',
+        restored: '↩️',
+        pitfall_prevented: '🛡️',
+        privacy_masked: '🔒',
+        master_toggled: '🔌'
+      };
+      $('activityList').innerHTML = list.map(a => (
+        '<div class="activity-row">' +
+          '<div><strong>' + (iconMap[a.kind] || '•') + '</strong> ' + escapeHtml(a.detail) + '</div>' +
+          '<span class="activity-time">' + escapeHtml(formatTime(a.createdAt)) + '</span>' +
+        '</div>'
+      )).join('');
+    }
 
     window.deleteItem = async function(id) {
       try {
@@ -2077,8 +2374,42 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       });
     });
 
+    async function toggleMasterMemory(nextEnabled) {
+      try {
+        await api('/api/master-toggle', {
+          method: 'POST',
+          body: JSON.stringify({ enabled: Boolean(nextEnabled) })
+        });
+        showToast(nextEnabled ? tr('toastMasterOn') : tr('toastMasterOff'));
+        await refreshAll();
+      } catch (err) { showToast(err.message); }
+    }
+    $('masterToggleBtn').addEventListener('click', () => {
+      const cur = state.overview ? state.overview.masterEnabled !== false : true;
+      void toggleMasterMemory(!cur);
+    });
+    $('masterResumeBannerBtn').addEventListener('click', () => {
+      void toggleMasterMemory(true);
+    });
+
+    $('templatesBtn').addEventListener('click', () => {
+      $('templatesModal').classList.add('open');
+      loadTemplates().catch(err => showToast(err.message));
+    });
+    $('closeTemplatesBtn').addEventListener('click', () => $('templatesModal').classList.remove('open'));
+
+    $('activityBtn').addEventListener('click', () => {
+      $('activityModal').classList.add('open');
+      loadActivity().catch(err => showToast(err.message));
+    });
+    $('closeActivityBtn').addEventListener('click', () => $('activityModal').classList.remove('open'));
+
     $('folderSelect').addEventListener('change', (e) => {
       state.activeFolder = e.target.value;
+      if (state.activeFolder === 'global') {
+        state.activeSession = '';
+        state.onlyThisChat = false;
+      }
       refreshAll();
     });
 
@@ -2223,6 +2554,10 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       if (state.activeSession) params.set('session', state.activeSession);
       if (q) params.set('q', q);
       const data = await api('/api/preview?' + params.toString());
+      if (data.masterPaused) {
+        $('previewContent').innerHTML = '<div class="preview-section" style="text-align:center;padding:22px;">' + escapeHtml(tr('previewMasterPaused')) + '</div>';
+        return;
+      }
       if (data.memoryPaused) {
         $('previewContent').innerHTML = '<div class="preview-section" style="text-align:center;padding:22px;">' + escapeHtml(tr('previewChatPaused')) + '</div>';
         return;

@@ -11,6 +11,8 @@ import { MemoryStore } from './store.js'
 import { TurnCapture } from './turn-capture.js'
 import { createMemoryTools } from './tools.js'
 import type {
+  ActivityKind,
+  ActivityLogEntry,
   ChatSessionInfo,
   DistillLlmAdapter,
   DistillResult,
@@ -277,6 +279,26 @@ export class MemoryCortexService implements MemoryCortexApi {
     return this.store.setEngineMode(mode)
   }
 
+  getMasterEnabled(): boolean {
+    return this.store.getMasterEnabled()
+  }
+
+  setMasterEnabled(enabled: boolean): boolean {
+    return this.store.setMasterEnabled(enabled)
+  }
+
+  setMemoryPaused(id: string, paused: boolean): MemoryRecord | null {
+    return this.store.setMemoryPaused(id, paused)
+  }
+
+  listActivity(limit?: number): ActivityLogEntry[] {
+    return this.store.listActivity(limit)
+  }
+
+  logActivity(entry: { kind: ActivityKind; title: string; detailZh: string; detailEn: string }): void {
+    this.store.logActivity(entry)
+  }
+
   getUiLanguage(): UiLanguage {
     return this.store.getUiLanguage()
   }
@@ -503,6 +525,7 @@ export class MemoryCortexService implements MemoryCortexApi {
     scope?: MemoryScope | 'all'
     sessionId?: string | null
     onlySessionMemories?: boolean
+    includePaused?: boolean
     limit?: number
   }): MemoryRecord[] {
     return this.store.list({
@@ -1032,7 +1055,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
     captureModelRoute(payload.agent)
     try {
       const captured = capture.flush(payload.agent?.session)
-      if (service.disposed || !config.distill.enabled) return
+      if (service.disposed || !config.distill.enabled || !service.getMasterEnabled()) return
       const sessionId = payload.agent?.session?.id ?? payload.agent?.id
       if (sessionId && service.getSessionSettings(sessionId)?.memoryPaused) return
       const userText = payload.userText ?? captured?.userText ?? ''
@@ -1052,7 +1075,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
 
   ctx.on('memory-cortex/turn-complete', (payload) => {
     try {
-      if (service.disposed || !config.distill.enabled) return
+      if (service.disposed || !config.distill.enabled || !service.getMasterEnabled()) return
       service.enqueueDistill(payload)
     } catch {
       // Never throw

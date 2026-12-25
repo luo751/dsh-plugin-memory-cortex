@@ -196,6 +196,21 @@ export class MemoryCortexService {
     setEngineMode(mode) {
         return this.store.setEngineMode(mode);
     }
+    getMasterEnabled() {
+        return this.store.getMasterEnabled();
+    }
+    setMasterEnabled(enabled) {
+        return this.store.setMasterEnabled(enabled);
+    }
+    setMemoryPaused(id, paused) {
+        return this.store.setMemoryPaused(id, paused);
+    }
+    listActivity(limit) {
+        return this.store.listActivity(limit);
+    }
+    logActivity(entry) {
+        this.store.logActivity(entry);
+    }
     getUiLanguage() {
         return this.store.getUiLanguage();
     }
@@ -885,7 +900,7 @@ export async function apply(ctx, rawConfig) {
         captureModelRoute(payload.agent);
         try {
             const captured = capture.flush(payload.agent?.session);
-            if (service.disposed || !config.distill.enabled)
+            if (service.disposed || !config.distill.enabled || !service.getMasterEnabled())
                 return;
             const sessionId = payload.agent?.session?.id ?? payload.agent?.id;
             if (sessionId && service.getSessionSettings(sessionId)?.memoryPaused)
@@ -908,7 +923,7 @@ export async function apply(ctx, rawConfig) {
     });
     ctx.on('memory-cortex/turn-complete', (payload) => {
         try {
-            if (service.disposed || !config.distill.enabled)
+            if (service.disposed || !config.distill.enabled || !service.getMasterEnabled())
                 return;
             service.enqueueDistill(payload);
         }

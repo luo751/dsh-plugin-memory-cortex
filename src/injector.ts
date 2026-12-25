@@ -51,6 +51,7 @@ export class PromptInjector {
    */
   renderPinnedSection(workspaceId: string, personaId?: string, sessionId?: string): string {
     if (this.store.isClosed) return ''
+    if (!this.store.getMasterEnabled()) return ''
     const sess = sessionId ? this.store.getSession(sessionId) : null
     if (sess?.memoryPaused) return ''
     const effectivePersona = personaId ?? sess?.personaOverride ?? this.store.getActivePersona()
@@ -91,6 +92,7 @@ export class PromptInjector {
    */
   renderWorkingContext(workspaceId: string, now = Date.now(), personaId?: string, sessionId?: string): string {
     if (this.store.isClosed) return ''
+    if (!this.store.getMasterEnabled()) return ''
     const sess = sessionId ? this.store.getSession(sessionId) : null
     if (sess?.memoryPaused) return ''
     const effectivePersona = personaId ?? sess?.personaOverride ?? this.store.getActivePersona()
@@ -143,7 +145,7 @@ export class PromptInjector {
     now?: number
     personaId?: string
   }): Promise<{ text: string | null; injectedIds: string[]; estimatedTokens: number }> {
-    if (this.store.isClosed) {
+    if (this.store.isClosed || !this.store.getMasterEnabled()) {
       return { text: null, injectedIds: [], estimatedTokens: 0 }
     }
     const query = params.query.trim()
