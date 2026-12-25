@@ -603,6 +603,14 @@ export interface MemoryCortexApi {
     resolveWorkspaceId(cwd?: string): string;
     registerWorkspace(cwd: string): string;
     listWorkspaces(): WorkspaceFolderInfo[];
+    mergeWorkspace(fromWorkspaceId: string, toWorkspaceId: string): {
+        movedMemories: number;
+        movedSessions: number;
+    };
+    reindexEmbeddings(): Promise<{
+        reindexed: number;
+        skipped: number;
+    }>;
     registerSession(input: {
         sessionId: string;
         workspaceId?: string;

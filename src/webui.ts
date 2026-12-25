@@ -772,6 +772,27 @@ export class MemoryWebUiServer {
         return
       }
 
+      if (method === 'POST' && pathname === '/api/workspaces/merge') {
+        const body = await readJsonBody(req)
+        const fromId = typeof body['fromWorkspaceId'] === 'string' ? body['fromWorkspaceId'].trim() : ''
+        const toId = typeof body['toWorkspaceId'] === 'string' ? body['toWorkspaceId'].trim() : ''
+        if (!fromId || !toId || fromId === 'global' || toId === 'global' || fromId === toId) {
+          sendJson(res, 400, {
+            message: lang === 'en' ? 'Please choose two different workspaces.' : '请选择两个不同的工作区。',
+          })
+          return
+        }
+        const merged = this.service.mergeWorkspace(fromId, toId)
+        sendJson(res, 200, {
+          ...merged,
+          message:
+            lang === 'en'
+              ? `Merged ${merged.movedMemories} item(s) into the target workspace.`
+              : `已将 ${merged.movedMemories} 条记忆合并到目标工作区。`,
+        })
+        return
+      }
+
       if (method === 'POST' && pathname === '/api/reference-history') {
         const body = await readJsonBody(req)
         const enabled = this.service.setReferenceChatHistory(Boolean(body['enabled']))

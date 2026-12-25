@@ -2,6 +2,9 @@ import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
 import type { PrivacyGuard } from './privacy.js';
 import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, LlmUsagePurpose, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+/**
+ * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
+ */
 export declare class MemoryStore {
     readonly dbPath: string;
     private readonly db;
@@ -17,6 +20,7 @@ export declare class MemoryStore {
     private cachedReferenceChatHistory;
     private cachedSmartModel;
     private _mutationVersion;
+    private txDepth;
     private cachedTotalRedactions;
     private stmtGetById;
     private stmtGetSession;
@@ -138,6 +142,10 @@ export declare class MemoryStore {
      */
     upsertMemory(input: UpsertMemoryInput, now?: number): Promise<UpsertMemoryResult>;
     /**
+     * Synchronous upsert accepting a precomputed embedding vector (used by `upsertMemory` and batch `importJson`).
+     */
+    upsertMemoryWithEmbedding(input: UpsertMemoryInput, embeddingVec: Float32Array, now?: number): UpsertMemoryResult;
+    /**
      * 4-arm hybrid CJK + lexical + semantic RRF retrieval.
      * Arms: (1) FTS5 unicode61, (2) FTS5 trigram (>=3 chars), (3) FTS5 CJK unigram+bigram,
      * (4) Parameterized LIKE safety net + Semantic vector cosine reranking.
@@ -229,11 +237,6 @@ export declare class MemoryStore {
      * and executes standard confidence-decay archival + expired recycle-bin purge.
      */
     tidy(workspaceId?: string, now?: number): TidyReport;
-    /**
-     * Run periodic metabolism maintenance:
-     * - Archive stale L2/L1 memories whose effective confidence decayed below autoArchiveThreshold
-     * - Physically purge trashed memories older than recycleBinRetentionDays
-     */
     runMaintenance(now?: number): MaintenanceReport;
     /** Update timestamps for a record (primarily used for deterministic decay testing & migration). */
     touchTimestamps(id: string, timestamps: {
@@ -243,6 +246,18 @@ export declare class MemoryStore {
         trashedAt?: number | null;
     }): void;
     stats(): StoreStats;
+    /** Merge all memories and sessions from an old workspace ID into an existing target workspace. */
+    mergeWorkspace(fromWorkspaceId: string, toWorkspaceId: string, now?: number): {
+        movedMemories: number;
+        movedSessions: number;
+    };
+    /**
+     * Incrementally reindex active memory embeddings when provider/model/dimensions change.
+     */
+    reindexEmbeddingsIfNeeded(batchSize?: number): Promise<{
+        reindexed: number;
+        skipped: number;
+    }>;
     exportJson(workspaceId?: string): string;
     importJson(jsonText: string): Promise<{
         imported: number;

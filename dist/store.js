@@ -2,101 +2,18 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { buildAutoSummary, generateMemoryId, initStoreSchema, isInternalDshDir, migrateStoreSchema, rowToRecord, rowToRevision, tierRank, } from './store/schema.js';
+import { executeHybridSearch } from './store/search.js';
+import { executeBucketedTidy, executeMaintenance } from './store/maintenance.js';
+import { executeExportJson, executeImportJson } from './store/backup.js';
 import { resolveDefaultDbPath } from './config.js';
-import { cosineSimilarity, deserializeEmbedding, serializeEmbedding, } from './embedding.js';
-import { computeDuplicateSimilarity, computeEffectiveConfidence, extractCanonicalConcepts, mergeTags, reinforceConfidence, shouldAutoArchive, shouldPurgeTrashed, stripBoilerplateForDedup, } from './metabolism.js';
-import { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, extractLikeFallbackTerms, extractSimilarityShingles, } from './tokenizer.js';
-function generateMemoryId() {
-    const ts = Date.now().toString(36);
-    const rand = randomBytes(4).toString('hex');
-    return `mem_${ts}_${rand}`;
-}
-function rowToRecord(row) {
-    let tags = [];
-    try {
-        const parsed = JSON.parse(row.tags_json);
-        if (Array.isArray(parsed))
-            tags = parsed.filter((x) => typeof x === 'string');
-    }
-    catch {
-        tags = [];
-    }
-    return {
-        id: row.id,
-        tier: row.tier,
-        category: row.category,
-        scope: row.scope,
-        workspaceId: row.workspace_id,
-        profile: row.profile,
-        personaId: row.persona_id || 'all',
-        topicKey: row.topic_key,
-        title: row.title,
-        content: row.content,
-        summary: row.summary,
-        pitfallTrigger: row.pitfall_trigger ?? null,
-        pitfallFix: row.pitfall_fix ?? null,
-        preventedCount: Number(row.prevented_count ?? 0),
-        tags,
-        fingerprint: row.fingerprint,
-        confidence: row.confidence,
-        importance: row.importance,
-        hitCount: row.hit_count,
-        revision: row.revision,
-        status: row.status,
-        supersedesId: row.supersedes_id,
-        supersededBy: row.superseded_by,
-        changeReason: row.change_reason,
-        sourceSessionId: row.source_session_id,
-        sessionOnly: Boolean(row.session_only),
-        paused: Boolean(row.paused),
-        redactionCount: row.redaction_count,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-        lastAccessedAt: row.last_accessed_at,
-        trashedAt: row.trashed_at,
-        expiresAt: row.expires_at != null ? Number(row.expires_at) : null,
-    };
-}
-function rowToRevision(row) {
-    return {
-        id: row.id,
-        memoryId: row.memory_id,
-        action: row.action,
-        prevStatus: row.prev_status,
-        nextStatus: row.next_status,
-        relatedMemoryId: row.related_memory_id,
-        reason: row.reason,
-        createdAt: row.created_at,
-    };
-}
-function buildAutoSummary(title, content) {
-    const clean = content.replace(/\s+/g, ' ').trim();
-    if (clean.length <= 160)
-        return clean;
-    return `${clean.slice(0, 157)}…`;
-}
-function tierRank(tier) {
-    if (tier === 'L0')
-        return 3;
-    if (tier === 'L1')
-        return 2;
-    return 1;
-}
+import { deserializeEmbedding, serializeEmbedding } from './embedding.js';
+import { computeDuplicateSimilarity, mergeTags, reinforceConfidence, } from './metabolism.js';
+import { buildCjkGrams, computeFingerprint, extractSimilarityShingles, } from './tokenizer.js';
+import { stripBoilerplateForDedup } from './metabolism.js';
 /**
  * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
  */
-function isInternalDshDir(folderPath) {
-    const norm = folderPath.replace(/\\/g, '/').toLowerCase();
-    if (norm.includes('/.dsh/profiles/'))
-        return true;
-    const dshHome = process.env['DSH_HOME']?.trim();
-    if (dshHome) {
-        const homeNorm = dshHome.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
-        if (norm.startsWith(`${homeNorm}/profiles/`))
-            return true;
-    }
-    return false;
-}
 export class MemoryStore {
     dbPath;
     db;
@@ -112,6 +29,7 @@ export class MemoryStore {
     cachedReferenceChatHistory = true;
     cachedSmartModel = null;
     _mutationVersion = 0;
+    txDepth = 0;
     cachedTotalRedactions = null;
     stmtGetById;
     stmtGetSession;
@@ -213,334 +131,11 @@ export class MemoryStore {
         }
     }
     initSchema() {
-        if (this.dbPath !== ':memory:') {
-            this.db.exec('PRAGMA journal_mode = WAL;');
-        }
-        this.db.exec(`
-      PRAGMA synchronous = NORMAL;
-      PRAGMA foreign_keys = ON;
-      PRAGMA busy_timeout = 3000;
-      PRAGMA temp_store = MEMORY;
-      PRAGMA cache_size = -8000;
-
-      CREATE TABLE IF NOT EXISTS memories (
-        id TEXT PRIMARY KEY,
-        tier TEXT NOT NULL CHECK (tier IN ('L0', 'L1', 'L2')),
-        category TEXT NOT NULL,
-        scope TEXT NOT NULL CHECK (scope IN ('global', 'workspace')),
-        workspace_id TEXT NOT NULL,
-        profile TEXT NOT NULL,
-        topic_key TEXT,
-        title TEXT NOT NULL,
-        content TEXT NOT NULL,
-        summary TEXT NOT NULL,
-        tags_json TEXT NOT NULL DEFAULT '[]',
-        cjk_grams TEXT NOT NULL DEFAULT '',
-        fingerprint TEXT NOT NULL,
-        embedding BLOB,
-        confidence REAL NOT NULL DEFAULT 0.8,
-        importance REAL NOT NULL DEFAULT 1.0,
-        hit_count INTEGER NOT NULL DEFAULT 0,
-        revision INTEGER NOT NULL DEFAULT 1,
-        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'trashed')),
-        supersedes_id TEXT,
-        superseded_by TEXT,
-        change_reason TEXT,
-        source_session_id TEXT,
-        redaction_count INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        last_accessed_at INTEGER NOT NULL,
-        trashed_at INTEGER
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_memories_scope_active
-        ON memories (profile, status, scope, workspace_id, tier);
-      CREATE INDEX IF NOT EXISTS idx_memories_topic
-        ON memories (profile, status, scope, workspace_id, topic_key);
-      CREATE INDEX IF NOT EXISTS idx_memories_fingerprint
-        ON memories (profile, status, scope, workspace_id, fingerprint);
-
-      CREATE TABLE IF NOT EXISTS memory_revisions (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        memory_id TEXT NOT NULL,
-        action TEXT NOT NULL,
-        prev_status TEXT,
-        next_status TEXT NOT NULL,
-        related_memory_id TEXT,
-        reason TEXT,
-        created_at INTEGER NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_revisions_memory_id
-        ON memory_revisions (memory_id, id DESC);
-
-      CREATE TABLE IF NOT EXISTS workspaces (
-        workspace_id TEXT PRIMARY KEY,
-        folder_name TEXT NOT NULL,
-        folder_path TEXT NOT NULL,
-        last_seen_at INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS settings_kv (
-        key TEXT PRIMARY KEY,
-        value_json TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS personas (
-        id TEXT PRIMARY KEY,
-        icon TEXT NOT NULL,
-        name_zh TEXT NOT NULL,
-        name_en TEXT NOT NULL,
-        builtin INTEGER NOT NULL DEFAULT 0,
-        sort_order INTEGER NOT NULL DEFAULT 100,
-        created_at INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS habit_signals (
-        profile TEXT NOT NULL,
-        habit_key TEXT NOT NULL,
-        count INTEGER NOT NULL DEFAULT 0,
-        title_zh TEXT NOT NULL,
-        title_en TEXT NOT NULL,
-        rule_zh TEXT NOT NULL,
-        rule_en TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'observing' CHECK (status IN ('observing', 'pending', 'accepted', 'dismissed')),
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (profile, habit_key)
-      );
-
-      CREATE TABLE IF NOT EXISTS rule_conflicts (
-        id TEXT PRIMARY KEY,
-        profile TEXT NOT NULL,
-        left_memory_id TEXT NOT NULL,
-        right_memory_id TEXT NOT NULL,
-        topic_zh TEXT NOT NULL,
-        topic_en TEXT NOT NULL,
-        reason_zh TEXT NOT NULL,
-        reason_en TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved_left', 'resolved_right', 'dismissed')),
-        created_at INTEGER NOT NULL,
-        resolved_at INTEGER
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_conflicts_pending
-        ON rule_conflicts (profile, status, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS pending_reviews (
-        id TEXT PRIMARY KEY,
-        profile TEXT NOT NULL DEFAULT 'default',
-        workspace_id TEXT NOT NULL DEFAULT 'global',
-        tier TEXT NOT NULL DEFAULT 'L2',
-        category TEXT NOT NULL DEFAULT 'experience',
-        scope TEXT NOT NULL DEFAULT 'workspace',
-        persona_id TEXT NOT NULL DEFAULT 'all',
-        title TEXT NOT NULL,
-        content TEXT NOT NULL,
-        pitfall_trigger TEXT,
-        pitfall_fix TEXT,
-        tags_json TEXT NOT NULL DEFAULT '[]',
-        confidence REAL NOT NULL DEFAULT 0.78,
-        source_session_id TEXT,
-        created_at INTEGER NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_pending_reviews_profile
-        ON pending_reviews (profile, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS sessions (
-        session_id TEXT PRIMARY KEY,
-        workspace_id TEXT NOT NULL DEFAULT 'global',
-        title TEXT NOT NULL,
-        memory_paused INTEGER NOT NULL DEFAULT 0,
-        persona_override TEXT,
-        last_seen_at INTEGER NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_sessions_workspace
-        ON sessions (workspace_id, last_seen_at DESC);
-
-      CREATE TABLE IF NOT EXISTS activity_log (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        kind TEXT NOT NULL,
-        title TEXT NOT NULL,
-        detail_zh TEXT NOT NULL,
-        detail_en TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_activity_created
-        ON activity_log (created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS llm_usage_log (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        purpose TEXT NOT NULL,
-        provider TEXT NOT NULL,
-        model TEXT NOT NULL,
-        input_tokens INTEGER NOT NULL,
-        output_tokens INTEGER NOT NULL,
-        total_tokens INTEGER NOT NULL,
-        estimated INTEGER NOT NULL DEFAULT 1,
-        created_at INTEGER NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_llm_usage_created
-        ON llm_usage_log (created_at DESC);
-
-      CREATE VIRTUAL TABLE IF NOT EXISTS fts_unicode USING fts5(
-        memory_id UNINDEXED,
-        title,
-        summary,
-        content,
-        tags,
-        tokenize = 'unicode61'
-      );
-
-      CREATE VIRTUAL TABLE IF NOT EXISTS fts_trigram USING fts5(
-        memory_id UNINDEXED,
-        title,
-        summary,
-        content,
-        tags,
-        tokenize = 'trigram'
-      );
-
-      CREATE VIRTUAL TABLE IF NOT EXISTS fts_cjk_gram USING fts5(
-        memory_id UNINDEXED,
-        title_grams,
-        body_grams,
-        tags,
-        tokenize = 'unicode61'
-      );
-    `);
+        initStoreSchema(this.db, this.dbPath);
     }
     /** Idempotently migrate legacy v1 databases without data loss. */
     migrateSchema() {
-        const columns = this.db.prepare('PRAGMA table_info(memories)').all();
-        const colSet = new Set(columns.map(c => c.name));
-        if (!colSet.has('persona_id')) {
-            this.db.exec("ALTER TABLE memories ADD COLUMN persona_id TEXT NOT NULL DEFAULT 'all';");
-        }
-        if (!colSet.has('session_only')) {
-            this.db.exec('ALTER TABLE memories ADD COLUMN session_only INTEGER NOT NULL DEFAULT 0;');
-        }
-        if (!colSet.has('paused')) {
-            this.db.exec('ALTER TABLE memories ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;');
-        }
-        this.db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_memories_session
-        ON memories (profile, status, session_only, source_session_id);
-    `);
-        const sessCols = this.db.prepare('PRAGMA table_info(sessions)').all();
-        const sessColSet = new Set(sessCols.map(c => c.name));
-        if (!sessColSet.has('archived')) {
-            this.db.exec('ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;');
-        }
-        if (!sessColSet.has('sort_order')) {
-            this.db.exec('ALTER TABLE sessions ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;');
-        }
-        if (!sessColSet.has('summary')) {
-            this.db.exec('ALTER TABLE sessions ADD COLUMN summary TEXT;');
-        }
-        if (!colSet.has('pitfall_trigger')) {
-            this.db.exec('ALTER TABLE memories ADD COLUMN pitfall_trigger TEXT;');
-        }
-        if (!colSet.has('pitfall_fix')) {
-            this.db.exec('ALTER TABLE memories ADD COLUMN pitfall_fix TEXT;');
-        }
-        if (!colSet.has('prevented_count')) {
-            this.db.exec('ALTER TABLE memories ADD COLUMN prevented_count INTEGER NOT NULL DEFAULT 0;');
-        }
-        if (!colSet.has('expires_at')) {
-            this.db.exec('ALTER TABLE memories ADD COLUMN expires_at INTEGER;');
-        }
-        this.db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_memories_persona
-        ON memories (profile, status, persona_id, tier);
-      CREATE INDEX IF NOT EXISTS idx_memories_dedup
-        ON memories (profile, status, persona_id, session_only, updated_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_memories_expires
-        ON memories (status, expires_at);
-      CREATE TABLE IF NOT EXISTS memory_links (
-        source_id TEXT NOT NULL,
-        target_id TEXT NOT NULL,
-        weight REAL NOT NULL DEFAULT 1.0,
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (source_id, target_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_memory_links_source
-        ON memory_links (source_id, weight DESC);
-    `);
-        // Seed the single default memory configuration idempotently
-        const now = Date.now();
-        const seedPersona = this.db.prepare(`INSERT OR IGNORE INTO personas (id, icon, name_zh, name_en, builtin, sort_order, created_at)
-       VALUES (?, ?, ?, ?, 1, ?, ?)`);
-        seedPersona.run('general', '', '默认配置', 'Default', 10, now);
-        this.db
-            .prepare("UPDATE personas SET icon = '', name_zh = '默认配置', name_en = 'Default' WHERE id = 'general' AND (name_zh = '日常通用' OR name_en = 'Everyday')")
-            .run();
-        // One-time idempotent migration to clean config isolation (v1.10.0):
-        // move legacy 'all' memories into 'general' (默认配置) and drop unused legacy built-in 'work'/'casual'
-        const migratedRow = this.db
-            .prepare("SELECT value_json FROM settings_kv WHERE key = 'migrated_config_v110'")
-            .get();
-        if (!migratedRow) {
-            this.db.exec("UPDATE memories SET persona_id = 'general' WHERE persona_id = 'all' OR persona_id IS NULL OR persona_id = '';");
-            for (const legacyId of ['work', 'casual']) {
-                const memRef = this.db
-                    .prepare('SELECT COUNT(*) AS cnt FROM memories WHERE persona_id = ?')
-                    .get(legacyId);
-                const sessRef = this.db
-                    .prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE persona_override = ?')
-                    .get(legacyId);
-                if (Number(memRef.cnt) === 0 && Number(sessRef.cnt) === 0) {
-                    this.db.prepare('DELETE FROM personas WHERE id = ? AND builtin = 1').run(legacyId);
-                }
-            }
-            const activeRow = this.db
-                .prepare("SELECT value_json FROM settings_kv WHERE key = 'active_persona'")
-                .get();
-            if (activeRow) {
-                try {
-                    const activeId = JSON.parse(activeRow.value_json);
-                    const stillExists = this.db.prepare('SELECT id FROM personas WHERE id = ?').get(activeId);
-                    if (!stillExists) {
-                        this.db
-                            .prepare("INSERT INTO settings_kv (key, value_json, updated_at) VALUES ('active_persona', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at")
-                            .run(JSON.stringify('general'), now);
-                    }
-                }
-                catch {
-                    // ignore
-                }
-            }
-            this.db
-                .prepare("INSERT INTO settings_kv (key, value_json, updated_at) VALUES ('migrated_config_v110', 'true', ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at")
-                .run(now);
-        }
-        // Clean up any stale internal DSH profile directory entries (e.g. ~/.dsh/profiles/desktop).
-        // Any memories mistakenly stored under them are safely migrated to default-workspace
-        // (or the most recently seen real workspace, or global if none exists yet).
-        const wsRows = this.db
-            .prepare('SELECT workspace_id, folder_name, folder_path, last_seen_at FROM workspaces ORDER BY last_seen_at DESC')
-            .all();
-        const realRows = wsRows.filter(r => !isInternalDshDir(r.folder_path));
-        const targetWs = realRows.find(r => r.folder_name.toLowerCase() === 'default-workspace') ?? realRows[0] ?? null;
-        const moveToTargetStmt = this.db.prepare('UPDATE memories SET workspace_id = ? WHERE workspace_id = ?');
-        const moveToGlobalStmt = this.db.prepare("UPDATE memories SET scope = 'global', workspace_id = 'global' WHERE workspace_id = ?");
-        const deleteWsStmt = this.db.prepare('DELETE FROM workspaces WHERE workspace_id = ?');
-        for (const row of wsRows) {
-            if (isInternalDshDir(row.folder_path)) {
-                if (targetWs) {
-                    moveToTargetStmt.run(targetWs.workspace_id, row.workspace_id);
-                }
-                else {
-                    moveToGlobalStmt.run(row.workspace_id);
-                }
-                deleteWsStmt.run(row.workspace_id);
-            }
-        }
+        migrateStoreSchema(this.db);
     }
     loadCachedSettings() {
         const mode = this.getSetting('engine_mode');
@@ -1203,20 +798,47 @@ export class MemoryStore {
         };
     }
     runInTransaction(fn) {
-        this.db.exec('BEGIN IMMEDIATE');
+        if (this.txDepth === 0) {
+            this.db.exec('BEGIN IMMEDIATE');
+            this.txDepth = 1;
+            try {
+                const result = fn();
+                this.db.exec('COMMIT');
+                return result;
+            }
+            catch (error) {
+                try {
+                    this.db.exec('ROLLBACK');
+                }
+                catch {
+                    // Ignore rollback failure if transaction already aborted
+                }
+                throw error;
+            }
+            finally {
+                this.txDepth = 0;
+            }
+        }
+        const sp = `sp_${this.txDepth}`;
+        this.txDepth += 1;
+        this.db.exec(`SAVEPOINT ${sp}`);
         try {
             const result = fn();
-            this.db.exec('COMMIT');
+            this.db.exec(`RELEASE SAVEPOINT ${sp}`);
             return result;
         }
         catch (error) {
             try {
-                this.db.exec('ROLLBACK');
+                this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+                this.db.exec(`RELEASE SAVEPOINT ${sp}`);
             }
             catch {
-                // Ignore rollback failure if transaction already aborted
+                // Ignore savepoint rollback failure
             }
             throw error;
+        }
+        finally {
+            this.txDepth -= 1;
         }
     }
     indexFts(row) {
@@ -1240,6 +862,35 @@ export class MemoryStore {
      * All fields pass through PrivacyGuard before touching SQLite.
      */
     async upsertMemory(input, now = Date.now()) {
+        this.assertOpen();
+        const titleSan = this.privacy.sanitize(input.title.trim(), input.privacyModeOverride);
+        const contentSan = this.privacy.sanitize(input.content.trim(), input.privacyModeOverride);
+        const rawSummary = input.summary?.trim() || buildAutoSummary(titleSan.text, contentSan.text);
+        const summarySan = this.privacy.sanitize(rawSummary, input.privacyModeOverride);
+        const pitfallTriggerSan = input.pitfallTrigger
+            ? this.privacy.sanitize(input.pitfallTrigger.trim(), input.privacyModeOverride)
+            : null;
+        const pitfallFixSan = input.pitfallFix
+            ? this.privacy.sanitize(input.pitfallFix.trim(), input.privacyModeOverride)
+            : null;
+        const cleanTags = mergeTags([], (input.tags ?? []).map(t => this.privacy.sanitize(t, input.privacyModeOverride).text));
+        const combinedText = [
+            titleSan.text,
+            summarySan.text,
+            contentSan.text,
+            pitfallTriggerSan?.text ?? '',
+            pitfallFixSan?.text ?? '',
+            cleanTags.join(' '),
+        ]
+            .filter(Boolean)
+            .join('\n');
+        const embeddingVec = await this.embedder.embed(combinedText);
+        return this.upsertMemoryWithEmbedding(input, embeddingVec, now);
+    }
+    /**
+     * Synchronous upsert accepting a precomputed embedding vector (used by `upsertMemory` and batch `importJson`).
+     */
+    upsertMemoryWithEmbedding(input, embeddingVec, now = Date.now()) {
         this.assertOpen();
         const titleSan = this.privacy.sanitize(input.title.trim(), input.privacyModeOverride);
         const contentSan = this.privacy.sanitize(input.content.trim(), input.privacyModeOverride);
@@ -1292,7 +943,6 @@ export class MemoryStore {
             .join('\n');
         const cjkGrams = buildCjkGrams(combinedText);
         const fingerprint = computeFingerprint(titleSan.text, contentSan.text);
-        const embeddingVec = await this.embedder.embed(combinedText);
         const embeddingBlob = serializeEmbedding(embeddingVec);
         return this.runInTransaction(() => {
             this.bumpMutation();
@@ -1561,187 +1211,17 @@ export class MemoryStore {
      */
     async search(options) {
         this.assertOpen();
-        const query = options.query.trim();
-        if (!query)
-            return [];
-        const profile = options.profile ?? this.config.profile;
-        const workspaceId = options.workspaceId ?? 'global';
-        const scopeFilter = options.scope ?? 'all';
-        const limit = Math.max(1, Math.min(50, options.limit ?? 10));
-        const now = options.now ?? Date.now();
-        const includeHistory = options.includeHistory === true;
-        const minConfidence = options.minConfidence ?? 0;
-        const allowedTiers = options.tiers ? new Set(options.tiers) : null;
-        const allowedCategories = options.categories ? new Set(options.categories) : null;
-        const candidateCap = Math.max(60, limit * 8);
-        const unicodeRanks = new Map();
-        const trigramRanks = new Map();
-        const cjkGramRanks = new Map();
-        const likeRanks = new Map();
-        const runFtsArm = (stmt, ftsQuery, rankMap) => {
-            if (!ftsQuery)
-                return;
-            try {
-                const rows = stmt.all(ftsQuery, candidateCap);
-                rows.forEach((r, idx) => {
-                    if (!rankMap.has(r.memory_id))
-                        rankMap.set(r.memory_id, idx + 1);
-                });
-            }
-            catch {
-                // Malformed edge-case FTS expression safely skipped; other arms remain active
-            }
-        };
-        // Arm 1: FTS5 unicode61 (weighted: title 3.0, summary 2.0, content 1.0, tags 2.5)
-        runFtsArm(this.stmtSearchUnicode, buildUnicodeFtsQuery(query), unicodeRanks);
-        // Arm 2: FTS5 trigram (>=3 char continuous CJK phrases & substrings)
-        runFtsArm(this.stmtSearchTrigram, buildTrigramFtsQuery(query), trigramRanks);
-        // Arm 3: FTS5 CJK Unigram+Bigram inverted index (fast BM25 for 1-2 char Chinese terms)
-        runFtsArm(this.stmtSearchCjk, buildCjkGramFtsQuery(query), cjkGramRanks);
-        // Arm 3b: Parameterized LIKE safety net for 1-2 char terms or symbol queries
-        const likeTerms = extractLikeFallbackTerms(query);
-        if (likeTerms.length > 0) {
-            const clauses = likeTerms.map(() => '(title LIKE ? OR summary LIKE ? OR content LIKE ? OR tags_json LIKE ?)');
-            const params = [profile];
-            for (const term of likeTerms) {
-                const pat = `%${term.replace(/[%_]/g, '')}%`;
-                params.push(pat, pat, pat, pat);
-            }
-            params.push(candidateCap);
-            const statusClause = includeHistory ? "status != 'trashed'" : "status = 'active'";
-            const likeRows = this.db
-                .prepare(`SELECT id FROM memories
-           WHERE profile = ? AND ${statusClause} AND (${clauses.join(' OR ')})
-           ORDER BY updated_at DESC LIMIT ?`)
-                .all(...params);
-            likeRows.forEach((r, idx) => {
-                likeRanks.set(r.id, idx + 1);
-            });
-        }
-        // Collect candidate rows (lexical union + bounded active pool for cross-language semantic arm)
-        const candidateIds = new Set([
-            ...unicodeRanks.keys(),
-            ...trigramRanks.keys(),
-            ...cjkGramRanks.keys(),
-            ...likeRanks.keys(),
-        ]);
-        const rowsById = new Map();
-        if (candidateIds.size > 0) {
-            const ids = [...candidateIds];
-            const placeholders = ids.map(() => '?').join(',');
-            const fetched = this.db
-                .prepare(`SELECT * FROM memories WHERE id IN (${placeholders})`)
-                .all(...ids);
-            for (const row of fetched)
-                rowsById.set(row.id, row);
-        }
-        // Add bounded scoped pool so pure cross-language semantic queries (Arm 4) can still recall
-        const semanticLimit = candidateIds.size >= limit * 2 ? 80 : 300;
-        const statusClause = includeHistory ? "status != 'trashed'" : "status = 'active'";
-        const semanticPool = this.db
-            .prepare(`SELECT * FROM memories
-         WHERE profile = ? AND ${statusClause} AND (scope = 'global' OR workspace_id = ?)
-         ORDER BY updated_at DESC LIMIT ?`)
-            .all(profile, workspaceId, semanticLimit);
-        for (const row of semanticPool) {
-            if (!rowsById.has(row.id))
-                rowsById.set(row.id, row);
-        }
-        const queryVec = await this.embedder.embed(query);
-        const { rrfK, lexicalWeight, trigramWeight, cjkGramWeight, semanticWeight, workspaceBoost, } = this.config.retrieval;
-        const results = [];
-        for (const row of rowsById.values()) {
-            if (row.profile !== profile)
-                continue;
-            if (!includeHistory && row.status !== 'active')
-                continue;
-            if (includeHistory && row.status === 'trashed')
-                continue;
-            if (!options.includePaused && row.status === 'active' && Boolean(row.paused))
-                continue;
-            if (!options.includeExpired && row.status === 'active' && row.expires_at != null && Number(row.expires_at) <= now)
-                continue;
-            // Scope, Persona & Per-Chat isolation
-            if (row.scope === 'workspace' && row.workspace_id !== workspaceId)
-                continue;
-            if (scopeFilter === 'global' && row.scope !== 'global')
-                continue;
-            if (scopeFilter === 'workspace' && row.scope !== 'workspace')
-                continue;
-            if (options.personaId && options.personaId !== 'all') {
-                const rowPersona = row.persona_id || 'all';
-                if (rowPersona !== 'all' && rowPersona !== options.personaId)
-                    continue;
-            }
-            if (options.onlySessionMemories && options.sessionId) {
-                if (row.source_session_id !== options.sessionId)
-                    continue;
-            }
-            else if (options.sessionId) {
-                if (Boolean(row.session_only) && row.source_session_id !== options.sessionId)
-                    continue;
-            }
-            else if (Boolean(row.session_only)) {
-                continue;
-            }
-            if (allowedTiers && !allowedTiers.has(row.tier))
-                continue;
-            if (allowedCategories && !allowedCategories.has(row.category))
-                continue;
-            const record = rowToRecord(row);
-            const effectiveConfidence = computeEffectiveConfidence(record, this.config.metabolism, now);
-            if (effectiveConfidence < minConfidence)
-                continue;
-            const uRank = unicodeRanks.get(row.id) ?? null;
-            const tRank = trigramRanks.get(row.id) ?? null;
-            const cRank = cjkGramRanks.get(row.id) ?? null;
-            const lRank = likeRanks.get(row.id) ?? null;
-            let rrfScore = 0;
-            if (uRank !== null)
-                rrfScore += lexicalWeight / (rrfK + uRank);
-            if (tRank !== null)
-                rrfScore += trigramWeight / (rrfK + tRank);
-            if (cRank !== null)
-                rrfScore += cjkGramWeight / (rrfK + cRank);
-            if (lRank !== null)
-                rrfScore += 0.65 / (rrfK + lRank);
-            const docVec = deserializeEmbedding(row.embedding);
-            const semanticScore = Math.max(0, cosineSimilarity(queryVec, docVec));
-            // Skip entries that matched neither lexical arms nor meaningful semantic similarity
-            if (rrfScore === 0 && semanticScore < 0.22)
-                continue;
-            const scopeBoost = row.scope === 'workspace' && row.workspace_id === workspaceId ? workspaceBoost : 1.0;
-            const combinedBase = rrfScore + semanticWeight * semanticScore;
-            const finalScore = combinedBase * effectiveConfidence * scopeBoost * (0.85 + 0.15 * row.importance);
-            results.push({
-                record,
-                score: Number(finalScore.toFixed(6)),
-                breakdown: {
-                    unicodeRank: uRank,
-                    trigramRank: tRank,
-                    cjkGramRank: cRank,
-                    likeRank: lRank,
-                    rrfScore: Number(rrfScore.toFixed(6)),
-                    semanticScore: Number(semanticScore.toFixed(4)),
-                    effectiveConfidence: Number(effectiveConfidence.toFixed(4)),
-                    scopeBoost,
-                },
-            });
-        }
-        results.sort((a, b) => b.score - a.score);
-        const topResults = results.slice(0, limit);
-        if (options.recordHits !== false && topResults.length > 0) {
-            this.runInTransaction(() => {
-                for (const item of topResults) {
-                    this.stmtRecordHit.run(now, item.record.id);
-                }
-                // Strengthen associative co-recall link between top-2 results
-                if (topResults.length >= 2) {
-                    this.linkMemories(topResults[0].record.id, topResults[1].record.id, 0.4, now);
-                }
-            });
-        }
-        return topResults;
+        return executeHybridSearch({
+            db: this.db,
+            config: this.config,
+            embedder: this.embedder,
+            stmtSearchUnicode: this.stmtSearchUnicode,
+            stmtSearchTrigram: this.stmtSearchTrigram,
+            stmtSearchCjk: this.stmtSearchCjk,
+            stmtRecordHit: this.stmtRecordHit,
+            runInTransaction: fn => this.runInTransaction(fn),
+            linkMemories: (a, b, w, n) => this.linkMemories(a, b, w, n),
+        }, options);
     }
     /** Soft-delete a memory into the recycle bin. */
     trashMemory(id, reason = 'Deleted by user/agent', now = Date.now()) {
@@ -2442,232 +1922,27 @@ export class MemoryStore {
      */
     tidy(workspaceId, now = Date.now()) {
         this.assertOpen();
-        const start = Date.now();
-        let merged = 0;
-        this.runInTransaction(() => {
-            const where = workspaceId
-                ? "profile = ? AND status = 'active' AND (scope = 'global' OR workspace_id = ?)"
-                : "profile = ? AND status = 'active'";
-            const params = workspaceId ? [this.config.profile, workspaceId] : [this.config.profile];
-            const rawRows = this.db
-                .prepare(`SELECT * FROM memories WHERE ${where} ORDER BY importance DESC, confidence DESC, updated_at DESC LIMIT 600`)
-                .all(...params);
-            const prepared = rawRows.map(r => {
-                const text = `${r.title}\n${r.pitfall_trigger ?? ''}\n${r.pitfall_fix ?? ''}\n${r.content}`;
-                const cleanText = stripBoilerplateForDedup(`${r.title}\n${r.content}`);
-                const shingles = extractSimilarityShingles(cleanText || text);
-                return {
-                    row: r,
-                    vec: deserializeEmbedding(r.embedding),
-                    text,
-                    richness: shingles.size,
-                    shingles,
-                    concepts: extractCanonicalConcepts(text),
-                    tags: rowToRecord(r).tags,
-                };
-            });
-            // Sort by tier priority first, then semantic richness so higher-tier/complete entries survive
-            prepared.sort((a, b) => {
-                const rankDiff = tierRank(b.row.tier) - tierRank(a.row.tier);
-                if (rankDiff !== 0)
-                    return rankDiff;
-                if (b.richness !== a.richness)
-                    return b.richness - a.richness;
-                if (b.row.importance !== a.row.importance)
-                    return b.row.importance - a.row.importance;
-                if (b.row.confidence !== a.row.confidence)
-                    return b.row.confidence - a.row.confidence;
-                return b.row.updated_at - a.row.updated_at;
-            });
-            // Build lightweight inverted bucket index per (persona, session_only) to avoid blind O(N^2) scans
-            const bucketToIndices = new Map();
-            const pushBucket = (key, idx) => {
-                let list = bucketToIndices.get(key);
-                if (!list) {
-                    list = [];
-                    bucketToIndices.set(key, list);
-                }
-                list.push(idx);
-            };
-            for (let idx = 0; idx < prepared.length; idx += 1) {
-                const entry = prepared[idx];
-                const partition = `${entry.row.persona_id || 'all'}|${entry.row.session_only ? 1 : 0}`;
-                let added = 0;
-                for (const s of entry.shingles) {
-                    pushBucket(`${partition}|s:${s}`, idx);
-                    added += 1;
-                    if (added >= 24)
-                        break;
-                }
-                for (const c of entry.concepts) {
-                    pushBucket(`${partition}|c:${c}`, idx);
-                }
-            }
-            const consumed = new Set();
-            const sameScopeThreshold = Math.min(this.config.metabolism.nearDuplicateThreshold, 0.72);
-            const crossScopeThreshold = 0.8;
-            for (let i = 0; i < prepared.length; i += 1) {
-                const keepEntry = prepared[i];
-                const keep = keepEntry.row;
-                if (consumed.has(keep.id))
-                    continue;
-                const partition = `${keep.persona_id || 'all'}|${keep.session_only ? 1 : 0}`;
-                const candidateSet = new Set();
-                let scannedShingles = 0;
-                for (const s of keepEntry.shingles) {
-                    const list = bucketToIndices.get(`${partition}|s:${s}`);
-                    if (list) {
-                        for (const j of list) {
-                            if (j > i)
-                                candidateSet.add(j);
-                        }
-                    }
-                    scannedShingles += 1;
-                    if (scannedShingles >= 24)
-                        break;
-                }
-                for (const c of keepEntry.concepts) {
-                    const list = bucketToIndices.get(`${partition}|c:${c}`);
-                    if (list) {
-                        for (const j of list) {
-                            if (j > i)
-                                candidateSet.add(j);
-                        }
-                    }
-                }
-                const candidates = [...candidateSet].sort((a, b) => a - b);
-                for (const j of candidates) {
-                    const dupEntry = prepared[j];
-                    const dup = dupEntry.row;
-                    if (consumed.has(dup.id))
-                        continue;
-                    if ((dup.persona_id || 'all') !== (keep.persona_id || 'all'))
-                        continue;
-                    if (Boolean(dup.session_only) !== Boolean(keep.session_only))
-                        continue;
-                    if (Boolean(dup.session_only) && dup.source_session_id !== keep.source_session_id)
-                        continue;
-                    const sameScope = dup.scope === keep.scope && dup.workspace_id === keep.workspace_id;
-                    const canAbsorbIntoGlobal = keep.scope === 'global' && dup.scope === 'workspace';
-                    if (!sameScope && !canAbsorbIntoGlobal)
-                        continue;
-                    const sim = computeDuplicateSimilarity(keepEntry.text, dupEntry.text, keepEntry.vec, dupEntry.vec);
-                    if (keep.topic_key && dup.topic_key && keep.topic_key !== dup.topic_key && sim < 0.88)
-                        continue;
-                    const required = sameScope ? sameScopeThreshold : crossScopeThreshold;
-                    if (sim >= required) {
-                        consumed.add(dup.id);
-                        const mergedTags = mergeTags(keepEntry.tags, dupEntry.tags);
-                        const newConf = reinforceConfidence(keep.confidence, dup.confidence);
-                        const useDup = dupEntry.richness > keepEntry.richness;
-                        const nextTitle = useDup ? dup.title : keep.title;
-                        const nextContent = useDup ? dup.content : keep.content;
-                        const nextSummary = useDup ? dup.summary : keep.summary;
-                        const nextGrams = buildCjkGrams(`${nextTitle}\n${nextSummary}\n${nextContent}\n${mergedTags.join(' ')}`);
-                        this.db
-                            .prepare(`UPDATE memories
-                 SET title = ?, content = ?, summary = ?, cjk_grams = ?,
-                     confidence = ?, tags_json = ?, hit_count = hit_count + ?, updated_at = ?
-                 WHERE id = ?`)
-                            .run(nextTitle, nextContent, nextSummary, nextGrams, newConf, JSON.stringify(mergedTags), dup.hit_count + 1, now, keep.id);
-                        keepEntry.tags = mergedTags;
-                        if (useDup) {
-                            keepEntry.text = dupEntry.text;
-                            keepEntry.richness = dupEntry.richness;
-                            keepEntry.vec = dupEntry.vec;
-                        }
-                        this.indexFts({
-                            id: keep.id,
-                            title: nextTitle,
-                            summary: nextSummary,
-                            content: nextContent,
-                            tags: mergedTags,
-                            cjkGrams: nextGrams,
-                        });
-                        this.db
-                            .prepare("UPDATE memories SET status = 'trashed', trashed_at = ?, updated_at = ?, change_reason = ? WHERE id = ?")
-                            .run(now, now, `Merged into duplicate ${keep.id}`, dup.id);
-                        this.removeFts(dup.id);
-                        this.logRevision({
-                            memoryId: dup.id,
-                            action: 'merge',
-                            prevStatus: 'active',
-                            nextStatus: 'trashed',
-                            relatedMemoryId: keep.id,
-                            reason: 'Merged during one-click tidy',
-                            now,
-                        });
-                        merged += 1;
-                    }
-                }
-            }
-            if (merged > 0)
-                this.bumpMutation();
-        });
-        const maint = this.runMaintenance(now);
-        return {
-            merged,
-            archived: maint.archived,
-            purged: maint.purged,
-            durationMs: Date.now() - start,
-        };
+        return executeBucketedTidy({
+            db: this.db,
+            config: this.config,
+            runInTransaction: fn => this.runInTransaction(fn),
+            indexFts: r => this.indexFts(r),
+            removeFts: id => this.removeFts(id),
+            logRevision: p => this.logRevision(p),
+            bumpMutation: () => this.bumpMutation(),
+        }, workspaceId, now);
     }
-    /**
-     * Run periodic metabolism maintenance:
-     * - Archive stale L2/L1 memories whose effective confidence decayed below autoArchiveThreshold
-     * - Physically purge trashed memories older than recycleBinRetentionDays
-     */
     runMaintenance(now = Date.now()) {
         this.assertOpen();
-        const start = Date.now();
-        let evaluated = 0;
-        let archived = 0;
-        let purged = 0;
-        this.runInTransaction(() => {
-            const activeRows = this.db
-                .prepare("SELECT * FROM memories WHERE status = 'active' AND tier != 'L0'")
-                .all();
-            evaluated = activeRows.length;
-            for (const row of activeRows) {
-                const record = rowToRecord(row);
-                const isExpired = record.expiresAt != null && record.expiresAt <= now;
-                if (isExpired || shouldAutoArchive(record, this.config.metabolism, now)) {
-                    const reason = isExpired ? 'Expired temporary memory' : 'Auto-archived due to confidence decay';
-                    this.db
-                        .prepare("UPDATE memories SET status = 'trashed', trashed_at = ?, updated_at = ?, change_reason = ? WHERE id = ?")
-                        .run(now, now, reason, record.id);
-                    this.removeFts(record.id);
-                    this.logRevision({
-                        memoryId: record.id,
-                        action: 'archive',
-                        prevStatus: 'active',
-                        nextStatus: 'trashed',
-                        reason,
-                        now,
-                    });
-                    archived += 1;
-                }
-            }
-            const trashedRows = this.db
-                .prepare("SELECT * FROM memories WHERE status = 'trashed'")
-                .all();
-            for (const row of trashedRows) {
-                const record = rowToRecord(row);
-                if (shouldPurgeTrashed(record, this.config.metabolism, now)) {
-                    this.db.prepare('DELETE FROM memories WHERE id = ?').run(record.id);
-                    this.removeFts(record.id);
-                    purged += 1;
-                }
-            }
-            if (archived > 0 || purged > 0)
-                this.bumpMutation();
-        });
-        return {
-            evaluated,
-            archived,
-            purged,
-            durationMs: Date.now() - start,
-        };
+        return executeMaintenance({
+            db: this.db,
+            config: this.config,
+            runInTransaction: fn => this.runInTransaction(fn),
+            indexFts: r => this.indexFts(r),
+            removeFts: id => this.removeFts(id),
+            logRevision: p => this.logRevision(p),
+            bumpMutation: () => this.bumpMutation(),
+        }, now);
     }
     /** Update timestamps for a record (primarily used for deterministic decay testing & migration). */
     touchTimestamps(id, timestamps) {
@@ -2727,141 +2002,145 @@ export class MemoryStore {
             dbPath: this.dbPath,
         };
     }
+    /** Merge all memories and sessions from an old workspace ID into an existing target workspace. */
+    mergeWorkspace(fromWorkspaceId, toWorkspaceId, now = Date.now()) {
+        this.assertOpen();
+        const fromId = fromWorkspaceId.trim();
+        const toId = toWorkspaceId.trim();
+        if (!fromId || !toId || fromId === 'global' || toId === 'global' || fromId === toId) {
+            throw new Error('Cannot merge workspace: please provide two distinct non-global workspace IDs');
+        }
+        const targetRow = this.db
+            .prepare('SELECT folder_name FROM workspaces WHERE workspace_id = ?')
+            .get(toId);
+        if (!targetRow) {
+            throw new Error(`Target workspace "${toId}" not found`);
+        }
+        let movedMemories = 0;
+        let movedSessions = 0;
+        this.runInTransaction(() => {
+            const memRes = this.db
+                .prepare('UPDATE memories SET workspace_id = ?, updated_at = ? WHERE workspace_id = ?')
+                .run(toId, now, fromId);
+            movedMemories = Number(memRes.changes ?? 0);
+            const sessRes = this.db
+                .prepare('UPDATE sessions SET workspace_id = ? WHERE workspace_id = ?')
+                .run(toId, fromId);
+            movedSessions = Number(sessRes.changes ?? 0);
+            this.db.prepare('DELETE FROM workspaces WHERE workspace_id = ?').run(fromId);
+            this.bumpMutation();
+        });
+        this.logActivity({
+            kind: 'updated',
+            title: targetRow.folder_name,
+            detailZh: `合并工作区：已将 ${movedMemories} 条记忆迁移至「${targetRow.folder_name}」`,
+            detailEn: `Merged workspace: moved ${movedMemories} item(s) to "${targetRow.folder_name}"`,
+        }, now);
+        return { movedMemories, movedSessions };
+    }
+    /**
+     * Incrementally reindex active memory embeddings when provider/model/dimensions change.
+     */
+    async reindexEmbeddingsIfNeeded(batchSize = 80) {
+        if (this.closed)
+            return { reindexed: 0, skipped: 0 };
+        const sig = `${this.config.embedding.provider}:${this.config.embedding.model ?? 'local'}:${this.embedder.dimensions}`;
+        const expectedBytes = this.embedder.dimensions * 4;
+        const prevSig = this.getSetting('embedding_signature');
+        const rows = prevSig && prevSig !== sig
+            ? this.db
+                .prepare("SELECT id, title, summary, content, pitfall_trigger, pitfall_fix, tags_json FROM memories WHERE status = 'active'")
+                .all()
+            : this.db
+                .prepare("SELECT id, title, summary, content, pitfall_trigger, pitfall_fix, tags_json FROM memories WHERE status = 'active' AND (embedding IS NULL OR length(embedding) != ?)")
+                .all(expectedBytes);
+        if (rows.length === 0) {
+            if (prevSig !== sig) {
+                this.setSetting('embedding_signature', sig);
+            }
+            return { reindexed: 0, skipped: 0 };
+        }
+        let reindexed = 0;
+        let skipped = 0;
+        const updateStmt = this.db.prepare('UPDATE memories SET embedding = ? WHERE id = ?');
+        const step = Math.max(10, Math.min(200, Math.floor(batchSize)));
+        for (let i = 0; i < rows.length; i += step) {
+            if (this.closed)
+                return { reindexed, skipped: skipped + (rows.length - i) };
+            const batch = rows.slice(i, i + step);
+            const updates = [];
+            for (const r of batch) {
+                let tags = [];
+                try {
+                    const parsed = JSON.parse(r.tags_json);
+                    if (Array.isArray(parsed))
+                        tags = parsed.filter((x) => typeof x === 'string');
+                }
+                catch {
+                    tags = [];
+                }
+                const combined = [
+                    r.title,
+                    r.summary,
+                    r.content,
+                    r.pitfall_trigger ?? '',
+                    r.pitfall_fix ?? '',
+                    tags.join(' '),
+                ]
+                    .filter(Boolean)
+                    .join('\n');
+                try {
+                    const vec = await this.embedder.embed(combined);
+                    if (this.closed)
+                        return { reindexed, skipped: skipped + (rows.length - i) };
+                    updates.push({ id: r.id, blob: serializeEmbedding(vec) });
+                }
+                catch {
+                    skipped += 1;
+                    return { reindexed, skipped: skipped + (rows.length - i - 1) };
+                }
+            }
+            if (updates.length > 0 && !this.closed) {
+                this.runInTransaction(() => {
+                    for (const u of updates) {
+                        updateStmt.run(u.blob, u.id);
+                    }
+                });
+                reindexed += updates.length;
+            }
+        }
+        if (!this.closed) {
+            this.setSetting('embedding_signature', sig);
+        }
+        return { reindexed, skipped };
+    }
     exportJson(workspaceId) {
         this.assertOpen();
-        const rawRows = workspaceId && workspaceId !== 'all'
-            ? this.db
-                .prepare(`SELECT * FROM memories
-               WHERE profile = ? AND status = 'active' AND (scope = 'global' OR workspace_id = ?)
-               ORDER BY updated_at DESC`)
-                .all(this.config.profile, workspaceId)
-            : this.db
-                .prepare(`SELECT * FROM memories
-               WHERE profile = ? AND status = 'active'
-               ORDER BY updated_at DESC`)
-                .all(this.config.profile);
-        const rows = rawRows.map(rowToRecord);
-        const idSet = new Set(rows.map(r => r.id));
-        const personaRows = this.db
-            .prepare('SELECT id, icon, name_zh, name_en, builtin, sort_order, created_at FROM personas WHERE builtin = 0 ORDER BY sort_order ASC, created_at ASC')
-            .all();
-        const personas = personaRows.map(p => ({
-            id: p.id,
-            icon: p.icon,
-            nameZh: p.name_zh,
-            nameEn: p.name_en,
-            builtin: false,
-            sortOrder: p.sort_order,
-            createdAt: p.created_at,
-        }));
-        const linkRows = this.db
-            .prepare('SELECT source_id, target_id, weight FROM memory_links WHERE source_id < target_id')
-            .all();
-        const links = linkRows
-            .filter(l => idSet.has(l.source_id) && idSet.has(l.target_id))
-            .map(l => ({
-            sourceId: l.source_id,
-            targetId: l.target_id,
-            weight: Number(l.weight),
-        }));
-        const workspaceRows = this.db
-            .prepare('SELECT workspace_id, folder_name, folder_path, last_seen_at FROM workspaces ORDER BY last_seen_at DESC')
-            .all();
-        const workspaces = workspaceRows
-            .filter(w => !isInternalDshDir(w.folder_path))
-            .filter(w => !workspaceId || workspaceId === 'all' || w.workspace_id === workspaceId)
-            .map(w => ({
-            workspaceId: w.workspace_id,
-            folderName: w.folder_name,
-            folderPath: w.folder_path,
-            lastSeenAt: Number(w.last_seen_at),
-        }));
-        return JSON.stringify({
-            format: 'dsh-memory-cortex/v2',
-            exportedAt: new Date().toISOString(),
-            profile: this.config.profile,
-            count: rows.length,
-            workspaces,
-            personas,
-            links,
-            memories: rows,
-        }, null, 2);
+        return executeExportJson({
+            db: this.db,
+            config: this.config,
+            embedder: this.embedder,
+            privacy: this.privacy,
+            listWorkspaces: () => this.listWorkspaces(),
+            runInTransaction: fn => this.runInTransaction(fn),
+            upsertMemoryWithEmbedding: (inp, vec, n) => this.upsertMemoryWithEmbedding(inp, vec, n),
+            linkMemories: (a, b, w, n) => this.linkMemories(a, b, w, n),
+            bumpMutation: () => this.bumpMutation(),
+        }, workspaceId);
     }
     async importJson(jsonText) {
         this.assertOpen();
-        const parsed = JSON.parse(jsonText);
-        if (!Array.isArray(parsed.memories)) {
-            throw new Error('Invalid memory export JSON: missing "memories" array');
-        }
-        let restoredMeta = false;
-        if (Array.isArray(parsed.workspaces) && parsed.workspaces.length > 0) {
-            const insertWs = this.db.prepare(`INSERT OR IGNORE INTO workspaces (workspace_id, folder_name, folder_path, last_seen_at)
-         VALUES (?, ?, ?, ?)`);
-            for (const w of parsed.workspaces) {
-                if (!w || typeof w.workspaceId !== 'string' || !w.workspaceId.trim() || w.workspaceId === 'global') {
-                    continue;
-                }
-                const folderPath = typeof w.folderPath === 'string' ? w.folderPath.trim() : '';
-                if (!folderPath || isInternalDshDir(folderPath))
-                    continue;
-                const folderName = typeof w.folderName === 'string' && w.folderName.trim() ? w.folderName.trim() : basename(folderPath);
-                insertWs.run(w.workspaceId.trim(), folderName, folderPath, typeof w.lastSeenAt === 'number' ? w.lastSeenAt : Date.now());
-                restoredMeta = true;
-            }
-        }
-        if (Array.isArray(parsed.personas) && parsed.personas.length > 0) {
-            const insertPersona = this.db.prepare(`INSERT OR IGNORE INTO personas (id, icon, name_zh, name_en, builtin, sort_order, created_at)
-         VALUES (?, ?, ?, ?, 0, ?, ?)`);
-            for (const p of parsed.personas) {
-                if (!p || typeof p.id !== 'string' || !p.id.trim() || typeof p.nameZh !== 'string' || !p.nameZh.trim()) {
-                    continue;
-                }
-                insertPersona.run(p.id.trim(), typeof p.icon === 'string' ? p.icon : '', p.nameZh.trim(), typeof p.nameEn === 'string' && p.nameEn.trim() ? p.nameEn.trim() : p.nameZh.trim(), typeof p.sortOrder === 'number' ? p.sortOrder : 100, typeof p.createdAt === 'number' ? p.createdAt : Date.now());
-                restoredMeta = true;
-            }
-        }
-        let imported = 0;
-        let skipped = 0;
-        const idMap = new Map();
-        const metaUpdateStmt = this.db.prepare('UPDATE memories SET prevented_count = MAX(prevented_count, ?), hit_count = MAX(hit_count, ?), paused = ? WHERE id = ?');
-        for (const item of parsed.memories) {
-            if (!item || typeof item.title !== 'string' || typeof item.content !== 'string') {
-                skipped += 1;
-                continue;
-            }
-            const res = await this.upsertMemory({
-                ...item,
-                skipConflictCheck: true,
-            });
-            if (typeof item.id === 'string' && item.id.trim()) {
-                idMap.set(item.id.trim(), res.record.id);
-            }
-            if ((typeof item.preventedCount === 'number' && item.preventedCount > 0) ||
-                (typeof item.hitCount === 'number' && item.hitCount > 0) ||
-                item.paused === true) {
-                metaUpdateStmt.run(Math.max(0, Math.round(item.preventedCount ?? 0)), Math.max(0, Math.round(item.hitCount ?? 0)), item.paused ? 1 : 0, res.record.id);
-            }
-            imported += 1;
-        }
-        if (Array.isArray(parsed.links) && parsed.links.length > 0) {
-            this.runInTransaction(() => {
-                for (const l of parsed.links) {
-                    if (!l || typeof l.sourceId !== 'string' || typeof l.targetId !== 'string')
-                        continue;
-                    const src = idMap.get(l.sourceId) ?? l.sourceId;
-                    const dst = idMap.get(l.targetId) ?? l.targetId;
-                    if (src === dst)
-                        continue;
-                    const weight = typeof l.weight === 'number' && Number.isFinite(l.weight) ? Math.max(0.1, l.weight) : 1.0;
-                    this.linkMemories(src, dst, weight);
-                    restoredMeta = true;
-                }
-            });
-        }
-        if (imported > 0 || restoredMeta) {
-            this.bumpMutation();
-        }
-        return { imported, skipped };
+        return executeImportJson({
+            db: this.db,
+            config: this.config,
+            embedder: this.embedder,
+            privacy: this.privacy,
+            listWorkspaces: () => this.listWorkspaces(),
+            runInTransaction: fn => this.runInTransaction(fn),
+            upsertMemoryWithEmbedding: (inp, vec, n) => this.upsertMemoryWithEmbedding(inp, vec, n),
+            linkMemories: (a, b, w, n) => this.linkMemories(a, b, w, n),
+            bumpMutation: () => this.bumpMutation(),
+        }, jsonText);
     }
     close() {
         if (this.closed)

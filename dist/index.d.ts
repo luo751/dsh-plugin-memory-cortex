@@ -51,6 +51,15 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     registerWorkspace(cwd: string): string;
     resolveWorkspaceId(cwd?: string): string;
     listWorkspaces(): WorkspaceFolderInfo[];
+    mergeWorkspace(fromWorkspaceId: string, toWorkspaceId: string): {
+        movedMemories: number;
+        movedSessions: number;
+    };
+    reindexEmbeddings(): Promise<{
+        reindexed: number;
+        skipped: number;
+    }>;
+    trackBackgroundTask(task: Promise<unknown>): void;
     registerSession(input: {
         sessionId: string;
         workspaceId?: string;

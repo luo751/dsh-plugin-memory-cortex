@@ -333,6 +333,17 @@ export class MemoryCortexService {
     listWorkspaces() {
         return this.store.listWorkspaces();
     }
+    mergeWorkspace(fromWorkspaceId, toWorkspaceId) {
+        return this.store.mergeWorkspace(fromWorkspaceId, toWorkspaceId);
+    }
+    async reindexEmbeddings() {
+        return this.store.reindexEmbeddingsIfNeeded();
+    }
+    trackBackgroundTask(task) {
+        const wrapped = task.then(() => undefined).catch(() => undefined);
+        this.backgroundTasks.add(wrapped);
+        void wrapped.finally(() => this.backgroundTasks.delete(wrapped));
+    }
     registerSession(input) {
         return this.store.upsertSession({
             sessionId: input.sessionId,
@@ -853,6 +864,8 @@ export async function apply(ctx, rawConfig) {
     service.setHostModelDiscoverer(() => discoverHostModels(ctx, observedRoutes, service.getSmartModel(), service.getLlmUsage(1).byModel.map(m => ({ provider: m.provider, model: m.model }))));
     // 1. Provide `ctx.memoryCortex` service (Cordis reverses on dispose)
     ctx.provide('memoryCortex', service);
+    // 1b. Non-blocking background embedding reindex when provider/model/dimensions change
+    service.trackBackgroundTask(service.reindexEmbeddings());
     // 2. Register reversible service lifecycle cleanup (LIFO teardown: stop timer -> drain async tasks -> close SQLite)
     let maintenanceTimer = null;
     if (config.metabolism.maintenanceIntervalMs > 0) {

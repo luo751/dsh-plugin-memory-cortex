@@ -1,0 +1,497 @@
+import { randomBytes } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import type {
+  MemoryCategory,
+  MemoryRecord,
+  MemoryRevision,
+  MemoryScope,
+  MemoryStatus,
+  MemoryTier,
+  RevisionAction,
+} from '../types.js'
+
+export interface RawMemoryRow {
+  id: string
+  tier: MemoryTier
+  category: MemoryCategory
+  scope: MemoryScope
+  workspace_id: string
+  profile: string
+  persona_id: string | null
+  topic_key: string | null
+  title: string
+  content: string
+  summary: string
+  pitfall_trigger: string | null
+  pitfall_fix: string | null
+  prevented_count: number | null
+  tags_json: string
+  cjk_grams: string
+  fingerprint: string
+  embedding: Uint8Array | null
+  confidence: number
+  importance: number
+  hit_count: number
+  revision: number
+  status: MemoryStatus
+  supersedes_id: string | null
+  superseded_by: string | null
+  change_reason: string | null
+  source_session_id: string | null
+  session_only?: number | null
+  paused?: number | null
+  redaction_count: number
+  created_at: number
+  updated_at: number
+  last_accessed_at: number
+  trashed_at: number | null
+  expires_at?: number | null
+}
+
+export interface RawRevisionRow {
+  id: number
+  memory_id: string
+  action: RevisionAction
+  prev_status: MemoryStatus | null
+  next_status: MemoryStatus
+  related_memory_id: string | null
+  reason: string | null
+  created_at: number
+}
+
+export function generateMemoryId(): string {
+  const ts = Date.now().toString(36)
+  const rand = randomBytes(4).toString('hex')
+  return `mem_${ts}_${rand}`
+}
+
+export function rowToRecord(row: RawMemoryRow): MemoryRecord {
+  let tags: string[] = []
+  try {
+    const parsed = JSON.parse(row.tags_json) as unknown
+    if (Array.isArray(parsed)) tags = parsed.filter((x): x is string => typeof x === 'string')
+  } catch {
+    tags = []
+  }
+  return {
+    id: row.id,
+    tier: row.tier,
+    category: row.category,
+    scope: row.scope,
+    workspaceId: row.workspace_id,
+    profile: row.profile,
+    personaId: row.persona_id || 'all',
+    topicKey: row.topic_key,
+    title: row.title,
+    content: row.content,
+    summary: row.summary,
+    pitfallTrigger: row.pitfall_trigger ?? null,
+    pitfallFix: row.pitfall_fix ?? null,
+    preventedCount: Number(row.prevented_count ?? 0),
+    tags,
+    fingerprint: row.fingerprint,
+    confidence: row.confidence,
+    importance: row.importance,
+    hitCount: row.hit_count,
+    revision: row.revision,
+    status: row.status,
+    supersedesId: row.supersedes_id,
+    supersededBy: row.superseded_by,
+    changeReason: row.change_reason,
+    sourceSessionId: row.source_session_id,
+    sessionOnly: Boolean(row.session_only),
+    paused: Boolean(row.paused),
+    redactionCount: row.redaction_count,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastAccessedAt: row.last_accessed_at,
+    trashedAt: row.trashed_at,
+    expiresAt: row.expires_at != null ? Number(row.expires_at) : null,
+  }
+}
+
+export function rowToRevision(row: RawRevisionRow): MemoryRevision {
+  return {
+    id: row.id,
+    memoryId: row.memory_id,
+    action: row.action,
+    prevStatus: row.prev_status,
+    nextStatus: row.next_status,
+    relatedMemoryId: row.related_memory_id,
+    reason: row.reason,
+    createdAt: row.created_at,
+  }
+}
+
+export function buildAutoSummary(title: string, content: string): string {
+  void title
+  const clean = content.replace(/\s+/g, ' ').trim()
+  if (clean.length <= 160) return clean
+  return `${clean.slice(0, 157)}…`
+}
+
+export function tierRank(tier: MemoryTier): number {
+  if (tier === 'L0') return 3
+  if (tier === 'L1') return 2
+  return 1
+}
+
+export function isInternalDshDir(folderPath: string): boolean {
+  const norm = folderPath.replace(/\\/g, '/').toLowerCase()
+  if (norm.includes('/.dsh/profiles/')) return true
+  const dshHome = process.env['DSH_HOME']?.trim()
+  if (dshHome) {
+    const homeNorm = dshHome.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')
+    if (norm.startsWith(`${homeNorm}/profiles/`)) return true
+  }
+  return false
+}
+
+export function initStoreSchema(db: DatabaseSync, dbPath: string): void {
+  if (dbPath !== ':memory:') {
+    db.exec('PRAGMA journal_mode = WAL;')
+  }
+  db.exec(`
+    PRAGMA synchronous = NORMAL;
+    PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 3000;
+    PRAGMA temp_store = MEMORY;
+    PRAGMA cache_size = -8000;
+
+    CREATE TABLE IF NOT EXISTS memories (
+      id TEXT PRIMARY KEY,
+      tier TEXT NOT NULL CHECK (tier IN ('L0', 'L1', 'L2')),
+      category TEXT NOT NULL,
+      scope TEXT NOT NULL CHECK (scope IN ('global', 'workspace')),
+      workspace_id TEXT NOT NULL,
+      profile TEXT NOT NULL,
+      topic_key TEXT,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      cjk_grams TEXT NOT NULL DEFAULT '',
+      fingerprint TEXT NOT NULL,
+      embedding BLOB,
+      confidence REAL NOT NULL DEFAULT 0.8,
+      importance REAL NOT NULL DEFAULT 1.0,
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      revision INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'trashed')),
+      supersedes_id TEXT,
+      superseded_by TEXT,
+      change_reason TEXT,
+      source_session_id TEXT,
+      redaction_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      last_accessed_at INTEGER NOT NULL,
+      trashed_at INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_memories_scope_active
+      ON memories (profile, status, scope, workspace_id, tier);
+    CREATE INDEX IF NOT EXISTS idx_memories_topic
+      ON memories (profile, status, scope, workspace_id, topic_key);
+    CREATE INDEX IF NOT EXISTS idx_memories_fingerprint
+      ON memories (profile, status, scope, workspace_id, fingerprint);
+
+    CREATE TABLE IF NOT EXISTS memory_revisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      memory_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      prev_status TEXT,
+      next_status TEXT NOT NULL,
+      related_memory_id TEXT,
+      reason TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_revisions_memory_id
+      ON memory_revisions (memory_id, id DESC);
+
+    CREATE TABLE IF NOT EXISTS workspaces (
+      workspace_id TEXT PRIMARY KEY,
+      folder_name TEXT NOT NULL,
+      folder_path TEXT NOT NULL,
+      last_seen_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings_kv (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS personas (
+      id TEXT PRIMARY KEY,
+      icon TEXT NOT NULL,
+      name_zh TEXT NOT NULL,
+      name_en TEXT NOT NULL,
+      builtin INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 100,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS habit_signals (
+      profile TEXT NOT NULL,
+      habit_key TEXT NOT NULL,
+      count INTEGER NOT NULL DEFAULT 0,
+      title_zh TEXT NOT NULL,
+      title_en TEXT NOT NULL,
+      rule_zh TEXT NOT NULL,
+      rule_en TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'observing' CHECK (status IN ('observing', 'pending', 'accepted', 'dismissed')),
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (profile, habit_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS rule_conflicts (
+      id TEXT PRIMARY KEY,
+      profile TEXT NOT NULL,
+      left_memory_id TEXT NOT NULL,
+      right_memory_id TEXT NOT NULL,
+      topic_zh TEXT NOT NULL,
+      topic_en TEXT NOT NULL,
+      reason_zh TEXT NOT NULL,
+      reason_en TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved_left', 'resolved_right', 'dismissed')),
+      created_at INTEGER NOT NULL,
+      resolved_at INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_conflicts_pending
+      ON rule_conflicts (profile, status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS pending_reviews (
+      id TEXT PRIMARY KEY,
+      profile TEXT NOT NULL DEFAULT 'default',
+      workspace_id TEXT NOT NULL DEFAULT 'global',
+      tier TEXT NOT NULL DEFAULT 'L2',
+      category TEXT NOT NULL DEFAULT 'experience',
+      scope TEXT NOT NULL DEFAULT 'workspace',
+      persona_id TEXT NOT NULL DEFAULT 'all',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      pitfall_trigger TEXT,
+      pitfall_fix TEXT,
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      confidence REAL NOT NULL DEFAULT 0.78,
+      source_session_id TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pending_reviews_profile
+      ON pending_reviews (profile, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      session_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL DEFAULT 'global',
+      title TEXT NOT NULL,
+      memory_paused INTEGER NOT NULL DEFAULT 0,
+      persona_override TEXT,
+      last_seen_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_workspace
+      ON sessions (workspace_id, last_seen_at DESC);
+
+    CREATE TABLE IF NOT EXISTS activity_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      detail_zh TEXT NOT NULL,
+      detail_en TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_activity_created
+      ON activity_log (created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS llm_usage_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      purpose TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      input_tokens INTEGER NOT NULL,
+      output_tokens INTEGER NOT NULL,
+      total_tokens INTEGER NOT NULL,
+      estimated INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_created
+      ON llm_usage_log (created_at DESC);
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS fts_unicode USING fts5(
+      memory_id UNINDEXED,
+      title,
+      summary,
+      content,
+      tags,
+      tokenize = 'unicode61'
+    );
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS fts_trigram USING fts5(
+      memory_id UNINDEXED,
+      title,
+      summary,
+      content,
+      tags,
+      tokenize = 'trigram'
+    );
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS fts_cjk_gram USING fts5(
+      memory_id UNINDEXED,
+      title_grams,
+      body_grams,
+      tags,
+      tokenize = 'unicode61'
+    );
+  `)
+}
+
+/** Idempotently migrate legacy v1 databases without data loss. */
+export function migrateStoreSchema(db: DatabaseSync): void {
+  const columns = db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+  const colSet = new Set(columns.map(c => c.name))
+
+  if (!colSet.has('persona_id')) {
+    db.exec("ALTER TABLE memories ADD COLUMN persona_id TEXT NOT NULL DEFAULT 'all';")
+  }
+  if (!colSet.has('session_only')) {
+    db.exec('ALTER TABLE memories ADD COLUMN session_only INTEGER NOT NULL DEFAULT 0;')
+  }
+  if (!colSet.has('paused')) {
+    db.exec('ALTER TABLE memories ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;')
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_memories_session
+      ON memories (profile, status, session_only, source_session_id);
+  `)
+  const sessCols = db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
+  const sessColSet = new Set(sessCols.map(c => c.name))
+  if (!sessColSet.has('archived')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;')
+  }
+  if (!sessColSet.has('sort_order')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;')
+  }
+  if (!sessColSet.has('summary')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN summary TEXT;')
+  }
+  if (!colSet.has('pitfall_trigger')) {
+    db.exec('ALTER TABLE memories ADD COLUMN pitfall_trigger TEXT;')
+  }
+  if (!colSet.has('pitfall_fix')) {
+    db.exec('ALTER TABLE memories ADD COLUMN pitfall_fix TEXT;')
+  }
+  if (!colSet.has('prevented_count')) {
+    db.exec('ALTER TABLE memories ADD COLUMN prevented_count INTEGER NOT NULL DEFAULT 0;')
+  }
+  if (!colSet.has('expires_at')) {
+    db.exec('ALTER TABLE memories ADD COLUMN expires_at INTEGER;')
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_memories_persona
+      ON memories (profile, status, persona_id, tier);
+    CREATE INDEX IF NOT EXISTS idx_memories_dedup
+      ON memories (profile, status, persona_id, session_only, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_expires
+      ON memories (status, expires_at);
+    CREATE TABLE IF NOT EXISTS memory_links (
+      source_id TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      weight REAL NOT NULL DEFAULT 1.0,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (source_id, target_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_links_source
+      ON memory_links (source_id, weight DESC);
+  `)
+
+  const now = Date.now()
+  const seedPersona = db.prepare(
+    `INSERT OR IGNORE INTO personas (id, icon, name_zh, name_en, builtin, sort_order, created_at)
+     VALUES (?, ?, ?, ?, 1, ?, ?)`,
+  )
+  seedPersona.run('general', '', '默认配置', 'Default', 10, now)
+  db
+    .prepare(
+      "UPDATE personas SET icon = '', name_zh = '默认配置', name_en = 'Default' WHERE id = 'general' AND (name_zh = '日常通用' OR name_en = 'Everyday')",
+    )
+    .run()
+
+  const migratedRow = db
+    .prepare("SELECT value_json FROM settings_kv WHERE key = 'migrated_config_v110'")
+    .get() as { value_json: string } | undefined
+  if (!migratedRow) {
+    db.exec(
+      "UPDATE memories SET persona_id = 'general' WHERE persona_id = 'all' OR persona_id IS NULL OR persona_id = '';",
+    )
+    for (const legacyId of ['work', 'casual']) {
+      const memRef = db
+        .prepare('SELECT COUNT(*) AS cnt FROM memories WHERE persona_id = ?')
+        .get(legacyId) as { cnt: number }
+      const sessRef = db
+        .prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE persona_override = ?')
+        .get(legacyId) as { cnt: number }
+      if (Number(memRef.cnt) === 0 && Number(sessRef.cnt) === 0) {
+        db.prepare('DELETE FROM personas WHERE id = ? AND builtin = 1').run(legacyId)
+      }
+    }
+    const activeRow = db
+      .prepare("SELECT value_json FROM settings_kv WHERE key = 'active_persona'")
+      .get() as { value_json: string } | undefined
+    if (activeRow) {
+      try {
+        const activeId = JSON.parse(activeRow.value_json) as string
+        const stillExists = db.prepare('SELECT id FROM personas WHERE id = ?').get(activeId)
+        if (!stillExists) {
+          db
+            .prepare(
+              "INSERT INTO settings_kv (key, value_json, updated_at) VALUES ('active_persona', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            )
+            .run(JSON.stringify('general'), now)
+        }
+      } catch {
+        // ignore
+      }
+    }
+    db
+      .prepare(
+        "INSERT INTO settings_kv (key, value_json, updated_at) VALUES ('migrated_config_v110', 'true', ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+      )
+      .run(now)
+  }
+
+  const wsRows = db
+    .prepare(
+      'SELECT workspace_id, folder_name, folder_path, last_seen_at FROM workspaces ORDER BY last_seen_at DESC',
+    )
+    .all() as Array<{
+    workspace_id: string
+    folder_name: string
+    folder_path: string
+    last_seen_at: number
+  }>
+  const realRows = wsRows.filter(r => !isInternalDshDir(r.folder_path))
+  const targetWs =
+    realRows.find(r => r.folder_name.toLowerCase() === 'default-workspace') ?? realRows[0] ?? null
+  const moveToTargetStmt = db.prepare('UPDATE memories SET workspace_id = ? WHERE workspace_id = ?')
+  const moveToGlobalStmt = db.prepare(
+    "UPDATE memories SET scope = 'global', workspace_id = 'global' WHERE workspace_id = ?",
+  )
+  const deleteWsStmt = db.prepare('DELETE FROM workspaces WHERE workspace_id = ?')
+  for (const row of wsRows) {
+    if (isInternalDshDir(row.folder_path)) {
+      if (targetWs) {
+        moveToTargetStmt.run(targetWs.workspace_id, row.workspace_id)
+      } else {
+        moveToGlobalStmt.run(row.workspace_id)
+      }
+      deleteWsStmt.run(row.workspace_id)
+    }
+  }
+}

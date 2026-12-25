@@ -424,6 +424,20 @@ export class MemoryCortexService implements MemoryCortexApi {
     return this.store.listWorkspaces()
   }
 
+  mergeWorkspace(fromWorkspaceId: string, toWorkspaceId: string): { movedMemories: number; movedSessions: number } {
+    return this.store.mergeWorkspace(fromWorkspaceId, toWorkspaceId)
+  }
+
+  async reindexEmbeddings(): Promise<{ reindexed: number; skipped: number }> {
+    return this.store.reindexEmbeddingsIfNeeded()
+  }
+
+  trackBackgroundTask(task: Promise<unknown>): void {
+    const wrapped = task.then(() => undefined).catch(() => undefined)
+    this.backgroundTasks.add(wrapped)
+    void wrapped.finally(() => this.backgroundTasks.delete(wrapped))
+  }
+
   registerSession(input: {
     sessionId: string
     workspaceId?: string
@@ -1112,6 +1126,9 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
 
   // 1. Provide `ctx.memoryCortex` service (Cordis reverses on dispose)
   ctx.provide('memoryCortex', service)
+
+  // 1b. Non-blocking background embedding reindex when provider/model/dimensions change
+  service.trackBackgroundTask(service.reindexEmbeddings())
 
   // 2. Register reversible service lifecycle cleanup (LIFO teardown: stop timer -> drain async tasks -> close SQLite)
   let maintenanceTimer: ReturnType<typeof setInterval> | null = null
