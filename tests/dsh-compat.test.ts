@@ -351,6 +351,64 @@ describe('DSH 0.4.0 Compatibility & Embedded UI', () => {
     assert.ok(registered.some(r => r.name === 'settings.section' && r.id === 'memory-cortex'))
   })
 
+  it('ignores internal DSH profile dirs (desktop) and formats default-workspace cleanly', async () => {
+    const ctx = new Context()
+    const routes: DshWebServerRoute[] = []
+    ctx.provide('webServer', {
+      register(route: DshWebServerRoute) {
+        routes.push(route)
+        return () => {}
+      },
+    })
+
+    const fork = ctx.plugin(
+      MemoryCortexPlugin,
+      MemoryCortexPlugin.resolveConfig({
+        dbPath: ':memory:',
+        workspaceRoot: 'C:\\Users\\demo\\.dsh\\profiles\\desktop',
+        metabolism: { maintenanceIntervalMs: 0 },
+        webUi: { enabled: true, standalone: false },
+      }),
+    )
+    await fork
+
+    const cortex = ctx.get('memoryCortex')!
+    assert.equal(
+      cortex.listWorkspaces().length,
+      0,
+      'Internal .dsh/profiles/desktop directory must not appear in workspace list',
+    )
+
+    cortex.registerWorkspace('C:\\Users\\demo\\.dsh\\default-workspace')
+    const workspaces = cortex.listWorkspaces()
+    assert.equal(workspaces.length, 1)
+    assert.equal(workspaces[0]!.folderName, 'default-workspace')
+
+    // Verify Web UI overview shows friendly label "默认工作区" / "Default Workspace"
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      void routes[0]!.handler(req, res)
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as AddressInfo).port
+    try {
+      const zhRes = await fetch(`http://127.0.0.1:${port}/dsh-memory-cortex/api/overview?lang=zh`)
+      const zhOv = (await zhRes.json()) as { folders: Array<{ name: string }> }
+      assert.deepEqual(
+        zhOv.folders.map(f => f.name),
+        ['默认工作区'],
+      )
+      const enRes = await fetch(`http://127.0.0.1:${port}/dsh-memory-cortex/api/overview?lang=en`)
+      const enOv = (await enRes.json()) as { folders: Array<{ name: string }> }
+      assert.deepEqual(
+        enOv.folders.map(f => f.name),
+        ['Default Workspace'],
+      )
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      await fork.dispose()
+    }
+  })
+
   it('isolates host service registration errors without crashing apply', async () => {
     const ctx = new Context()
     ctx.provide('tools', {

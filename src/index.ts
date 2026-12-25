@@ -121,11 +121,23 @@ export class MemoryCortexService implements MemoryCortexApi {
     this.config = config
     this.profile = config.profile
     const initialDir = config.workspaceRoot ?? process.cwd()
-    this.workspaceId = computeWorkspaceId(initialDir)
+    const isInternal =
+      initialDir.replace(/\\/g, '/').toLowerCase().includes('/.dsh/profiles/') ||
+      (Boolean(process.env['DSH_HOME']?.trim()) &&
+        initialDir
+          .replace(/\\/g, '/')
+          .toLowerCase()
+          .startsWith(`${process.env['DSH_HOME']!.trim().replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')}/profiles/`))
     this.privacy = new PrivacyGuard(config.privacy)
     const embedder = createEmbeddingProvider(config.embedding)
     this.store = new MemoryStore(config, this.privacy, embedder)
-    this.store.upsertWorkspace(this.workspaceId, initialDir)
+    if (config.workspaceRoot || !isInternal) {
+      this.workspaceId = computeWorkspaceId(initialDir)
+      this.store.upsertWorkspace(this.workspaceId, initialDir)
+    } else {
+      const existing = this.store.listWorkspaces()
+      this.workspaceId = existing[0]?.workspaceId ?? computeWorkspaceId(initialDir)
+    }
     this.injector = new PromptInjector(config, this.store, this.privacy)
     this.intelligence = new IntelligenceEngine(config.smart, this.store, llmAdapter)
     this.distiller = new AsyncDistiller(config.distill, this.store, llmAdapter, this.intelligence)

@@ -19,6 +19,12 @@ function groupToTier(group) {
         return 'L1';
     return 'L2';
 }
+function formatDisplayFolderName(rawName, lang) {
+    if (rawName.toLowerCase() === 'default-workspace') {
+        return lang === 'en' ? 'Default Workspace' : '默认工作区';
+    }
+    return rawName;
+}
 function groupLabel(group, lang) {
     if (lang === 'en') {
         if (group === 'permanent')
@@ -173,14 +179,18 @@ export class MemoryWebUiServer {
         return this.service.getUiLanguage();
     }
     resolveFolderKey(param) {
-        if (!param || param.trim().length === 0)
+        if (param && param.trim().length > 0)
+            return param.trim();
+        const workspaces = this.service.listWorkspaces();
+        if (workspaces.some(w => w.workspaceId === this.service.workspaceId)) {
             return this.service.workspaceId;
-        return param.trim();
+        }
+        return workspaces[0]?.workspaceId ?? 'global';
     }
-    getFolderNameMap() {
+    getFolderNameMap(lang = 'zh') {
         const map = new Map();
         for (const w of this.service.listWorkspaces()) {
-            map.set(w.workspaceId, w.folderName);
+            map.set(w.workspaceId, formatDisplayFolderName(w.folderName, lang));
         }
         return map;
     }
@@ -287,7 +297,7 @@ export class MemoryWebUiServer {
         }
         const privacy = this.service.getPrivacyState();
         const workspaces = this.service.listWorkspaces();
-        const folders = workspaces.map(w => ({ key: w.workspaceId, name: w.folderName }));
+        const folders = workspaces.map(w => ({ key: w.workspaceId, name: formatDisplayFolderName(w.folderName, lang) }));
         const personas = this.service.listPersonas();
         const pendingHabits = this.service.listPendingHabits();
         const rawConflicts = this.service.listPendingConflicts();
@@ -431,7 +441,7 @@ export class MemoryWebUiServer {
                 const q = (parsedUrl.searchParams.get('q') ?? '').trim();
                 const isGlobalOnly = folderKey === 'global';
                 const activePersona = this.service.getActivePersona();
-                const folderNames = this.getFolderNameMap();
+                const folderNames = this.getFolderNameMap(lang);
                 const personas = this.getPersonaMap();
                 const now = Date.now();
                 if (q.length > 0) {
@@ -522,7 +532,7 @@ export class MemoryWebUiServer {
                         ? `🛡️ Secret Shield masked ${redactionTotal} password/key(s) automatically before saving!`
                         : `🛡️ 防泄密保护已生效：已自动帮你给内容里的 ${redactionTotal} 处密码或密钥打码隐藏，再安全保存下来啦！`
                     : null;
-                const folderNames = this.getFolderNameMap();
+                const folderNames = this.getFolderNameMap(lang);
                 const personas = this.getPersonaMap();
                 sendJson(res, 201, {
                     item: this.toFriendlyCard(result.record, folderNames, personas, Date.now(), lang),
@@ -577,7 +587,7 @@ export class MemoryWebUiServer {
             if (memMatch) {
                 const id = decodeURIComponent(memMatch[1]);
                 const action = memMatch[2];
-                const folderNames = this.getFolderNameMap();
+                const folderNames = this.getFolderNameMap(lang);
                 const personas = this.getPersonaMap();
                 if (method === 'PUT' && !action) {
                     const body = await readJsonBody(req);

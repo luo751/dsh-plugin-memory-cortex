@@ -2,9 +2,6 @@ import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
 import type { PrivacyGuard } from './privacy.js';
 import type { EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
-/**
- * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
- */
 export declare class MemoryStore {
     readonly dbPath: string;
     private readonly db;

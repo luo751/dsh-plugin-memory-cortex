@@ -75,6 +75,18 @@ function buildAutoSummary(title, content) {
 /**
  * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
  */
+function isInternalDshDir(folderPath) {
+    const norm = folderPath.replace(/\\/g, '/').toLowerCase();
+    if (norm.includes('/.dsh/profiles/'))
+        return true;
+    const dshHome = process.env['DSH_HOME']?.trim();
+    if (dshHome) {
+        const homeNorm = dshHome.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+        if (norm.startsWith(`${homeNorm}/profiles/`))
+            return true;
+    }
+    return false;
+}
 export class MemoryStore {
     dbPath;
     db;
@@ -277,6 +289,21 @@ export class MemoryStore {
         seedPersona.run('general', '🌍', '日常通用', 'Everyday', 10, now);
         seedPersona.run('work', '💼', '严谨工作', 'Focused Work', 20, now);
         seedPersona.run('casual', '☕', '轻松闲聊', 'Casual Chat', 30, now);
+        // Clean up any stale internal DSH profile directory entries (e.g. ~/.dsh/profiles/desktop)
+        // that have no memories referencing them.
+        const wsRows = this.db
+            .prepare('SELECT workspace_id, folder_path FROM workspaces')
+            .all();
+        const hasMemoryStmt = this.db.prepare('SELECT 1 FROM memories WHERE workspace_id = ? LIMIT 1');
+        const deleteWsStmt = this.db.prepare('DELETE FROM workspaces WHERE workspace_id = ?');
+        for (const row of wsRows) {
+            if (isInternalDshDir(row.folder_path)) {
+                const ref = hasMemoryStmt.get(row.workspace_id);
+                if (!ref) {
+                    deleteWsStmt.run(row.workspace_id);
+                }
+            }
+        }
     }
     loadCachedSettings() {
         const mode = this.getSetting('engine_mode');
@@ -1271,6 +1298,8 @@ export class MemoryStore {
         this.assertOpen();
         if (!workspaceId || workspaceId === 'global')
             return;
+        if (isInternalDshDir(folderPath))
+            return;
         const resolved = resolve(folderPath);
         const rawName = basename(resolved) || resolved;
         this.db
@@ -1285,9 +1314,11 @@ export class MemoryStore {
     /** List known project folders with human-friendly names (disambiguated when two folders share a basename). */
     listWorkspaces() {
         this.assertOpen();
-        const rows = this.db
+        const rawRows = this.db
             .prepare('SELECT workspace_id, folder_name, folder_path, last_seen_at FROM workspaces ORDER BY last_seen_at DESC')
             .all();
+        const hasMemoryStmt = this.db.prepare('SELECT 1 FROM memories WHERE workspace_id = ? LIMIT 1');
+        const rows = rawRows.filter(r => !isInternalDshDir(r.folder_path) || Boolean(hasMemoryStmt.get(r.workspace_id)));
         const nameCounts = new Map();
         for (const r of rows) {
             nameCounts.set(r.folder_name, (nameCounts.get(r.folder_name) ?? 0) + 1);
