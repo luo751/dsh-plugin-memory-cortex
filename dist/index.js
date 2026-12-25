@@ -6,6 +6,7 @@ import { PromptInjector } from './injector.js';
 import { IntelligenceEngine } from './intelligence.js';
 import { PrivacyGuard } from './privacy.js';
 import { MemoryStore } from './store.js';
+import { estimateTokens } from './tokenizer.js';
 import { TurnCapture } from './turn-capture.js';
 import { createMemoryTools } from './tools.js';
 import { MemoryWebUiServer } from './webui.js';
@@ -32,8 +33,27 @@ function extractMessageText(message) {
         .join('\n');
 }
 function createLlmDistillAdapter(ctx, getRoute) {
+    let lastUsage = null;
+    const resolveRoute = () => {
+        const observed = getRoute();
+        if (observed)
+            return observed;
+        const defaultModel = ctx.get?.('agentDefaultModel');
+        const cur = typeof defaultModel?.current === 'function' ? defaultModel.current() : defaultModel;
+        if (cur?.provider && cur?.model) {
+            return { provider: cur.provider, model: cur.model };
+        }
+        return null;
+    };
     return {
+        getActiveRoute() {
+            return resolveRoute();
+        },
+        getLastCallUsage() {
+            return lastUsage;
+        },
         async completeJson(systemPrompt, userPrompt, signal, maxTokens) {
+            lastUsage = null;
             const llm = ctx.get('llm');
             if (!llm)
                 return '';
@@ -45,30 +65,44 @@ function createLlmDistillAdapter(ctx, getRoute) {
                     maxTokens: maxTokens ?? 200,
                     signal,
                 });
-                if (typeof res === 'string')
-                    return res;
-                if (res && typeof res === 'object') {
+                let text = '[]';
+                let exactIn;
+                let exactOut;
+                let modelName = resolveRoute()?.model ?? 'default';
+                if (typeof res === 'string') {
+                    text = res;
+                }
+                else if (res && typeof res === 'object') {
                     const obj = res;
                     if (typeof obj.text === 'string')
-                        return obj.text;
-                    if (typeof obj.content === 'string')
-                        return obj.content;
+                        text = obj.text;
+                    else if (typeof obj.content === 'string')
+                        text = obj.content;
+                    if (typeof obj.model === 'string' && obj.model.trim())
+                        modelName = obj.model.trim();
+                    if (obj.usage) {
+                        exactIn = obj.usage.inputTokens ?? obj.usage.promptTokens ?? obj.usage.prompt_tokens;
+                        exactOut = obj.usage.outputTokens ?? obj.usage.completionTokens ?? obj.usage.completion_tokens;
+                    }
                 }
-                return '[]';
+                const hasExact = typeof exactIn === 'number' && typeof exactOut === 'number';
+                lastUsage = {
+                    provider: resolveRoute()?.provider ?? 'host',
+                    model: modelName,
+                    inputTokens: hasExact ? exactIn : estimateTokens(systemPrompt) + estimateTokens(userPrompt),
+                    outputTokens: hasExact ? exactOut : estimateTokens(text),
+                    estimated: !hasExact,
+                };
+                return text;
             }
             // Real DSH 0.2.x / 0.3.x / 0.4.0+ streaming runtime path (`llm.stream`)
             if (typeof llm.stream === 'function') {
-                let route = getRoute();
-                if (!route) {
-                    const defaultModel = ctx.get?.('agentDefaultModel');
-                    const cur = typeof defaultModel?.current === 'function' ? defaultModel.current() : defaultModel;
-                    if (cur?.provider && cur?.model) {
-                        route = { provider: cur.provider, model: cur.model };
-                    }
-                }
+                const route = resolveRoute();
                 if (!route)
                     return '';
                 let text = '';
+                let exactIn;
+                let exactOut;
                 for await (const chunk of llm.stream({
                     provider: route.provider,
                     model: route.model,
@@ -79,10 +113,27 @@ function createLlmDistillAdapter(ctx, getRoute) {
                 })) {
                     if (signal?.aborted)
                         break;
-                    if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+                    if (!chunk)
+                        continue;
+                    if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
                         text += chunk.text;
                     }
+                    const u = chunk.usage ?? chunk;
+                    const cIn = u.inputTokens ?? u.promptTokens ?? u.prompt_tokens;
+                    const cOut = u.outputTokens ?? u.completionTokens ?? u.completion_tokens;
+                    if (typeof cIn === 'number' && cIn >= 0)
+                        exactIn = cIn;
+                    if (typeof cOut === 'number' && cOut >= 0)
+                        exactOut = cOut;
                 }
+                const hasExact = typeof exactIn === 'number' && typeof exactOut === 'number';
+                lastUsage = {
+                    provider: route.provider,
+                    model: route.model,
+                    inputTokens: hasExact ? exactIn : estimateTokens(systemPrompt) + estimateTokens(userPrompt),
+                    outputTokens: hasExact ? exactOut : estimateTokens(text),
+                    estimated: !hasExact,
+                };
                 return text || '[]';
             }
             return '';
@@ -101,6 +152,7 @@ export class MemoryCortexService {
     distiller;
     workspaceId;
     profile;
+    llmAdapter;
     _disposed = false;
     _webUiUrl = null;
     hostSessionSyncer = null;
@@ -108,6 +160,7 @@ export class MemoryCortexService {
     constructor(config, llmAdapter) {
         this.config = config;
         this.profile = config.profile;
+        this.llmAdapter = llmAdapter;
         const initialDir = config.workspaceRoot ?? process.cwd();
         const isInternal = initialDir.replace(/\\/g, '/').toLowerCase().includes('/.dsh/profiles/') ||
             (Boolean(process.env['DSH_HOME']?.trim()) &&
@@ -210,6 +263,13 @@ export class MemoryCortexService {
     }
     logActivity(entry) {
         this.store.logActivity(entry);
+    }
+    getLlmUsage(limit) {
+        const activeRoute = this.llmAdapter?.getActiveRoute?.() ?? null;
+        return this.store.getLlmUsage(limit, activeRoute);
+    }
+    resetLlmUsage() {
+        this.store.resetLlmUsage();
     }
     getUiLanguage() {
         return this.store.getUiLanguage();

@@ -6,6 +6,7 @@ import type {
   DistillLlmAdapter,
   DistillTurnPayload,
   HabitSuggestion,
+  LlmUsagePurpose,
   MemoryRecord,
   RuleConflict,
   ToolStepRecord,
@@ -231,6 +232,7 @@ export class IntelligenceEngine {
     systemPrompt: string,
     userSnippet: string,
     now = Date.now(),
+    purpose: LlmUsagePurpose = 'distill',
   ): Promise<string | null> {
     if (this.store.getEngineMode() !== 'smart' || !this.llmAdapter) {
       return null
@@ -257,6 +259,23 @@ export class IntelligenceEngine {
 
     try {
       const raw = await this.llmAdapter.completeJson(systemPrompt, boundedUser, controller.signal, outputBudget)
+      const recordedUsage = this.llmAdapter.getLastCallUsage?.()
+      if (recordedUsage) {
+        this.store.recordLlmUsage({ purpose, ...recordedUsage }, now)
+      } else {
+        const route = this.llmAdapter.getActiveRoute?.() ?? null
+        this.store.recordLlmUsage(
+          {
+            purpose,
+            provider: route?.provider ?? 'host',
+            model: route?.model ?? 'default',
+            inputTokens: sysTokens + estimateTokens(boundedUser),
+            outputTokens: estimateTokens(raw),
+            estimated: true,
+          },
+          now,
+        )
+      }
       return raw
     } catch {
       this.fallbackCount += 1
@@ -302,6 +321,7 @@ export class IntelligenceEngine {
           'Summarize this tool failure and fix into JSON {"title":"<=20 chars","trigger":"what failed","fix":"what worked"}. Plain language only.',
           `Failed: ${localCandidate.trigger}\nFixed: ${localCandidate.fix}`,
           now,
+          'pitfall',
         )
         if (smartRaw) {
           try {
@@ -445,6 +465,7 @@ export class IntelligenceEngine {
             'Do these two user rules contradict each other? Reply JSON {"clash":true|false,"topicZh":"","topicEn":"","reasonZh":"","reasonEn":""}.',
             `Rule A: ${existingText.slice(0, 200)}\nRule B: ${newText.slice(0, 200)}`,
             now,
+            'conflict',
           )
           if (smartRaw) {
             try {

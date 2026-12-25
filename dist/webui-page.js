@@ -927,6 +927,70 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
     .activity-time { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; flex-shrink: 0; }
 
+    .usage-stats-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 520px) { .usage-stats-grid { grid-template-columns: 1fr; } }
+    .usage-stat-box {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      min-width: 0;
+    }
+    .usage-stat-label { font-size: 11.5px; color: var(--text-muted); }
+    .usage-stat-value {
+      font-size: 15px;
+      font-weight: 600;
+      margin-top: 2px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .usage-table-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin: 12px 0 6px;
+    }
+    .usage-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 11px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+      font-size: 12.5px;
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .usage-meta {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .usage-link {
+      height: 22px;
+      padding: 0 7px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11.5px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .usage-link:hover { background: var(--surface-soft); color: var(--text); }
+
     .toast {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(12px);
       background: var(--text); color: var(--bg);
@@ -1016,6 +1080,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
             <button type="button" id="gearFastBtn" class="seg-btn active" title="${t['engineFastDesc']}">${t['engineFastBtn']}</button>
             <button type="button" id="gearSmartBtn" class="seg-btn" title="${t['engineSmartDesc']}">${t['engineSmartBtn']}</button>
           </div>
+          <button type="button" id="usageSummaryBtn" class="usage-link" title="${t['usageBtnTitle']}">${t['usageBtnZero']}</button>
         </div>
         <span class="control-sep"></span>
         <div class="control-item">
@@ -1303,6 +1368,21 @@ export function renderWebUiHtml(initialLang = 'zh') {
     </div>
   </div>
 
+  <!-- Usage Modal -->
+  <div class="modal-backdrop" id="usageModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2 id="usageModalTitle">${t['usageModalTitle']}</h2>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-sm" id="usageResetBtn" type="button">${t['usageResetBtn']}</button>
+          <button class="btn btn-ghost btn-sm" id="closeUsageBtn" type="button">${t['closeBtn']}</button>
+        </div>
+      </div>
+      <p id="usageModalDesc" style="margin:0 0 12px;font-size:12.5px;color:var(--text-muted);">${t['usageModalDesc']}</p>
+      <div id="usageContent"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
@@ -1383,12 +1463,16 @@ export function renderWebUiHtml(initialLang = 'zh') {
         'reviewToggleLabel','reviewModalTitle','reviewModalDesc',
         'previewModalTitle','previewModalDesc','previewTestLabel',
         'fieldTagsLabel','backupModalTitle','backupModalDesc',
-        'templatesModalTitle','templatesModalDesc','activityModalTitle','activityModalDesc'
+        'templatesModalTitle','templatesModalDesc','activityModalTitle','activityModalDesc',
+        'usageModalTitle','usageModalDesc'
       ];
       for (const id of ids) {
         const el = $(id);
         if (el) el.textContent = tr(id);
       }
+      $('usageResetBtn').textContent = tr('usageResetBtn');
+      $('closeUsageBtn').textContent = tr('closeBtn');
+      $('usageSummaryBtn').title = tr('usageBtnTitle');
       $('openAddText').textContent = tr('addBtn');
       $('templatesBtnText').textContent = tr('templatesBtn');
       $('templatesBtn').title = tr('templatesBtnTitle');
@@ -1599,6 +1683,13 @@ export function renderWebUiHtml(initialLang = 'zh') {
       const isSmart = ov.engineMode === 'smart';
       $('gearFastBtn').classList.toggle('active', !isSmart);
       $('gearSmartBtn').classList.toggle('active', isSmart);
+
+      const u = ov.usage || { totalCalls: 0, totalTokens: 0, lastModel: null, currentModel: null };
+      const shownModel = u.lastModel || (u.currentModel && u.currentModel.model) || null;
+      const tokenStr = Number(u.totalTokens || 0).toLocaleString() + (state.lang === 'en' ? ' tokens' : ' Token');
+      $('usageSummaryBtn').textContent = shownModel && (isSmart || u.totalCalls > 0)
+        ? tokenStr + ' · ' + shownModel
+        : tokenStr;
 
       $('privacyEnabledToggle').checked = ov.privacy.enabled;
       $('privacyStrictToggle').checked = ov.privacy.strictBlock;
@@ -2054,6 +2145,46 @@ export function renderWebUiHtml(initialLang = 'zh') {
       )).join('');
     }
 
+    async function loadUsage() {
+      const data = await api('/api/usage');
+      const activeModel = data.currentModel ? data.currentModel.model : (data.byModel && data.byModel[0] ? data.byModel[0].model : (state.overview && state.overview.engineMode === 'smart' ? tr('usageFollowChat') : tr('usageLocalOnly')));
+      const pLabel = (p) => p === 'pitfall' ? tr('usagePurposePitfall') : (p === 'conflict' ? tr('usagePurposeConflict') : tr('usagePurposeDistill'));
+
+      let html =
+        '<div class="usage-stats-grid">' +
+          '<div class="usage-stat-box"><div class="usage-stat-label">' + escapeHtml(tr('usageStatCalls')) + '</div><div class="usage-stat-value">' + Number(data.totalCalls || 0).toLocaleString() + '</div></div>' +
+          '<div class="usage-stat-box"><div class="usage-stat-label">' + escapeHtml(tr('usageStatTokens')) + '</div><div class="usage-stat-value">' + Number(data.totalTokens || 0).toLocaleString() + '</div></div>' +
+          '<div class="usage-stat-box"><div class="usage-stat-label">' + escapeHtml(tr('usageStatModel')) + '</div><div class="usage-stat-value" title="' + escapeAttr(activeModel) + '">' + escapeHtml(activeModel) + '</div></div>' +
+        '</div>';
+
+      const byModel = data.byModel || [];
+      if (byModel.length > 0) {
+        html += '<div class="usage-table-title">' + escapeHtml(tr('usageByModelTitle')) + '</div>';
+        for (const m of byModel) {
+          html +=
+            '<div class="usage-row">' +
+              '<strong>' + escapeHtml(m.model) + '</strong>' +
+              '<span class="usage-meta">' + m.calls + 'x · ' + Number(m.totalTokens).toLocaleString() + ' Token (' + Number(m.inputTokens).toLocaleString() + ' + ' + Number(m.outputTokens).toLocaleString() + ')</span>' +
+            '</div>';
+        }
+      }
+
+      const recent = data.recent || [];
+      html += '<div class="usage-table-title">' + escapeHtml(tr('usageRecentTitle')) + '</div>';
+      if (recent.length === 0) {
+        html += '<div class="empty-state" style="padding:18px;"><p style="margin:0;">' + escapeHtml(tr('usageEmpty')) + '</p></div>';
+      } else {
+        for (const r of recent) {
+          html +=
+            '<div class="usage-row">' +
+              '<span>' + escapeHtml(pLabel(r.purpose)) + ' · <strong>' + escapeHtml(r.model) + '</strong> <span class="badge">' + escapeHtml(r.estimated ? tr('usageEstimatedTag') : tr('usageExactTag')) + '</span></span>' +
+              '<span class="usage-meta">' + Number(r.totalTokens).toLocaleString() + ' (' + Number(r.inputTokens) + '+' + Number(r.outputTokens) + ') · ' + escapeHtml(formatTime(r.createdAt)) + '</span>' +
+            '</div>';
+        }
+      }
+      $('usageContent').innerHTML = html;
+    }
+
     async function loadPreviewAi() {
       const q = $('previewQueryInput').value.trim();
       const params = new URLSearchParams();
@@ -2290,6 +2421,20 @@ export function renderWebUiHtml(initialLang = 'zh') {
       loadActivity().catch(err => showToast(err.message));
     });
     $('closeActivityBtn').addEventListener('click', () => $('activityModal').classList.remove('open'));
+
+    $('usageSummaryBtn').addEventListener('click', () => {
+      $('usageModal').classList.add('open');
+      loadUsage().catch(err => showToast(err.message));
+    });
+    $('closeUsageBtn').addEventListener('click', () => $('usageModal').classList.remove('open'));
+    $('usageResetBtn').addEventListener('click', async () => {
+      try {
+        await api('/api/usage/reset', { method: 'POST' });
+        showToast(tr('toastUsageReset'));
+        await loadUsage();
+        await refreshAll();
+      } catch (err) { showToast(err.message); }
+    });
 
     $('folderSelect').addEventListener('change', (e) => {
       state.activeFolder = e.target.value;

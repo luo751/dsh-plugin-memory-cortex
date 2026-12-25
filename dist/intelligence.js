@@ -177,7 +177,7 @@ export class IntelligenceEngine {
      * - Hard-caps system + user + output tokens <= config.maxCallTokens (default 800)
      * - Enforces timeoutMs and silently falls back to null on any error/timeout
      */
-    async invokeBoundedSmartJson(systemPrompt, userSnippet, now = Date.now()) {
+    async invokeBoundedSmartJson(systemPrompt, userSnippet, now = Date.now(), purpose = 'distill') {
         if (this.store.getEngineMode() !== 'smart' || !this.llmAdapter) {
             return null;
         }
@@ -198,6 +198,21 @@ export class IntelligenceEngine {
         timer.unref?.();
         try {
             const raw = await this.llmAdapter.completeJson(systemPrompt, boundedUser, controller.signal, outputBudget);
+            const recordedUsage = this.llmAdapter.getLastCallUsage?.();
+            if (recordedUsage) {
+                this.store.recordLlmUsage({ purpose, ...recordedUsage }, now);
+            }
+            else {
+                const route = this.llmAdapter.getActiveRoute?.() ?? null;
+                this.store.recordLlmUsage({
+                    purpose,
+                    provider: route?.provider ?? 'host',
+                    model: route?.model ?? 'default',
+                    inputTokens: sysTokens + estimateTokens(boundedUser),
+                    outputTokens: estimateTokens(raw),
+                    estimated: true,
+                }, now);
+            }
             return raw;
         }
         catch {
@@ -235,7 +250,7 @@ export class IntelligenceEngine {
                 tags: ['pitfall-vaccine', failStep.toolName.toLowerCase()],
             };
             if (this.store.getEngineMode() === 'smart') {
-                const smartRaw = await this.invokeBoundedSmartJson('Summarize this tool failure and fix into JSON {"title":"<=20 chars","trigger":"what failed","fix":"what worked"}. Plain language only.', `Failed: ${localCandidate.trigger}\nFixed: ${localCandidate.fix}`, now);
+                const smartRaw = await this.invokeBoundedSmartJson('Summarize this tool failure and fix into JSON {"title":"<=20 chars","trigger":"what failed","fix":"what worked"}. Plain language only.', `Failed: ${localCandidate.trigger}\nFixed: ${localCandidate.fix}`, now, 'pitfall');
                 if (smartRaw) {
                     try {
                         const match = smartRaw.match(/\{[\s\S]*\}/);
@@ -352,7 +367,7 @@ export class IntelligenceEngine {
             if (this.store.getEngineMode() === 'smart') {
                 const sim = computeJaccardSimilarity(existingText, newText);
                 if (sim >= 0.25 && sim < 0.85) {
-                    const smartRaw = await this.invokeBoundedSmartJson('Do these two user rules contradict each other? Reply JSON {"clash":true|false,"topicZh":"","topicEn":"","reasonZh":"","reasonEn":""}.', `Rule A: ${existingText.slice(0, 200)}\nRule B: ${newText.slice(0, 200)}`, now);
+                    const smartRaw = await this.invokeBoundedSmartJson('Do these two user rules contradict each other? Reply JSON {"clash":true|false,"topicZh":"","topicEn":"","reasonZh":"","reasonEn":""}.', `Rule A: ${existingText.slice(0, 200)}\nRule B: ${newText.slice(0, 200)}`, now, 'conflict');
                     if (smartRaw) {
                         try {
                             const m = smartRaw.match(/\{[\s\S]*\}/);

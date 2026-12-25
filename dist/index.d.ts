@@ -5,7 +5,7 @@ import { PromptInjector } from './injector.js';
 import { IntelligenceEngine } from './intelligence.js';
 import { PrivacyGuard } from './privacy.js';
 import { MemoryStore } from './store.js';
-import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare const name = "memory-cortex";
 export { Config } from './config.js';
 export { computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
@@ -33,6 +33,7 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     readonly distiller: AsyncDistiller;
     readonly workspaceId: string;
     readonly profile: string;
+    private readonly llmAdapter?;
     private _disposed;
     private _webUiUrl;
     private hostSessionSyncer;
@@ -72,6 +73,8 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         detailZh: string;
         detailEn: string;
     }): void;
+    getLlmUsage(limit?: number): LlmUsageSummary;
+    resetLlmUsage(): void;
     getUiLanguage(): UiLanguage;
     setUiLanguage(lang: UiLanguage): UiLanguage;
     getActivePersona(): string;

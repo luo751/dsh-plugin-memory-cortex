@@ -305,7 +305,7 @@ export class AsyncDistiller {
         .join('\n\n')
 
       const raw = this.intelligence
-        ? await this.intelligence.invokeBoundedSmartJson(LLM_DISTILL_SYSTEM_PROMPT, prompt)
+        ? await this.intelligence.invokeBoundedSmartJson(LLM_DISTILL_SYSTEM_PROMPT, prompt, Date.now(), 'distill')
         : await this.llmAdapter.completeJson(LLM_DISTILL_SYSTEM_PROMPT, prompt, signal, 200)
       if (!raw) return []
       const jsonMatch = raw.match(/\[[\s\S]*\]/)

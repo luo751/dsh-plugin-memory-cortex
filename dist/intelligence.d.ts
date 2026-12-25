@@ -1,6 +1,6 @@
 import type { SmartEngineConfig } from './config.js';
 import type { MemoryStore } from './store.js';
-import type { DistillLlmAdapter, DistillTurnPayload, HabitSuggestion, MemoryRecord, RuleConflict, ToolStepRecord } from './types.js';
+import type { DistillLlmAdapter, DistillTurnPayload, HabitSuggestion, LlmUsagePurpose, MemoryRecord, RuleConflict, ToolStepRecord } from './types.js';
 export interface ExtractedPitfall {
     readonly title: string;
     readonly trigger: string;
@@ -43,7 +43,7 @@ export declare class IntelligenceEngine {
      * - Hard-caps system + user + output tokens <= config.maxCallTokens (default 800)
      * - Enforces timeoutMs and silently falls back to null on any error/timeout
      */
-    invokeBoundedSmartJson(systemPrompt: string, userSnippet: string, now?: number): Promise<string | null>;
+    invokeBoundedSmartJson(systemPrompt: string, userSnippet: string, now?: number, purpose?: LlmUsagePurpose): Promise<string | null>;
     /**
      * 1. Pitfall Vaccine: extract failure -> recovery vaccine cards from tool trajectory or dialogue.
      */

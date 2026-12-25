@@ -1,7 +1,7 @@
 import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
 import type { PrivacyGuard } from './privacy.js';
-import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, LlmUsagePurpose, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare class MemoryStore {
     readonly dbPath: string;
     private readonly db;
@@ -30,6 +30,19 @@ export declare class MemoryStore {
         detailEn: string;
     }, now?: number): void;
     listActivity(limit?: number): ActivityLogEntry[];
+    recordLlmUsage(entry: {
+        purpose: LlmUsagePurpose;
+        provider: string;
+        model: string;
+        inputTokens: number;
+        outputTokens: number;
+        estimated: boolean;
+    }, now?: number): void;
+    getLlmUsage(limit?: number, currentModel?: {
+        readonly provider: string;
+        readonly model: string;
+    } | null): LlmUsageSummary;
+    resetLlmUsage(): void;
     setMemoryPaused(id: string, paused: boolean, now?: number): MemoryRecord | null;
     getReviewBeforeSave(): boolean;
     setReviewBeforeSave(enabled: boolean): boolean;

@@ -262,9 +262,57 @@ export interface DistillResult {
     readonly reason?: string;
     readonly persisted: readonly UpsertMemoryResult[];
 }
+/** Purpose of an internal Smart-mode LLM call. */
+export type LlmUsagePurpose = 'distill' | 'pitfall' | 'conflict';
+/** Persisted single LLM call record for memory organization transparency. */
+export interface LlmUsageRecord {
+    readonly id: number;
+    readonly purpose: LlmUsagePurpose;
+    readonly provider: string;
+    readonly model: string;
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+    readonly totalTokens: number;
+    readonly estimated: boolean;
+    readonly createdAt: number;
+}
+/** Per-model cumulative token usage breakdown. */
+export interface LlmModelUsageSummary {
+    readonly provider: string;
+    readonly model: string;
+    readonly calls: number;
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+    readonly totalTokens: number;
+    readonly lastUsedAt: number;
+}
+/** Overall LLM token & model usage summary exposed to the UI. */
+export interface LlmUsageSummary {
+    readonly totalCalls: number;
+    readonly totalInputTokens: number;
+    readonly totalOutputTokens: number;
+    readonly totalTokens: number;
+    readonly currentModel: {
+        readonly provider: string;
+        readonly model: string;
+    } | null;
+    readonly byModel: readonly LlmModelUsageSummary[];
+    readonly recent: readonly LlmUsageRecord[];
+}
 /** Optional LLM adapter interface for Stage-B background distillation and Smart-mode micro-verdicts. */
 export interface DistillLlmAdapter {
     completeJson(systemPrompt: string, userPrompt: string, signal?: AbortSignal, maxTokens?: number): Promise<string>;
+    getActiveRoute?(): {
+        readonly provider: string;
+        readonly model: string;
+    } | null;
+    getLastCallUsage?(): {
+        readonly provider: string;
+        readonly model: string;
+        readonly inputTokens: number;
+        readonly outputTokens: number;
+        readonly estimated: boolean;
+    } | null;
 }
 export interface DshTextBlock {
     readonly type: 'text';
@@ -495,6 +543,20 @@ export interface DshLlmService {
     }): AsyncIterable<{
         type?: string;
         text?: string;
+        inputTokens?: number;
+        outputTokens?: number;
+        promptTokens?: number;
+        completionTokens?: number;
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        usage?: {
+            inputTokens?: number;
+            outputTokens?: number;
+            promptTokens?: number;
+            completionTokens?: number;
+            prompt_tokens?: number;
+            completion_tokens?: number;
+        };
     }>;
 }
 export interface DshSessionsRegistryService {
@@ -538,6 +600,8 @@ export interface MemoryCortexApi {
         detailZh: string;
         detailEn: string;
     }): void;
+    getLlmUsage(limit?: number): LlmUsageSummary;
+    resetLlmUsage(): void;
     getUiLanguage(): UiLanguage;
     setUiLanguage(lang: UiLanguage): UiLanguage;
     getActivePersona(): string;

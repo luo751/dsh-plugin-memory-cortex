@@ -452,6 +452,8 @@ export class MemoryWebUiServer {
                 createdAt: r.createdAt,
             };
         });
+        const usageFull = this.service.getLlmUsage(1);
+        const lastModel = usageFull.byModel[0]?.model ?? null;
         return {
             currentFolderKey: isGlobalOnly ? 'global' : folderKey,
             folders,
@@ -462,6 +464,14 @@ export class MemoryWebUiServer {
             engineMode: this.service.getEngineMode(),
             masterEnabled,
             pausedCount,
+            usage: {
+                totalCalls: usageFull.totalCalls,
+                totalTokens: usageFull.totalTokens,
+                totalInputTokens: usageFull.totalInputTokens,
+                totalOutputTokens: usageFull.totalOutputTokens,
+                lastModel,
+                currentModel: usageFull.currentModel,
+            },
             uiLanguage: this.service.getUiLanguage(),
             reviewBeforeSave: this.service.getReviewBeforeSave(),
             health,
@@ -630,6 +640,18 @@ export class MemoryWebUiServer {
                     createdAt: a.createdAt,
                 }));
                 sendJson(res, 200, { items });
+                return;
+            }
+            if (method === 'GET' && pathname === '/api/usage') {
+                sendJson(res, 200, this.service.getLlmUsage(40));
+                return;
+            }
+            if (method === 'POST' && pathname === '/api/usage/reset') {
+                this.service.resetLlmUsage();
+                sendJson(res, 200, {
+                    ok: true,
+                    message: lang === 'en' ? 'Usage history cleared.' : '已清空用量记录。',
+                });
                 return;
             }
             if (method === 'POST' && pathname === '/api/personas') {

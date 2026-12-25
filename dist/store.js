@@ -295,6 +295,21 @@ export class MemoryStore {
       CREATE INDEX IF NOT EXISTS idx_activity_created
         ON activity_log (created_at DESC);
 
+      CREATE TABLE IF NOT EXISTS llm_usage_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        purpose TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        total_tokens INTEGER NOT NULL,
+        estimated INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_llm_usage_created
+        ON llm_usage_log (created_at DESC);
+
       CREATE VIRTUAL TABLE IF NOT EXISTS fts_unicode USING fts5(
         memory_id UNINDEXED,
         title,
@@ -449,6 +464,109 @@ export class MemoryStore {
             detailEn: r.detail_en,
             createdAt: r.created_at,
         }));
+    }
+    recordLlmUsage(entry, now = Date.now()) {
+        if (this.closed)
+            return;
+        try {
+            const provider = (entry.provider || 'host').trim().slice(0, 64);
+            const model = (entry.model || 'default').trim().slice(0, 96);
+            const inputTokens = Math.max(0, Math.round(entry.inputTokens));
+            const outputTokens = Math.max(0, Math.round(entry.outputTokens));
+            const totalTokens = inputTokens + outputTokens;
+            this.db
+                .prepare(`INSERT INTO llm_usage_log (purpose, provider, model, input_tokens, output_tokens, total_tokens, estimated, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+                .run(entry.purpose, provider, model, inputTokens, outputTokens, totalTokens, entry.estimated ? 1 : 0, now);
+            this.db.exec('DELETE FROM llm_usage_log WHERE id NOT IN (SELECT id FROM llm_usage_log ORDER BY id DESC LIMIT 200)');
+            const cur = this.getSetting('llm_usage_totals') ?? {
+                totalCalls: 0,
+                totalInputTokens: 0,
+                totalOutputTokens: 0,
+                totalTokens: 0,
+                byModel: {},
+            };
+            const key = `${provider}::${model}`;
+            const prev = cur.byModel[key] ?? {
+                provider,
+                model,
+                calls: 0,
+                inputTokens: 0,
+                outputTokens: 0,
+                totalTokens: 0,
+                lastUsedAt: 0,
+            };
+            cur.totalCalls += 1;
+            cur.totalInputTokens += inputTokens;
+            cur.totalOutputTokens += outputTokens;
+            cur.totalTokens += totalTokens;
+            cur.byModel[key] = {
+                provider,
+                model,
+                calls: prev.calls + 1,
+                inputTokens: prev.inputTokens + inputTokens,
+                outputTokens: prev.outputTokens + outputTokens,
+                totalTokens: prev.totalTokens + totalTokens,
+                lastUsedAt: now,
+            };
+            this.setSetting('llm_usage_totals', cur, now);
+            this.logActivity({
+                kind: 'updated',
+                title: model,
+                detailZh: `智能整理（${model}）：消耗 ${totalTokens} Token`,
+                detailEn: `Smart organize (${model}): ${totalTokens} tokens`,
+            }, now);
+        }
+        catch {
+            // Never let usage tracking disturb core distillation
+        }
+    }
+    getLlmUsage(limit = 30, currentModel = null) {
+        this.assertOpen();
+        const cap = Math.max(1, Math.min(100, Math.floor(limit)));
+        const totals = this.getSetting('llm_usage_totals') ?? {
+            totalCalls: 0,
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            totalTokens: 0,
+            byModel: {},
+        };
+        const rows = this.db
+            .prepare(`SELECT id, purpose, provider, model, input_tokens, output_tokens, total_tokens, estimated, created_at
+         FROM llm_usage_log ORDER BY id DESC LIMIT ?`)
+            .all(cap);
+        const recent = rows.map(r => ({
+            id: r.id,
+            purpose: r.purpose,
+            provider: r.provider,
+            model: r.model,
+            inputTokens: Number(r.input_tokens),
+            outputTokens: Number(r.output_tokens),
+            totalTokens: Number(r.total_tokens),
+            estimated: Boolean(r.estimated),
+            createdAt: r.created_at,
+        }));
+        const byModel = Object.values(totals.byModel).sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+        return {
+            totalCalls: Number(totals.totalCalls ?? 0),
+            totalInputTokens: Number(totals.totalInputTokens ?? 0),
+            totalOutputTokens: Number(totals.totalOutputTokens ?? 0),
+            totalTokens: Number(totals.totalTokens ?? 0),
+            currentModel: currentModel ? { provider: currentModel.provider, model: currentModel.model } : null,
+            byModel,
+            recent,
+        };
+    }
+    resetLlmUsage() {
+        this.assertOpen();
+        this.db.exec('DELETE FROM llm_usage_log;');
+        this.setSetting('llm_usage_totals', {
+            totalCalls: 0,
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            totalTokens: 0,
+            byModel: {},
+        });
     }
     setMemoryPaused(id, paused, now = Date.now()) {
         this.assertOpen();
