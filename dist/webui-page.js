@@ -475,12 +475,12 @@ export function renderWebUiHtml(initialLang = 'zh') {
     /* 5 Tabs */
     .tabs {
       display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
       gap: 9px;
       margin-bottom: 12px;
       align-items: stretch;
     }
-    @media (max-width: 700px) {
+    @media (max-width: 520px) {
       .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     .tab-btn {
@@ -488,7 +488,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      padding: 11px 13px;
+      padding: 11px 12px;
+      width: 100%;
       cursor: pointer;
       transition: all 0.16s ease;
       display: flex;
@@ -499,8 +500,15 @@ export function renderWebUiHtml(initialLang = 'zh') {
     .tab-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
     .tab-btn.active { border-color: var(--accent); background: var(--accent-bg); }
     .tab-head {
-      display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      font-size: 13.5px; font-weight: 600; white-space: nowrap;
+      display: flex; align-items: center; justify-content: space-between; gap: 4px;
+      width: 100%; min-width: 0;
+      font-size: 13px; font-weight: 600; white-space: nowrap;
+    }
+    .tab-head > span:first-child {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .tab-count {
       font-size: 11.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
