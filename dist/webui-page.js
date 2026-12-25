@@ -48,15 +48,15 @@ export function renderWebUiHtml(initialLang = 'zh') {
 
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]) {
-        --bg: #141413;
-        --surface: #1e1e1c;
-        --surface-soft: #282724;
-        --surface-hover: #252522;
-        --border: rgba(255, 255, 255, 0.09);
-        --border-strong: rgba(255, 255, 255, 0.16);
-        --text: #f5f5f4;
-        --text-secondary: #d6d3d1;
-        --text-muted: #a8a29e;
+        --bg: #202020;
+        --surface: #2b2b2b;
+        --surface-soft: #333333;
+        --surface-hover: #3a3a3a;
+        --border: rgba(255, 255, 255, 0.08);
+        --border-strong: rgba(255, 255, 255, 0.15);
+        --text: #f3f3f3;
+        --text-secondary: #d4d4d4;
+        --text-muted: #a3a3a3;
         --accent: #f59e0b;
         --accent-bg: rgba(245, 158, 11, 0.16);
         --accent-hover: #fbbf24;
@@ -72,22 +72,22 @@ export function renderWebUiHtml(initialLang = 'zh') {
         --red-bg: rgba(248, 113, 113, 0.16);
         --mark-bg: rgba(250, 204, 21, 0.28);
         --mark-text: #fef08a;
-        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-        --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
-        --shadow-lg: 0 20px 56px rgba(0, 0, 0, 0.55);
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22);
+        --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.26);
+        --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.4);
       }
     }
 
     :root[data-theme="dark"] {
-      --bg: #141413;
-      --surface: #1e1e1c;
-      --surface-soft: #282724;
-      --surface-hover: #252522;
-      --border: rgba(255, 255, 255, 0.09);
-      --border-strong: rgba(255, 255, 255, 0.16);
-      --text: #f5f5f4;
-      --text-secondary: #d6d3d1;
-      --text-muted: #a8a29e;
+      --bg: #202020;
+      --surface: #2b2b2b;
+      --surface-soft: #333333;
+      --surface-hover: #3a3a3a;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.15);
+      --text: #f3f3f3;
+      --text-secondary: #d4d4d4;
+      --text-muted: #a3a3a3;
       --accent: #f59e0b;
       --accent-bg: rgba(245, 158, 11, 0.16);
       --accent-hover: #fbbf24;
@@ -103,9 +103,9 @@ export function renderWebUiHtml(initialLang = 'zh') {
       --red-bg: rgba(248, 113, 113, 0.16);
       --mark-bg: rgba(250, 204, 21, 0.28);
       --mark-text: #fef08a;
-      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
-      --shadow-lg: 0 20px 56px rgba(0, 0, 0, 0.55);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22);
+      --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.26);
+      --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.4);
     }
 
     * { box-sizing: border-box; }
@@ -176,6 +176,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
 
     .folder-select {
+      min-width: 140px;
       background: var(--surface);
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-md);
@@ -634,7 +635,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
         </div>
       </div>
       <div class="top-actions">
-        <select id="folderSelect" class="folder-select"></select>
+        <select id="folderSelect" class="folder-select"><option value="global">${t['scopeGlobal']}</option></select>
         <button id="langToggle" class="btn lang-btn">${t['langSwitchBtn']}</button>
         <button id="themeToggle" class="btn icon-btn">🌓</button>
         <button id="openAddBtn" class="btn btn-primary">${t['addBtn']}</button>

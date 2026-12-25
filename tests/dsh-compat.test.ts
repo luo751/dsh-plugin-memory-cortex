@@ -120,16 +120,17 @@ describe('DSH 0.4.0 Compatibility & Embedded UI', () => {
 
     const cortex = ctx.get('memoryCortex')!
     assert.equal(cortex.webUiUrl, '/dsh-memory-cortex/')
-    assert.equal(routes.length, 2)
-    assert.ok(routes.some(r => r.kind === 'exact' && r.path === '/dsh-memory-cortex'))
-    assert.ok(routes.some(r => r.kind === 'prefix' && r.path === '/dsh-memory-cortex/'))
+    assert.equal(routes.length, 1)
+    assert.equal(routes[0]!.kind, 'prefix')
+    assert.equal(routes[0]!.path, '/dsh-memory-cortex')
 
-    // Spin up a tiny mock DSH host HTTP server dispatching through registered routes
+    // Mirror DSH 0.4.0 dsh-host-webserver exact match() logic:
+    // prefix routes match `pathname === prefix || pathname.startsWith(prefix + '/')`
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       const match =
         routes.find(r => r.kind === 'exact' && r.path === url.pathname) ??
-        routes.find(r => r.kind === 'prefix' && url.pathname.startsWith(r.path))
+        routes.find(r => r.kind === 'prefix' && (url.pathname === r.path || url.pathname.startsWith(`${r.path}/`)))
       if (match) {
         void match.handler(req, res)
       } else {
@@ -172,6 +173,25 @@ describe('DSH 0.4.0 Compatibility & Embedded UI', () => {
       assert.equal(listRes.status, 200)
       const list = (await listRes.json()) as { items: Array<{ title: string }> }
       assert.ok(list.items.some(i => i.title === '保持简短回答'))
+
+      // Switching engine gear (fast <-> smart) works via mounted prefix route
+      const smartRes = await fetch(`${base}/dsh-memory-cortex/api/engine-mode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'smart' }),
+      })
+      assert.equal(smartRes.status, 200)
+      const smartData = (await smartRes.json()) as { mode: string }
+      assert.equal(smartData.mode, 'smart')
+
+      const fastRes = await fetch(`${base}/dsh-memory-cortex/api/engine-mode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'fast' }),
+      })
+      assert.equal(fastRes.status, 200)
+      const fastData = (await fastRes.json()) as { mode: string }
+      assert.equal(fastData.mode, 'fast')
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
       await fork.dispose()

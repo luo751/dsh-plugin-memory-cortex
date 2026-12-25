@@ -493,21 +493,15 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
               res.end(JSON.stringify({ error: 'internal', message: '操作暂时没成功，请稍后再试' }))
             })
           }
-          const offExact = subCtx.webServer.register({
-            kind: 'exact',
-            path: '/dsh-memory-cortex',
-            handler: routeHandler,
-          })
           const offPrefix = subCtx.webServer.register({
             kind: 'prefix',
-            path: '/dsh-memory-cortex/',
+            path: '/dsh-memory-cortex',
             handler: routeHandler,
           })
           service.setWebUiUrl('/dsh-memory-cortex/')
           subCtx.effect(() => () => {
             service.setWebUiUrl(null)
             try { offPrefix() } catch { /* ignore */ }
-            try { offExact() } catch { /* ignore */ }
           })
         } catch {
           // webServer mount failure must never crash host startup

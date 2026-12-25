@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-cortex",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Production-grade long-term memory plugin for DeepSeek Harness (DSH) with embedded visual panel inside DSH, CJK hybrid retrieval, pitfall shield, habit observer, rule clash detector, focus modes, and DLP privacy guard.",
   "type": "module",
   "main": "./dist/index.js",
