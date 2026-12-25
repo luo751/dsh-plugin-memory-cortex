@@ -437,6 +437,9 @@ export class MemoryCortexService {
     createPersona(input) {
         return this.store.createPersona(input);
     }
+    deletePersona(personaId) {
+        return this.store.deletePersona(personaId);
+    }
     recordToolStep(step) {
         this.intelligence.recordToolStep(step);
     }

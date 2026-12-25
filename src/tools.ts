@@ -111,6 +111,10 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
       if (!args || typeof args.title !== 'string' || typeof args.content !== 'string') {
         throw new Error('memory_save requires string title and content')
       }
+      const sessionId = resolveExecSessionId(exec)
+      const activeConfig =
+        (sessionId ? api.getSessionSettings(sessionId)?.personaOverride : null) ??
+        api.getActivePersona()
       const res = await api.save({
         title: args.title,
         content: args.content,
@@ -118,10 +122,11 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
         category: args.category,
         scope: args.scope,
         workspaceId: resolveExecWorkspace(api, exec),
+        personaId: activeConfig,
         topicKey: args.topicKey ?? null,
         tags: args.tags,
         confidence: args.confidence,
-        sourceSessionId: resolveExecSessionId(exec),
+        sourceSessionId: sessionId,
       })
       return {
         outcome: res.outcome,

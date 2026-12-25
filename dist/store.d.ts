@@ -77,6 +77,7 @@ export declare class MemoryStore {
         nameZh: string;
         nameEn?: string;
     }, now?: number): PersonaMode;
+    deletePersona(personaId: string): boolean;
     incrementPreventedCount(memoryIds: readonly string[], now?: number): void;
     recordHabitSignal(params: {
         profile: string;

@@ -201,33 +201,42 @@ describe('v1.5.0 Polish & Contradiction Elimination', () => {
       const svc = ctx.get('memoryCortex')!
       const base = svc.webUiUrl!
 
-      const tplListBefore = (await (await fetch(`${base}/api/templates`)).json()) as {
-        templates: Array<{ id: string; applied: boolean; title: string; desc: string }>
-      }
-      assert.ok(tplListBefore.templates.length >= 6)
-      assert.equal(tplListBefore.templates.every(t => !t.applied), true)
+      // Default config only, create custom config, isolate memories strictly, and delete safely
+      const defaultConfigs = svc.listPersonas()
+      assert.equal(defaultConfigs.length, 1)
+      assert.equal(defaultConfigs[0]!.nameZh, '默认配置')
 
-      // Apply template
-      const apply1 = await fetch(`${base}/api/templates/apply`, {
+      await svc.save({
+        tier: 'L2',
+        scope: 'global',
+        title: '默认配置记忆',
+        content: '只在默认配置下可见。',
+      })
+
+      const createCfgRes = await fetch(`${base}/api/personas`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ templateId: 'concise_direct' }),
+        body: JSON.stringify({ icon: '', nameZh: '配置二', nameEn: 'Config 2', activate: true }),
       })
-      assert.equal(apply1.status, 201)
-      const json1 = (await apply1.json()) as { alreadyApplied: boolean; item: { tags: string[] } }
-      assert.equal(json1.alreadyApplied, false)
-      // Internal tpl: tag must stay hidden from UI card tags
-      assert.equal(json1.item.tags.some(t => t.startsWith('tpl:')), false)
+      assert.equal(createCfgRes.status, 201)
+      const createdCfg = (await createCfgRes.json()) as { persona: { id: string } }
 
-      // Second apply is idempotent
-      const apply2 = await fetch(`${base}/api/templates/apply`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ templateId: 'concise_direct' }),
+      // Newly created Config 2 is clean (default config memory does NOT leak into it)
+      const cfg2List = (await (
+        await fetch(`${base}/api/memories?folder=${svc.workspaceId}&group=experience`)
+      ).json()) as { items: Array<{ title: string }> }
+      assert.equal(cfg2List.items.length, 0)
+
+      // Deleting Config 2 succeeds and switches back to 默认配置
+      const delCfgRes = await fetch(`${base}/api/personas/${encodeURIComponent(createdCfg.persona.id)}`, {
+        method: 'DELETE',
       })
-      assert.equal(apply2.status, 200)
-      const json2 = (await apply2.json()) as { alreadyApplied: boolean }
-      assert.equal(json2.alreadyApplied, true)
+      assert.equal(delCfgRes.status, 200)
+      assert.equal(svc.getActivePersona(), 'general')
+
+      // Templates endpoint was intentionally removed in v1.10.0
+      const tplRemoved = await fetch(`${base}/api/templates`)
+      assert.equal(tplRemoved.status, 404)
 
       // Global folder + session contradiction guard
       svc.registerSession({ sessionId: 'sess_ws', workspaceId: svc.workspaceId, title: '某工作区对话' })

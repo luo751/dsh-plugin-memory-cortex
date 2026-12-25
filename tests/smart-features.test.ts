@@ -99,9 +99,10 @@ describe('Bilingual Dictionary, Legacy Migration, Dual-Gear Engine & 4 Smart Mem
       try {
         const legacyRec = service.getById('mem_legacy_1')
         assert.ok(legacyRec, 'Legacy record must survive migration')
-        assert.equal(legacyRec.personaId, 'all')
+        assert.equal(legacyRec.personaId, 'general')
         assert.equal(legacyRec.preventedCount, 0)
-        assert.equal(service.listPersonas().length, 3, 'Built-in 3 focus modes must be seeded')
+        assert.equal(service.listPersonas().length, 1, 'Only the single default configuration must be seeded')
+        assert.equal(service.listPersonas()[0]!.nameZh, '默认配置')
         assert.equal(service.getEngineMode(), 'fast')
       } finally {
         await service.dispose()
@@ -308,12 +309,14 @@ describe('Bilingual Dictionary, Legacy Migration, Dual-Gear Engine & 4 Smart Mem
       assert.equal(resolveClashRes.status, 200)
       assert.equal(cortex.listPendingConflicts().length, 0, 'Resolved clash must auto-hide')
 
-      // --- Feature 4: Focus Mode Brain Switcher (persona isolation & L0 byte-identical stability) ---
+      // --- Feature 4: Config Isolation Switcher (isolated configs & L0 byte-identical stability) ---
+      const cfgWork = cortex.createPersona({ icon: '', nameZh: '严谨工作', nameEn: 'Focused Work' })
+      const cfgCasual = cortex.createPersona({ icon: '', nameZh: '轻松闲聊', nameEn: 'Casual Chat' })
       await cortex.save({
         tier: 'L0',
         category: 'rule',
         scope: 'global',
-        personaId: 'work',
+        personaId: cfgWork.id,
         title: '工作模式严谨输出',
         content: '在严谨工作模式下，所有结论必须附带数据依据。',
       })
@@ -321,20 +324,20 @@ describe('Bilingual Dictionary, Legacy Migration, Dual-Gear Engine & 4 Smart Mem
         tier: 'L0',
         category: 'rule',
         scope: 'global',
-        personaId: 'casual',
+        personaId: cfgCasual.id,
         title: '闲聊模式轻松互动',
         content: '在轻松闲聊模式下，可以适当用轻松愉快的语气聊天。',
         skipConflictCheck: true,
       })
 
-      cortex.setActivePersona('work')
+      cortex.setActivePersona(cfgWork.id)
       const workPinned1 = cortex.renderPinnedSection()
       const workPinned2 = cortex.renderPinnedSection()
-      assert.equal(workPinned1, workPinned2, 'L0 section in active Focus Mode must stay byte-identical')
+      assert.equal(workPinned1, workPinned2, 'L0 section in active config must stay byte-identical')
       assert.ok(workPinned1.includes('工作模式严谨输出'))
       assert.ok(!workPinned1.includes('闲聊模式轻松互动'))
 
-      cortex.setActivePersona('casual')
+      cortex.setActivePersona(cfgCasual.id)
       const casualPinned = cortex.renderPinnedSection()
       assert.ok(casualPinned.includes('闲聊模式轻松互动'))
       assert.ok(!casualPinned.includes('工作模式严谨输出'))

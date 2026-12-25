@@ -101,6 +101,7 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         nameZh: string;
         nameEn?: string;
     }): PersonaMode;
+    deletePersona(personaId: string): boolean;
     recordToolStep(step: ToolStepRecord): void;
     listPendingHabits(): HabitSuggestion[];
     resolveHabitSuggestion(habitKey: string, decision: 'accept' | 'dismiss'): Promise<{

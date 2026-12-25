@@ -53,7 +53,8 @@ describe('v1.3.0 Per-Chat (Session) Memory Controls', () => {
     assert.equal(sessions.find(s => s.sessionId === 'sess-alpha')?.title, '本周工作周报')
     assert.equal(sessions.find(s => s.sessionId === 'sess-beta')?.title, '一起聊聊周末去哪玩')
 
-    // 2. Save a workspace-wide rule, a persona-specific rule ('work'), and a chat-A-only rule
+    // 2. Save a workspace-wide rule, a custom-config rule, and a chat-A-only rule
+    const workConfig = cortex.createPersona({ icon: '', nameZh: '工作配置', nameEn: 'Work Config' })
     await cortex.save({
       tier: 'L0',
       category: 'rule',
@@ -66,7 +67,7 @@ describe('v1.3.0 Per-Chat (Session) Memory Controls', () => {
       tier: 'L0',
       category: 'rule',
       scope: 'global',
-      personaId: 'work',
+      personaId: workConfig.id,
       title: '工作模式规则',
       content: '列出要点和风险评估。',
     })
@@ -89,7 +90,7 @@ describe('v1.3.0 Per-Chat (Session) Memory Controls', () => {
     assert.ok(pinnedA.includes('全局习惯') && pinnedB.includes('全局习惯'))
 
     // 3. Per-chat persona override on Chat A -> sees '工作模式规则'; Chat B stays 'general'
-    cortex.updateSessionSettings('sess-alpha', { personaOverride: 'work' })
+    cortex.updateSessionSettings('sess-alpha', { personaOverride: workConfig.id })
     const pinnedAWork = cortex.renderPinnedSection(cortex.workspaceId, undefined, 'sess-alpha')
     const pinnedBGen = cortex.renderPinnedSection(cortex.workspaceId, undefined, 'sess-beta')
     assert.ok(pinnedAWork.includes('工作模式规则'))

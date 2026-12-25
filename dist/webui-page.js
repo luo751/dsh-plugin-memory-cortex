@@ -330,6 +330,27 @@ export function renderWebUiHtml(initialLang = 'zh') {
       border-style: dashed;
       color: var(--text-muted);
     }
+    .capsule-wrap {
+      display: inline-flex;
+      align-items: center;
+      position: relative;
+    }
+    .capsule-del {
+      margin-left: -4px;
+      width: 20px;
+      height: 20px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .capsule-del:hover { color: var(--red); background: var(--red-bg); }
     .focus-override-note {
       font-size: 12px;
       color: var(--blue);
@@ -917,17 +938,6 @@ export function renderWebUiHtml(initialLang = 'zh') {
     .review-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
     .review-card-actions { display: flex; gap: 6px; margin-top: 8px; justify-content: flex-end; }
 
-    .template-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; }
-    .template-card {
-      border: 1px solid var(--border);
-      background: var(--bg);
-      border-radius: var(--radius-sm);
-      padding: 11px 12px;
-      display: flex; flex-direction: column; justify-content: space-between; gap: 8px;
-    }
-    .template-card-head { font-weight: 600; font-size: 13px; }
-    .template-card-desc { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
-
     .activity-list { display: flex; flex-direction: column; gap: 6px; }
     .activity-row {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -1067,10 +1077,6 @@ export function renderWebUiHtml(initialLang = 'zh') {
         <select id="chatSelect" class="folder-select" title="${t['chatSelectTitle']}"><option value="">${t['chatAllOption']}</option></select>
       </div>
       <div class="sub-toolbar-group">
-        <button id="templatesBtn" class="btn btn-ghost" type="button" title="${t['templatesBtnTitle']}">
-          <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-          <span id="templatesBtnText">${t['templatesBtn']}</span>
-        </button>
         <button id="activityBtn" class="btn btn-ghost" type="button" title="${t['activityBtnTitle']}">
           <svg class="ico" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
           <span id="activityBtnText">${t['activityBtn']}</span>
@@ -1377,18 +1383,6 @@ export function renderWebUiHtml(initialLang = 'zh') {
     </div>
   </div>
 
-  <!-- Templates Modal -->
-  <div class="modal-backdrop" id="templatesModal">
-    <div class="modal modal-wide">
-      <div class="modal-header">
-        <h2 id="templatesModalTitle">${t['templatesModalTitle']}</h2>
-        <button class="btn btn-ghost btn-sm" id="closeTemplatesBtn" type="button">${t['closeBtn']}</button>
-      </div>
-      <p id="templatesModalDesc" style="margin:0 0 12px;font-size:12.5px;color:var(--text-muted);">${t['templatesModalDesc']}</p>
-      <div id="templatesList" class="template-grid"></div>
-    </div>
-  </div>
-
   <!-- Activity Modal -->
   <div class="modal-backdrop" id="activityModal">
     <div class="modal modal-wide">
@@ -1500,7 +1494,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
         'reviewToggleLabel','reviewModalTitle','reviewModalDesc',
         'previewModalTitle','previewModalDesc','previewTestLabel',
         'fieldTagsLabel','backupModalTitle','backupModalDesc',
-        'templatesModalTitle','templatesModalDesc','activityModalTitle','activityModalDesc',
+        'activityModalTitle','activityModalDesc',
         'usageModalTitle','usageModalDesc'
       ];
       for (const id of ids) {
@@ -1514,15 +1508,12 @@ export function renderWebUiHtml(initialLang = 'zh') {
       $('smartModelSelect').title = tr('smartModelSelectTitle');
       $('usageModelSelect').title = tr('smartModelSelectTitle');
       $('openAddText').textContent = tr('addBtn');
-      $('templatesBtnText').textContent = tr('templatesBtn');
-      $('templatesBtn').title = tr('templatesBtnTitle');
       $('activityBtnText').textContent = tr('activityBtn');
       $('activityBtn').title = tr('activityBtnTitle');
       $('previewAiBtnText').textContent = tr('previewAiBtn');
       $('previewAiBtn').title = tr('previewAiBtnTitle');
       $('backupBtnText').textContent = tr('backupBtn');
       $('backupBtn').title = tr('backupBtnTitle');
-      $('closeTemplatesBtn').textContent = tr('closeBtn');
       $('closeActivityBtn').textContent = tr('closeBtn');
       $('masterPausedBannerText').textContent = tr('masterPausedBanner');
       $('masterResumeBannerBtn').textContent = tr('masterResumeBtn');
@@ -1679,7 +1670,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
       caps.innerHTML = (ov.personas || []).map(p => {
         const label = state.lang === 'en' ? p.nameEn : p.nameZh;
         const active = p.id === ov.activePersona ? ' active' : '';
-        return '<button type="button" class="capsule' + active + '" data-action="switch-persona" data-persona="' + escapeAttr(p.id) + '">' + escapeHtml(label) + '</button>';
+        const delBtn = p.builtin ? '' : '<button type="button" class="capsule-del" data-action="delete-persona" data-persona="' + escapeAttr(p.id) + '" title="' + escapeAttr(tr('deletePersonaTitle')) + '" aria-label="' + escapeAttr(tr('deletePersonaTitle')) + '">×</button>';
+        return '<span class="capsule-wrap"><button type="button" class="capsule' + active + '" data-action="switch-persona" data-persona="' + escapeAttr(p.id) + '">' + escapeHtml(label) + '</button>' + delBtn + '</span>';
       }).join('');
 
       const pSel = $('personaSelect');
@@ -2050,7 +2042,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       const wantedScope = (prefill && prefill.scope) || (defaultGroup === 'permanent' ? 'global' : (state.activeFolder === 'global' ? 'global' : 'folder'));
       const canSelectWanted = Array.from($('scopeSelect').options).some(o => o.value === wantedScope);
       $('scopeSelect').value = canSelectWanted ? wantedScope : 'global';
-      $('personaSelect').value = 'all';
+      $('personaSelect').value = (state.overview && state.overview.activePersona) || 'general';
       $('inputTitle').value = (prefill && prefill.title) || '';
       $('inputTags').value = (prefill && prefill.tags && prefill.tags.join(', ')) || '';
       $('inputContent').value = (prefill && prefill.content) || '';
@@ -2191,24 +2183,6 @@ export function renderWebUiHtml(initialLang = 'zh') {
           '<div class="review-card-actions">' +
             '<button type="button" class="btn btn-sm" data-action="resolve-review" data-id="' + escapeAttr(r.id) + '" data-decision="reject">' + escapeHtml(tr('reviewReject')) + '</button>' +
             '<button type="button" class="btn btn-primary btn-sm" data-action="resolve-review" data-id="' + escapeAttr(r.id) + '" data-decision="approve">' + escapeHtml(tr('reviewApprove')) + '</button>' +
-          '</div>' +
-        '</div>'
-      )).join('');
-    }
-
-    async function loadTemplates() {
-      const data = await api('/api/templates');
-      const list = data.templates || [];
-      $('templatesList').innerHTML = list.map(tpl => (
-        '<div class="template-card">' +
-          '<div>' +
-            '<div class="template-card-head">' + escapeHtml(tpl.title) + '</div>' +
-            '<div class="template-card-desc">' + escapeHtml(tpl.desc) + '</div>' +
-          '</div>' +
-          '<div>' +
-            '<button type="button" class="btn btn-sm ' + (tpl.applied ? '' : 'btn-primary') + '"' + (tpl.applied ? ' disabled' : ' data-action="apply-template" data-tpl="' + escapeAttr(tpl.id) + '"') + '>' +
-              escapeHtml(tpl.applied ? tr('templateAppliedBtn') : tr('templateApplyBtn')) +
-            '</button>' +
           '</div>' +
         '</div>'
       )).join('');
@@ -2398,13 +2372,9 @@ export function renderWebUiHtml(initialLang = 'zh') {
           showToast(res.message);
           await refreshAll();
           renderReviewModalContent();
-        } else if (action === 'apply-template') {
-          const res = await api('/api/templates/apply', {
-            method: 'POST',
-            body: JSON.stringify({ templateId: target.dataset.tpl })
-          });
-          showToast(res.message);
-          await loadTemplates();
+        } else if (action === 'delete-persona') {
+          await api('/api/personas/' + encodeURIComponent(target.dataset.persona), { method: 'DELETE' });
+          showToast(tr('toastPersonaDeleted'));
           await refreshAll();
         }
       } catch (err) {
@@ -2496,12 +2466,6 @@ export function renderWebUiHtml(initialLang = 'zh') {
         refreshList();
       });
     });
-
-    $('templatesBtn').addEventListener('click', () => {
-      $('templatesModal').classList.add('open');
-      loadTemplates().catch(err => showToast(err.message));
-    });
-    $('closeTemplatesBtn').addEventListener('click', () => $('templatesModal').classList.remove('open'));
 
     $('activityBtn').addEventListener('click', () => {
       $('activityModal').classList.add('open');

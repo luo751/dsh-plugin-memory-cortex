@@ -482,15 +482,59 @@ export class MemoryStore {
         ON memories (profile, status, persona_id, session_only, updated_at DESC);
     `)
 
-    // Seed built-in Focus Modes idempotently
+    // Seed the single default memory configuration idempotently
     const now = Date.now()
     const seedPersona = this.db.prepare(
       `INSERT OR IGNORE INTO personas (id, icon, name_zh, name_en, builtin, sort_order, created_at)
        VALUES (?, ?, ?, ?, 1, ?, ?)`,
     )
-    seedPersona.run('general', '🌍', '日常通用', 'Everyday', 10, now)
-    seedPersona.run('work', '💼', '严谨工作', 'Focused Work', 20, now)
-    seedPersona.run('casual', '☕', '轻松闲聊', 'Casual Chat', 30, now)
+    seedPersona.run('general', '', '默认配置', 'Default', 10, now)
+    this.db
+      .prepare("UPDATE personas SET icon = '', name_zh = '默认配置', name_en = 'Default' WHERE id = 'general' AND (name_zh = '日常通用' OR name_en = 'Everyday')")
+      .run()
+
+    // One-time idempotent migration to clean config isolation (v1.10.0):
+    // move legacy 'all' memories into 'general' (默认配置) and drop unused legacy built-in 'work'/'casual'
+    const migratedRow = this.db
+      .prepare("SELECT value_json FROM settings_kv WHERE key = 'migrated_config_v110'")
+      .get() as { value_json: string } | undefined
+    if (!migratedRow) {
+      this.db.exec("UPDATE memories SET persona_id = 'general' WHERE persona_id = 'all' OR persona_id IS NULL OR persona_id = '';")
+      for (const legacyId of ['work', 'casual']) {
+        const memRef = this.db
+          .prepare('SELECT COUNT(*) AS cnt FROM memories WHERE persona_id = ?')
+          .get(legacyId) as { cnt: number }
+        const sessRef = this.db
+          .prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE persona_override = ?')
+          .get(legacyId) as { cnt: number }
+        if (Number(memRef.cnt) === 0 && Number(sessRef.cnt) === 0) {
+          this.db.prepare('DELETE FROM personas WHERE id = ? AND builtin = 1').run(legacyId)
+        }
+      }
+      const activeRow = this.db
+        .prepare("SELECT value_json FROM settings_kv WHERE key = 'active_persona'")
+        .get() as { value_json: string } | undefined
+      if (activeRow) {
+        try {
+          const activeId = JSON.parse(activeRow.value_json) as string
+          const stillExists = this.db.prepare('SELECT id FROM personas WHERE id = ?').get(activeId)
+          if (!stillExists) {
+            this.db
+              .prepare(
+                "INSERT INTO settings_kv (key, value_json, updated_at) VALUES ('active_persona', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+              )
+              .run(JSON.stringify('general'), now)
+          }
+        } catch {
+          // ignore
+        }
+      }
+      this.db
+        .prepare(
+          "INSERT INTO settings_kv (key, value_json, updated_at) VALUES ('migrated_config_v110', 'true', ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+        )
+        .run(now)
+    }
 
     // Clean up any stale internal DSH profile directory entries (e.g. ~/.dsh/profiles/desktop).
     // Any memories mistakenly stored under them are safely migrated to default-workspace
@@ -1082,6 +1126,25 @@ export class MemoryStore {
     return { id, icon, nameZh, nameEn, builtin: false, sortOrder: 100, createdAt: now }
   }
 
+  deletePersona(personaId: string): boolean {
+    this.assertOpen()
+    if (!personaId || personaId === 'general') return false
+    return this.runInTransaction(() => {
+      const existing = this.db.prepare('SELECT id FROM personas WHERE id = ?').get(personaId) as
+        | { id: string }
+        | undefined
+      if (!existing) return false
+      this.db.prepare("UPDATE memories SET persona_id = 'general' WHERE persona_id = ?").run(personaId)
+      this.db.prepare('UPDATE sessions SET persona_override = NULL WHERE persona_override = ?').run(personaId)
+      this.db.prepare('DELETE FROM personas WHERE id = ?').run(personaId)
+      if (this.cachedActivePersona === personaId) {
+        this.cachedActivePersona = 'general'
+        this.setSetting('active_persona', 'general')
+      }
+      return true
+    })
+  }
+
   incrementPreventedCount(memoryIds: readonly string[], now = Date.now()): void {
     this.assertOpen()
     if (memoryIds.length === 0) return
@@ -1522,7 +1585,7 @@ export class MemoryStore {
     const scope: MemoryScope = input.scope ?? (tier === 'L1' ? 'workspace' : 'global')
     const workspaceId = scope === 'global' ? 'global' : (input.workspaceId ?? 'global')
     const profile = input.profile ?? this.config.profile
-    const personaId = input.personaId?.trim() || 'all'
+    const personaId = input.personaId?.trim() || this.cachedActivePersona || 'general'
     const topicKey = input.topicKey?.trim() ? input.topicKey.trim().toLowerCase() : null
     const confidence = Math.max(0.1, Math.min(1.0, input.confidence ?? (tier === 'L0' ? 1.0 : 0.8)))
     const importance = Math.max(0.1, Math.min(3.0, input.importance ?? (tier === 'L0' ? 2.0 : 1.0)))

@@ -560,6 +560,10 @@ export class MemoryCortexService implements MemoryCortexApi {
     return this.store.createPersona(input)
   }
 
+  deletePersona(personaId: string): boolean {
+    return this.store.deletePersona(personaId)
+  }
+
   recordToolStep(step: ToolStepRecord): void {
     this.intelligence.recordToolStep(step)
   }

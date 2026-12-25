@@ -649,6 +649,7 @@ export interface MemoryCortexApi {
   setActivePersona(personaId: string): PersonaMode
   listPersonas(): PersonaMode[]
   createPersona(input: { icon: string; nameZh: string; nameEn?: string }): PersonaMode
+  deletePersona(personaId: string): boolean
   recordToolStep(step: ToolStepRecord): void
   listPendingHabits(): HabitSuggestion[]
   resolveHabitSuggestion(habitKey: string, decision: 'accept' | 'dismiss'): Promise<{ accepted: boolean; record?: MemoryRecord }>

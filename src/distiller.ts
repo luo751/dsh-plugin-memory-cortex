@@ -159,6 +159,9 @@ export class AsyncDistiller {
     const persisted: UpsertMemoryResult[] = []
 
     // Check for failure -> recovery Pitfall Vaccine trajectory
+    const effectiveConfig =
+      (payload.sessionId ? this.store.getSession(payload.sessionId)?.personaOverride : null) ??
+      this.store.getActivePersona()
     const reviewMode = this.store.getReviewBeforeSave()
     if (this.intelligence) {
       const pitfall = await this.intelligence.extractPitfallVaccine(payload)
@@ -170,7 +173,7 @@ export class AsyncDistiller {
             scope: 'workspace' as const,
             workspaceId: payload.workspaceId,
             profile: payload.profile,
-            personaId: 'all',
+            personaId: effectiveConfig,
             title: pitfall.title,
             content: `容易踩的坑：${pitfall.trigger}\n正确做法：${pitfall.fix}`,
             summary: `${pitfall.trigger} → ${pitfall.fix}`.slice(0, 150),
@@ -228,7 +231,7 @@ export class AsyncDistiller {
           scope: cand.scope,
           workspaceId: cand.scope === 'workspace' ? payload.workspaceId : 'global',
           profile: payload.profile,
-          personaId: this.store.getActivePersona() === 'general' ? 'all' : this.store.getActivePersona(),
+          personaId: effectiveConfig,
           topicKey: cand.topicKey ?? null,
           title: cand.title,
           content: cand.content,

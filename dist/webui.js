@@ -1,76 +1,8 @@
 import { createServer } from 'node:http';
-import { computeDuplicateSimilarity, computeEffectiveConfidence } from './metabolism.js';
+import { computeEffectiveConfidence } from './metabolism.js';
 import { PrivacyInterceptError } from './privacy.js';
 import { estimateTokens } from './tokenizer.js';
 import { renderWebUiHtml } from './webui-page.js';
-const RULE_TEMPLATES = [
-    {
-        id: 'concise_direct',
-        icon: '',
-        group: 'permanent',
-        titleZh: '回答简短直接',
-        titleEn: 'Concise & direct answers',
-        descZh: '先说结论，少说客套和铺垫',
-        descEn: 'Lead with the main point and skip filler',
-        contentZh: '回答尽量简短直接，先说结论，少说客套话。',
-        contentEn: 'Keep answers concise and direct — lead with the main takeaway.',
-    },
-    {
-        id: 'plan_before_edit',
-        icon: '',
-        group: 'permanent',
-        titleZh: '修改前先说明方案',
-        titleEn: 'Explain before editing',
-        descZh: '改动重要文件前先说明原因和范围',
-        descEn: 'Outline planned changes before modifying important files',
-        contentZh: '修改重要文件前，先说明打算改哪里和为什么改，不要删掉无关内容。',
-        contentEn: 'Before editing important files, briefly explain what will change and why.',
-    },
-    {
-        id: 'plain_examples',
-        icon: '',
-        group: 'permanent',
-        titleZh: '用通俗语言和例子',
-        titleEn: 'Plain words & examples',
-        descZh: '少堆术语，必要时给一个简短例子',
-        descEn: 'Avoid unnecessary jargon and add a short example',
-        contentZh: '解释问题时用通俗语言，少堆砌术语，必要时附一个简单例子。',
-        contentEn: 'Explain clearly in plain language and include a short example when helpful.',
-    },
-    {
-        id: 'verify_first',
-        icon: '',
-        group: 'permanent',
-        titleZh: '先验证再下结论',
-        titleEn: 'Verify before claiming done',
-        descZh: '确认实际结果后再答复已完成',
-        descEn: 'Check real output before reporting success',
-        contentZh: '在答复“已完成”或“没问题”前，先验证实际结果，不要靠猜。',
-        contentEn: 'Confirm the actual result before claiming a task is finished.',
-    },
-    {
-        id: 'test_after_change',
-        icon: '',
-        group: 'permanent',
-        titleZh: '改动后运行检查',
-        titleEn: 'Check after changes',
-        descZh: '修改代码或配置后执行对应验证',
-        descEn: 'Run relevant checks right after edits',
-        contentZh: '每次修改代码或配置后，运行相关的检查或验证，确保没有引入新问题。',
-        contentEn: 'Run the relevant check after edits to make sure nothing broke.',
-    },
-    {
-        id: 'keep_docs_sync',
-        icon: '',
-        group: 'permanent',
-        titleZh: '同步更新说明文档',
-        titleEn: 'Keep docs in sync',
-        descZh: '用法变化时一并更新文档',
-        descEn: 'Update usage notes when behavior changes',
-        contentZh: '新增或调整功能用法后，顺手更新对应的说明文档。',
-        contentEn: 'Update the matching guide whenever behavior changes.',
-    },
-];
 function recordToGroup(record) {
     if (record.category === 'pitfall')
         return 'pitfalls';
@@ -567,76 +499,6 @@ export class MemoryWebUiServer {
                 sendJson(res, 200, { masterEnabled: enabled });
                 return;
             }
-            if (method === 'GET' && pathname === '/api/templates') {
-                const allActive = this.service.list({ status: 'active', includePaused: true, scope: 'all', limit: 500 });
-                const ruleCandidates = allActive.filter(r => r.tier === 'L0' || r.category === 'rule' || r.category === 'preference');
-                const appliedTags = new Set();
-                for (const rec of allActive) {
-                    for (const tag of rec.tags) {
-                        if (tag.startsWith('tpl:'))
-                            appliedTags.add(tag.slice(4));
-                    }
-                }
-                sendJson(res, 200, {
-                    templates: RULE_TEMPLATES.map(tpl => {
-                        const isApplied = appliedTags.has(tpl.id) ||
-                            ruleCandidates.some(rec => computeDuplicateSimilarity(`${rec.title}\n${rec.content}`, `${tpl.titleZh}\n${tpl.contentZh}`, null, null) >= 0.75 ||
-                                computeDuplicateSimilarity(`${rec.title}\n${rec.content}`, `${tpl.titleEn}\n${tpl.contentEn}`, null, null) >= 0.75);
-                        return {
-                            id: tpl.id,
-                            icon: tpl.icon,
-                            title: lang === 'en' ? tpl.titleEn : tpl.titleZh,
-                            desc: lang === 'en' ? tpl.descEn : tpl.descZh,
-                            content: lang === 'en' ? tpl.contentEn : tpl.contentZh,
-                            applied: isApplied,
-                        };
-                    }),
-                });
-                return;
-            }
-            if (method === 'POST' && pathname === '/api/templates/apply') {
-                const body = await readJsonBody(req);
-                const templateId = typeof body['templateId'] === 'string' ? body['templateId'].trim() : '';
-                const tpl = RULE_TEMPLATES.find(t => t.id === templateId);
-                if (!tpl) {
-                    sendJson(res, 404, { message: lang === 'en' ? 'Template not found.' : '找不到这个模板。' });
-                    return;
-                }
-                const tplTag = `tpl:${tpl.id}`;
-                const allActive = this.service.list({ status: 'active', includePaused: true, scope: 'all', limit: 500 });
-                const existing = allActive.find(r => r.tags.includes(tplTag) ||
-                    ((r.tier === 'L0' || r.category === 'rule' || r.category === 'preference') &&
-                        (computeDuplicateSimilarity(`${r.title}\n${r.content}`, `${tpl.titleZh}\n${tpl.contentZh}`, null, null) >= 0.75 ||
-                            computeDuplicateSimilarity(`${r.title}\n${r.content}`, `${tpl.titleEn}\n${tpl.contentEn}`, null, null) >= 0.75)));
-                if (existing) {
-                    sendJson(res, 200, {
-                        alreadyApplied: true,
-                        message: lang === 'en' ? 'Already added.' : '已在列表中。',
-                    });
-                    return;
-                }
-                const created = await this.service.save({
-                    title: lang === 'en' ? tpl.titleEn : tpl.titleZh,
-                    content: lang === 'en' ? tpl.contentEn : tpl.contentZh,
-                    tier: 'L0',
-                    category: 'rule',
-                    scope: 'global',
-                    workspaceId: 'global',
-                    personaId: 'all',
-                    tags: [tplTag],
-                    confidence: 1.0,
-                    importance: 2.0,
-                    changeReason: 'Added from rule template library',
-                });
-                const folderNames = this.getFolderNameMap(lang);
-                const personas = this.getPersonaMap();
-                sendJson(res, 201, {
-                    alreadyApplied: false,
-                    item: this.toFriendlyCard(created.record, folderNames, personas, Date.now(), lang),
-                    message: lang === 'en' ? `Added: ${tpl.titleEn}` : `已添加：${tpl.titleZh}`,
-                });
-                return;
-            }
             if (method === 'GET' && pathname === '/api/activity') {
                 const items = this.service.listActivity(40).map(a => ({
                     id: a.id,
@@ -713,6 +575,19 @@ export class MemoryWebUiServer {
                 const personaId = typeof body['personaId'] === 'string' ? body['personaId'].trim() : 'general';
                 const persona = this.service.setActivePersona(personaId);
                 sendJson(res, 200, { persona });
+                return;
+            }
+            const personaDelMatch = pathname.match(/^\/api\/personas\/([^/]+)$/);
+            if (method === 'DELETE' && personaDelMatch) {
+                const id = decodeURIComponent(personaDelMatch[1]);
+                const ok = this.service.deletePersona(id);
+                if (!ok) {
+                    sendJson(res, 400, {
+                        message: lang === 'en' ? 'Default config cannot be deleted.' : '默认配置不可删除。',
+                    });
+                    return;
+                }
+                sendJson(res, 200, { ok: true, activePersona: this.service.getActivePersona() });
                 return;
             }
             const habitMatch = pathname.match(/^\/api\/habits\/([^/]+)\/resolve$/);
@@ -1002,7 +877,9 @@ export class MemoryWebUiServer {
                 const tier = groupToTier(group);
                 const folderKey = this.resolveFolderKey(typeof body['folderKey'] === 'string' ? body['folderKey'] : undefined);
                 const scopeChoice = body['scope'] === 'global' || folderKey === 'global' ? 'global' : 'workspace';
-                const personaId = typeof body['personaId'] === 'string' && body['personaId'].trim() ? body['personaId'].trim() : 'all';
+                const personaId = typeof body['personaId'] === 'string' && body['personaId'].trim()
+                    ? body['personaId'].trim()
+                    : this.service.getActivePersona();
                 const category = isPitfall ? 'pitfall' : tier === 'L0' ? 'rule' : tier === 'L1' ? 'decision' : 'experience';
                 const sessionIdBody = typeof body['sessionId'] === 'string' && body['sessionId'].trim() ? body['sessionId'].trim() : null;
                 const sessionOnly = body['scope'] === 'chat' || (body['sessionOnly'] === true && Boolean(sessionIdBody));
