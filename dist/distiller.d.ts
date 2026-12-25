@@ -1,0 +1,30 @@
+import type { DistillConfig } from './config.js';
+import type { IntelligenceEngine } from './intelligence.js';
+import type { MemoryStore } from './store.js';
+import type { DistillLlmAdapter, DistillResult, DistillTurnPayload } from './types.js';
+/**
+ * Dual-mode non-blocking asynchronous distiller:
+ * - Stage A: zero-LLM deterministic bilingual high-signal extractor
+ * - Stage B: optional background LLM JSON distiller
+ * Tracks all in-flight promises so plugin teardown can cleanly drain them.
+ */
+export declare class AsyncDistiller {
+    private readonly config;
+    private readonly store;
+    private readonly llmAdapter?;
+    private readonly intelligence?;
+    private readonly activeTasks;
+    private disposed;
+    constructor(config: DistillConfig, store: MemoryStore, llmAdapter?: DistillLlmAdapter, intelligence?: IntelligenceEngine);
+    get pendingCount(): number;
+    markDisposed(): void;
+    /** Wait for all in-flight background distillation jobs to settle. */
+    drain(): Promise<void>;
+    /** Enqueue a turn for non-blocking background distillation. */
+    enqueue(payload: DistillTurnPayload): void;
+    /** Synchronously await distillation of one turn (useful for `/memory distill` and tests). */
+    distillTurn(payload: DistillTurnPayload, signal?: AbortSignal): Promise<DistillResult>;
+    private extractHeuristicCandidates;
+    private extractLlmCandidates;
+}
+//# sourceMappingURL=distiller.d.ts.map

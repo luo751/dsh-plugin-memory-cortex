@@ -1,0 +1,438 @@
+import { Config, computeWorkspaceId, resolveConfig } from './config.js';
+import { AsyncDistiller } from './distiller.js';
+import { createEmbeddingProvider } from './embedding.js';
+import { PromptInjector } from './injector.js';
+import { IntelligenceEngine } from './intelligence.js';
+import { PrivacyGuard } from './privacy.js';
+import { MemoryStore } from './store.js';
+import { createMemoryTools } from './tools.js';
+import { MemoryWebUiServer } from './webui.js';
+export const name = 'memory-cortex';
+export { Config } from './config.js';
+export { computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
+export { PrivacyGuard, PrivacyInterceptError, shannonEntropy } from './privacy.js';
+export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, computeJaccardSimilarity, estimateTokens, packWithinBudget, truncateToTokenBudget, } from './tokenizer.js';
+export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
+export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
+export { MemoryStore } from './store.js';
+export { AsyncDistiller } from './distiller.js';
+export { PromptInjector } from './injector.js';
+export { IntelligenceEngine } from './intelligence.js';
+export { createMemoryTools } from './tools.js';
+export { MemoryWebUiServer } from './webui.js';
+function extractMessageText(message) {
+    if (typeof message.content === 'string')
+        return message.content;
+    return message.content
+        .filter(block => block.type === 'text')
+        .map(block => block.text)
+        .join('\n');
+}
+function createLlmDistillAdapter(ctx) {
+    const llm = ctx.get('llm');
+    if (!llm || typeof llm.complete !== 'function')
+        return undefined;
+    return {
+        async completeJson(systemPrompt, userPrompt, signal, maxTokens) {
+            const res = await llm.complete({
+                system: systemPrompt,
+                prompt: userPrompt,
+                maxTokens: maxTokens ?? 200,
+                signal,
+            });
+            if (typeof res === 'string')
+                return res;
+            if (res && typeof res === 'object') {
+                const obj = res;
+                if (typeof obj.text === 'string')
+                    return obj.text;
+                if (typeof obj.content === 'string')
+                    return obj.content;
+            }
+            return '[]';
+        },
+    };
+}
+/**
+ * Concrete Cordis-managed long-term memory service exposed on `ctx.memoryCortex`.
+ */
+export class MemoryCortexService {
+    config;
+    privacy;
+    store;
+    injector;
+    intelligence;
+    distiller;
+    workspaceId;
+    profile;
+    _disposed = false;
+    _webUiUrl = null;
+    constructor(config, llmAdapter) {
+        this.config = config;
+        this.profile = config.profile;
+        const initialDir = config.workspaceRoot ?? process.cwd();
+        this.workspaceId = computeWorkspaceId(initialDir);
+        this.privacy = new PrivacyGuard(config.privacy);
+        const embedder = createEmbeddingProvider(config.embedding);
+        this.store = new MemoryStore(config, this.privacy, embedder);
+        this.store.upsertWorkspace(this.workspaceId, initialDir);
+        this.injector = new PromptInjector(config, this.store, this.privacy);
+        this.intelligence = new IntelligenceEngine(config.smart, this.store, llmAdapter);
+        this.distiller = new AsyncDistiller(config.distill, this.store, llmAdapter, this.intelligence);
+    }
+    get disposed() {
+        return this._disposed;
+    }
+    get webUiUrl() {
+        return this._webUiUrl;
+    }
+    setWebUiUrl(url) {
+        this._webUiUrl = url;
+    }
+    registerWorkspace(cwd) {
+        const id = computeWorkspaceId(cwd);
+        if (!this.store.isClosed) {
+            this.store.upsertWorkspace(id, cwd);
+        }
+        return id;
+    }
+    resolveWorkspaceId(cwd) {
+        if (!cwd || cwd.trim().length === 0)
+            return this.workspaceId;
+        return this.registerWorkspace(cwd);
+    }
+    listWorkspaces() {
+        return this.store.listWorkspaces();
+    }
+    getEngineMode() {
+        return this.store.getEngineMode();
+    }
+    setEngineMode(mode) {
+        return this.store.setEngineMode(mode);
+    }
+    getUiLanguage() {
+        return this.store.getUiLanguage();
+    }
+    setUiLanguage(lang) {
+        return this.store.setUiLanguage(lang);
+    }
+    getActivePersona() {
+        return this.store.getActivePersona();
+    }
+    setActivePersona(personaId) {
+        return this.store.setActivePersona(personaId);
+    }
+    listPersonas() {
+        return this.store.listPersonas();
+    }
+    createPersona(input) {
+        return this.store.createPersona(input);
+    }
+    recordToolStep(step) {
+        this.intelligence.recordToolStep(step);
+    }
+    listPendingHabits() {
+        return this.store.listPendingHabits(this.profile);
+    }
+    async resolveHabitSuggestion(habitKey, decision) {
+        const habit = this.store.getHabitByKey(habitKey, this.profile);
+        if (!habit)
+            return { accepted: false };
+        if (decision === 'dismiss') {
+            this.store.updateHabitStatus(habitKey, 'dismissed', this.profile);
+            return { accepted: false };
+        }
+        const useEn = this.store.getUiLanguage() === 'en';
+        const res = await this.save({
+            tier: 'L0',
+            category: 'rule',
+            scope: 'global',
+            personaId: 'all',
+            title: useEn ? habit.titleEn : habit.titleZh,
+            content: useEn ? habit.ruleEn : habit.ruleZh,
+            tags: ['habit-observed', habit.habitKey],
+            confidence: 1.0,
+            importance: 2.0,
+            changeReason: 'Accepted from style/habit observer',
+        });
+        this.store.updateHabitStatus(habitKey, 'accepted', this.profile);
+        return { accepted: true, record: res.record };
+    }
+    listPendingConflicts() {
+        return this.store.listPendingConflicts(this.profile);
+    }
+    resolveRuleConflict(conflictId, decision) {
+        return this.store.resolveRuleConflict(conflictId, decision);
+    }
+    async save(input) {
+        const res = await this.store.upsertMemory({
+            ...input,
+            workspaceId: input.scope === 'global' ? 'global' : (input.workspaceId ?? this.workspaceId),
+            profile: input.profile ?? this.profile,
+        });
+        if (!input.skipConflictCheck && !input.supersedesId && res.outcome === 'created') {
+            await this.intelligence.detectRuleClashes(res.record);
+        }
+        return res;
+    }
+    async search(options) {
+        return this.store.search({
+            ...options,
+            workspaceId: options.workspaceId ?? this.workspaceId,
+            profile: options.profile ?? this.profile,
+        });
+    }
+    async correct(params) {
+        const existing = this.store.getById(params.targetId);
+        if (!existing) {
+            throw new Error(`Cannot correct memory "${params.targetId}": record not found`);
+        }
+        const nextScope = params.newScope ?? existing.scope;
+        const nextTier = params.newTier ?? existing.tier;
+        const nextWorkspaceId = nextScope === 'global'
+            ? 'global'
+            : (params.workspaceId ?? (existing.workspaceId !== 'global' ? existing.workspaceId : this.workspaceId));
+        return this.store.upsertMemory({
+            tier: nextTier,
+            category: nextTier === 'L0' ? 'rule' : existing.category,
+            scope: nextScope,
+            workspaceId: nextWorkspaceId,
+            profile: existing.profile,
+            personaId: params.newPersonaId ?? existing.personaId,
+            topicKey: existing.topicKey,
+            title: params.newTitle ?? existing.title,
+            content: params.newContent,
+            summary: params.newSummary,
+            pitfallTrigger: params.newPitfallTrigger !== undefined ? params.newPitfallTrigger : existing.pitfallTrigger,
+            pitfallFix: params.newPitfallFix !== undefined ? params.newPitfallFix : existing.pitfallFix,
+            tags: params.tags ?? [...existing.tags],
+            confidence: Math.max(0.85, existing.confidence),
+            importance: nextTier === 'L0' ? Math.max(2.0, existing.importance) : existing.importance,
+            supersedesId: existing.id,
+            changeReason: params.reason,
+            sourceSessionId: existing.sourceSessionId,
+        });
+    }
+    forget(id, reason) {
+        return this.store.trashMemory(id, reason);
+    }
+    restore(id) {
+        return this.store.restoreMemory(id);
+    }
+    purgeTrash(id) {
+        return this.store.purgeTrashed(id);
+    }
+    rollback(id, reason) {
+        return this.store.rollbackMemory(id, reason);
+    }
+    getById(id) {
+        return this.store.getById(id);
+    }
+    getVersionChain(id) {
+        return this.store.getVersionChain(id);
+    }
+    list(filter) {
+        return this.store.list({
+            ...filter,
+            workspaceId: filter?.workspaceId ?? this.workspaceId,
+            profile: filter?.profile ?? this.profile,
+        });
+    }
+    getRevisions(memoryId) {
+        return this.store.getRevisions(memoryId);
+    }
+    runMaintenance(now) {
+        return this.store.runMaintenance(now);
+    }
+    tidy(workspaceId, now) {
+        return this.store.tidy(workspaceId, now);
+    }
+    getPrivacyState() {
+        const policy = this.privacy.getPolicy();
+        const stats = this.store.stats();
+        return {
+            enabled: policy.enabled,
+            mode: policy.mode,
+            totalRedactions: stats.totalRedactions,
+        };
+    }
+    setPrivacyPolicy(policy) {
+        this.privacy.setPolicy(policy);
+        return this.getPrivacyState();
+    }
+    async distillTurn(payload) {
+        return this.distiller.distillTurn(payload);
+    }
+    enqueueDistill(payload) {
+        this.distiller.enqueue(payload);
+    }
+    async drainBackgroundTasks() {
+        await this.distiller.drain();
+    }
+    stats() {
+        return this.store.stats();
+    }
+    exportJson(workspaceId) {
+        return this.store.exportJson(workspaceId ?? this.workspaceId);
+    }
+    async importJson(jsonText) {
+        return this.store.importJson(jsonText);
+    }
+    renderPinnedSection(workspaceId, personaId) {
+        return this.injector.renderPinnedSection(workspaceId ?? this.workspaceId, personaId);
+    }
+    renderWorkingContext(workspaceId, personaId) {
+        return this.injector.renderWorkingContext(workspaceId ?? this.workspaceId, undefined, personaId);
+    }
+    async buildRecallReminder(params) {
+        return this.injector.buildRecallReminder(params);
+    }
+    async dispose() {
+        if (this._disposed)
+            return;
+        this._disposed = true;
+        this._webUiUrl = null;
+        this.distiller.markDisposed();
+        await this.distiller.drain();
+        this.intelligence.clearTrajectories();
+        this.injector.clearSessionCache();
+        this.store.close();
+    }
+}
+/**
+ * Cordis plugin entry point for DeepSeek Harness (DSH).
+ * All registrations (service, local Web UI server, systemPrompt sections/contexts,
+ * 4 model-callable memory_* tools, event listeners, and maintenance timer)
+ * are 100% reversible on unload / HMR reload.
+ */
+export async function apply(ctx, rawConfig) {
+    const config = resolveConfig(rawConfig);
+    const service = new MemoryCortexService(config, createLlmDistillAdapter(ctx));
+    // 1. Provide `ctx.memoryCortex` service (Cordis reverses on dispose)
+    ctx.provide('memoryCortex', service);
+    // 2. Register reversible service lifecycle cleanup (LIFO teardown: stop timer -> drain async tasks -> close SQLite)
+    let maintenanceTimer = null;
+    if (config.metabolism.maintenanceIntervalMs > 0) {
+        maintenanceTimer = setInterval(() => {
+            if (!service.disposed) {
+                try {
+                    service.runMaintenance();
+                }
+                catch {
+                    // Periodic background GC failures never crash host runtime
+                }
+            }
+        }, config.metabolism.maintenanceIntervalMs);
+        maintenanceTimer.unref?.();
+    }
+    ctx.effect(() => async () => {
+        if (maintenanceTimer !== null) {
+            clearInterval(maintenanceTimer);
+            maintenanceTimer = null;
+        }
+        await service.dispose();
+    });
+    // 3. Start built-in local Web UI server managed strictly by Cordis ctx.effect (auto-stops & releases port on dispose)
+    if (config.webUi.enabled) {
+        const webUi = new MemoryWebUiServer(service, config);
+        const url = await webUi.start();
+        service.setWebUiUrl(url);
+        ctx.effect(() => async () => {
+            service.setWebUiUrl(null);
+            await webUi.stop();
+        });
+    }
+    // 4. Inject into DSH `systemPrompt` service when mounted (L0 KV-Cache stable section + L1 working context)
+    ctx.inject(['systemPrompt'], (subCtx) => {
+        const disposePinned = subCtx.systemPrompt.section({
+            name: 'memory-cortex:pinned',
+            order: 550,
+            interpolate: false,
+            text: (asmCtx) => {
+                const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd;
+                return service.renderPinnedSection(service.resolveWorkspaceId(cwd));
+            },
+            retirement: 'Persistent memory rules section retired.',
+        });
+        const disposeWorking = subCtx.systemPrompt.context({
+            name: 'memory-cortex:working',
+            order: 150,
+            interpolate: false,
+            text: (asmCtx) => {
+                const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd;
+                return service.renderWorkingContext(service.resolveWorkspaceId(cwd));
+            },
+        });
+        subCtx.effect(() => () => {
+            disposeWorking();
+            disposePinned();
+        });
+    });
+    // 5. Register 4 compact model-callable tools into `ctx.tools` when mounted
+    ctx.inject(['tools'], (subCtx) => {
+        const disposers = createMemoryTools(service).map(tool => subCtx.tools.register(tool));
+        subCtx.effect(() => () => {
+            for (const dispose of disposers.reverse())
+                dispose();
+        });
+    });
+    // 6. Hook `agent/pre-step` for on-demand L2 dynamic recall (human user steps ONLY, skips tool/result loops)
+    ctx.on('agent/pre-step', async (payload, next) => {
+        const decision = await next();
+        if (service.disposed || decision.kind === 'reject' || payload.signal?.aborted) {
+            return decision;
+        }
+        const userMsg = [...decision.messages].reverse().find(m => m.source?.kind === 'user');
+        if (!userMsg)
+            return decision;
+        const queryText = extractMessageText(userMsg).trim();
+        if (queryText.length < 2)
+            return decision;
+        const sessionId = payload.agent?.session?.id ?? payload.agent?.id ?? 'default-session';
+        const workspaceId = service.resolveWorkspaceId(payload.agent?.session?.cwd);
+        const recall = await service.buildRecallReminder({
+            sessionId,
+            workspaceId,
+            query: queryText,
+            turn: payload.turn,
+        });
+        if (!recall.text)
+            return decision;
+        const reminderMessage = {
+            role: 'user',
+            content: [{ type: 'text', text: recall.text }],
+            source: {
+                kind: 'memory-cortex-recall',
+                form: 'snapshot',
+                sections: [{ name: 'memory-cortex-recall', text: recall.text }],
+            },
+        };
+        return {
+            ...decision,
+            messages: [...decision.messages, reminderMessage],
+        };
+    });
+    // 7. Hook turn completion events for non-blocking asynchronous distillation
+    ctx.on('agent/turn-stopping', (payload) => {
+        if (service.disposed || !config.distill.enabled)
+            return;
+        const userText = payload.userText ?? '';
+        const assistantText = payload.assistantText ?? '';
+        if (!userText && !assistantText)
+            return;
+        service.enqueueDistill({
+            sessionId: payload.agent?.session?.id ?? payload.agent?.id,
+            workspaceId: service.resolveWorkspaceId(payload.agent?.session?.cwd),
+            profile: service.profile,
+            userText,
+            assistantText,
+        });
+    });
+    ctx.on('memory-cortex/turn-complete', (payload) => {
+        if (service.disposed || !config.distill.enabled)
+            return;
+        service.enqueueDistill(payload);
+    });
+}
+export default { name, Config, apply };
+//# sourceMappingURL=index.js.map

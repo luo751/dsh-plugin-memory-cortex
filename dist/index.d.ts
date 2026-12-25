@@ -1,0 +1,141 @@
+import type { Context } from '@deepseek-ai/cordis';
+import { Config, type PartialConfig } from './config.js';
+import { AsyncDistiller } from './distiller.js';
+import { PromptInjector } from './injector.js';
+import { IntelligenceEngine } from './intelligence.js';
+import { PrivacyGuard } from './privacy.js';
+import { MemoryStore } from './store.js';
+import type { DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+export declare const name = "memory-cortex";
+export { Config } from './config.js';
+export { computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
+export { PrivacyGuard, PrivacyInterceptError, shannonEntropy } from './privacy.js';
+export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, computeJaccardSimilarity, estimateTokens, packWithinBudget, truncateToTokenBudget, } from './tokenizer.js';
+export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
+export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
+export { MemoryStore } from './store.js';
+export { AsyncDistiller } from './distiller.js';
+export { PromptInjector } from './injector.js';
+export { IntelligenceEngine } from './intelligence.js';
+export { createMemoryTools } from './tools.js';
+export { MemoryWebUiServer } from './webui.js';
+export type * from './types.js';
+/**
+ * Concrete Cordis-managed long-term memory service exposed on `ctx.memoryCortex`.
+ */
+export declare class MemoryCortexService implements MemoryCortexApi {
+    readonly config: Config;
+    readonly privacy: PrivacyGuard;
+    readonly store: MemoryStore;
+    readonly injector: PromptInjector;
+    readonly intelligence: IntelligenceEngine;
+    readonly distiller: AsyncDistiller;
+    readonly workspaceId: string;
+    readonly profile: string;
+    private _disposed;
+    private _webUiUrl;
+    constructor(config: Config, llmAdapter?: DistillLlmAdapter);
+    get disposed(): boolean;
+    get webUiUrl(): string | null;
+    setWebUiUrl(url: string | null): void;
+    registerWorkspace(cwd: string): string;
+    resolveWorkspaceId(cwd?: string): string;
+    listWorkspaces(): WorkspaceFolderInfo[];
+    getEngineMode(): EngineMode;
+    setEngineMode(mode: EngineMode): EngineMode;
+    getUiLanguage(): UiLanguage;
+    setUiLanguage(lang: UiLanguage): UiLanguage;
+    getActivePersona(): string;
+    setActivePersona(personaId: string): PersonaMode;
+    listPersonas(): PersonaMode[];
+    createPersona(input: {
+        icon: string;
+        nameZh: string;
+        nameEn?: string;
+    }): PersonaMode;
+    recordToolStep(step: ToolStepRecord): void;
+    listPendingHabits(): HabitSuggestion[];
+    resolveHabitSuggestion(habitKey: string, decision: 'accept' | 'dismiss'): Promise<{
+        accepted: boolean;
+        record?: MemoryRecord;
+    }>;
+    listPendingConflicts(): RuleConflict[];
+    resolveRuleConflict(conflictId: string, decision: 'keep_left' | 'keep_right' | 'keep_both'): RuleConflict | null;
+    save(input: UpsertMemoryInput): Promise<UpsertMemoryResult>;
+    search(options: SearchOptions): Promise<SearchResult[]>;
+    correct(params: {
+        targetId: string;
+        newContent: string;
+        newTitle?: string;
+        newSummary?: string;
+        newTier?: MemoryTier;
+        newScope?: MemoryScope;
+        newPersonaId?: string;
+        newPitfallTrigger?: string | null;
+        newPitfallFix?: string | null;
+        workspaceId?: string;
+        reason: string;
+        tags?: string[];
+    }): Promise<UpsertMemoryResult>;
+    forget(id: string, reason?: string): boolean;
+    restore(id: string): MemoryRecord | null;
+    purgeTrash(id?: string): number;
+    rollback(id: string, reason?: string): MemoryRecord | null;
+    getById(id: string): MemoryRecord | null;
+    getVersionChain(id: string): MemoryRecord[];
+    list(filter?: {
+        workspaceId?: string;
+        profile?: string;
+        personaId?: string;
+        tier?: MemoryTier;
+        category?: MemoryCategory;
+        status?: MemoryStatus;
+        scope?: MemoryScope | 'all';
+        limit?: number;
+    }): MemoryRecord[];
+    getRevisions(memoryId: string): MemoryRevision[];
+    runMaintenance(now?: number): MaintenanceReport;
+    tidy(workspaceId?: string, now?: number): TidyReport;
+    getPrivacyState(): PrivacyShieldState;
+    setPrivacyPolicy(policy: {
+        enabled?: boolean;
+        mode?: 'redact' | 'reject';
+    }): PrivacyShieldState;
+    distillTurn(payload: DistillTurnPayload): Promise<DistillResult>;
+    enqueueDistill(payload: DistillTurnPayload): void;
+    drainBackgroundTasks(): Promise<void>;
+    stats(): StoreStats;
+    exportJson(workspaceId?: string): string;
+    importJson(jsonText: string): Promise<{
+        imported: number;
+        skipped: number;
+    }>;
+    renderPinnedSection(workspaceId?: string, personaId?: string): string;
+    renderWorkingContext(workspaceId?: string, personaId?: string): string;
+    buildRecallReminder(params: {
+        sessionId: string;
+        workspaceId: string;
+        query: string;
+        turn?: number;
+        personaId?: string;
+    }): Promise<{
+        text: string | null;
+        injectedIds: string[];
+        estimatedTokens: number;
+    }>;
+    dispose(): Promise<void>;
+}
+/**
+ * Cordis plugin entry point for DeepSeek Harness (DSH).
+ * All registrations (service, local Web UI server, systemPrompt sections/contexts,
+ * 4 model-callable memory_* tools, event listeners, and maintenance timer)
+ * are 100% reversible on unload / HMR reload.
+ */
+export declare function apply(ctx: Context, rawConfig?: PartialConfig): Promise<void>;
+declare const _default: {
+    name: string;
+    Config: import("@deepseek-ai/schemastery").default<Config>;
+    apply: typeof apply;
+};
+export default _default;
+//# sourceMappingURL=index.d.ts.map

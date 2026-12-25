@@ -1,0 +1,1581 @@
+import { randomBytes } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { resolveDefaultDbPath } from './config.js';
+import { cosineSimilarity, deserializeEmbedding, serializeEmbedding, } from './embedding.js';
+import { computeDuplicateSimilarity, computeEffectiveConfidence, mergeTags, reinforceConfidence, shouldAutoArchive, shouldPurgeTrashed, } from './metabolism.js';
+import { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, extractLikeFallbackTerms, } from './tokenizer.js';
+function generateMemoryId() {
+    const ts = Date.now().toString(36);
+    const rand = randomBytes(4).toString('hex');
+    return `mem_${ts}_${rand}`;
+}
+function rowToRecord(row) {
+    let tags = [];
+    try {
+        const parsed = JSON.parse(row.tags_json);
+        if (Array.isArray(parsed))
+            tags = parsed.filter((x) => typeof x === 'string');
+    }
+    catch {
+        tags = [];
+    }
+    return {
+        id: row.id,
+        tier: row.tier,
+        category: row.category,
+        scope: row.scope,
+        workspaceId: row.workspace_id,
+        profile: row.profile,
+        personaId: row.persona_id || 'all',
+        topicKey: row.topic_key,
+        title: row.title,
+        content: row.content,
+        summary: row.summary,
+        pitfallTrigger: row.pitfall_trigger ?? null,
+        pitfallFix: row.pitfall_fix ?? null,
+        preventedCount: Number(row.prevented_count ?? 0),
+        tags,
+        fingerprint: row.fingerprint,
+        confidence: row.confidence,
+        importance: row.importance,
+        hitCount: row.hit_count,
+        revision: row.revision,
+        status: row.status,
+        supersedesId: row.supersedes_id,
+        supersededBy: row.superseded_by,
+        changeReason: row.change_reason,
+        sourceSessionId: row.source_session_id,
+        redactionCount: row.redaction_count,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        lastAccessedAt: row.last_accessed_at,
+        trashedAt: row.trashed_at,
+    };
+}
+function rowToRevision(row) {
+    return {
+        id: row.id,
+        memoryId: row.memory_id,
+        action: row.action,
+        prevStatus: row.prev_status,
+        nextStatus: row.next_status,
+        relatedMemoryId: row.related_memory_id,
+        reason: row.reason,
+        createdAt: row.created_at,
+    };
+}
+function buildAutoSummary(title, content) {
+    const clean = content.replace(/\s+/g, ' ').trim();
+    if (clean.length <= 160)
+        return clean;
+    return `${clean.slice(0, 157)}…`;
+}
+/**
+ * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
+ */
+export class MemoryStore {
+    dbPath;
+    db;
+    config;
+    privacy;
+    embedder;
+    closed = false;
+    cachedEngineMode;
+    cachedActivePersona;
+    cachedUiLanguage;
+    constructor(config, privacy, embedder) {
+        this.config = config;
+        this.privacy = privacy;
+        this.embedder = embedder;
+        this.dbPath = resolveDefaultDbPath(config.dbPath);
+        this.cachedEngineMode = config.smart.defaultMode;
+        this.cachedActivePersona = 'general';
+        this.cachedUiLanguage = 'zh';
+        if (this.dbPath !== ':memory:') {
+            mkdirSync(dirname(this.dbPath), { recursive: true });
+        }
+        this.db = new DatabaseSync(this.dbPath);
+        this.initSchema();
+        this.migrateSchema();
+        this.loadCachedSettings();
+    }
+    get isClosed() {
+        return this.closed;
+    }
+    assertOpen() {
+        if (this.closed) {
+            throw new Error('MemoryStore is already closed');
+        }
+    }
+    initSchema() {
+        if (this.dbPath !== ':memory:') {
+            this.db.exec('PRAGMA journal_mode = WAL;');
+        }
+        this.db.exec(`
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA busy_timeout = 3000;
+
+      CREATE TABLE IF NOT EXISTS memories (
+        id TEXT PRIMARY KEY,
+        tier TEXT NOT NULL CHECK (tier IN ('L0', 'L1', 'L2')),
+        category TEXT NOT NULL,
+        scope TEXT NOT NULL CHECK (scope IN ('global', 'workspace')),
+        workspace_id TEXT NOT NULL,
+        profile TEXT NOT NULL,
+        topic_key TEXT,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        cjk_grams TEXT NOT NULL DEFAULT '',
+        fingerprint TEXT NOT NULL,
+        embedding BLOB,
+        confidence REAL NOT NULL DEFAULT 0.8,
+        importance REAL NOT NULL DEFAULT 1.0,
+        hit_count INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'trashed')),
+        supersedes_id TEXT,
+        superseded_by TEXT,
+        change_reason TEXT,
+        source_session_id TEXT,
+        redaction_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_accessed_at INTEGER NOT NULL,
+        trashed_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_memories_scope_active
+        ON memories (profile, status, scope, workspace_id, tier);
+      CREATE INDEX IF NOT EXISTS idx_memories_topic
+        ON memories (profile, status, scope, workspace_id, topic_key);
+      CREATE INDEX IF NOT EXISTS idx_memories_fingerprint
+        ON memories (profile, status, scope, workspace_id, fingerprint);
+
+      CREATE TABLE IF NOT EXISTS memory_revisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        memory_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        prev_status TEXT,
+        next_status TEXT NOT NULL,
+        related_memory_id TEXT,
+        reason TEXT,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_revisions_memory_id
+        ON memory_revisions (memory_id, id DESC);
+
+      CREATE TABLE IF NOT EXISTS workspaces (
+        workspace_id TEXT PRIMARY KEY,
+        folder_name TEXT NOT NULL,
+        folder_path TEXT NOT NULL,
+        last_seen_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS settings_kv (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS personas (
+        id TEXT PRIMARY KEY,
+        icon TEXT NOT NULL,
+        name_zh TEXT NOT NULL,
+        name_en TEXT NOT NULL,
+        builtin INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 100,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS habit_signals (
+        profile TEXT NOT NULL,
+        habit_key TEXT NOT NULL,
+        count INTEGER NOT NULL DEFAULT 0,
+        title_zh TEXT NOT NULL,
+        title_en TEXT NOT NULL,
+        rule_zh TEXT NOT NULL,
+        rule_en TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'observing' CHECK (status IN ('observing', 'pending', 'accepted', 'dismissed')),
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (profile, habit_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS rule_conflicts (
+        id TEXT PRIMARY KEY,
+        profile TEXT NOT NULL,
+        left_memory_id TEXT NOT NULL,
+        right_memory_id TEXT NOT NULL,
+        topic_zh TEXT NOT NULL,
+        topic_en TEXT NOT NULL,
+        reason_zh TEXT NOT NULL,
+        reason_en TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved_left', 'resolved_right', 'dismissed')),
+        created_at INTEGER NOT NULL,
+        resolved_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_conflicts_pending
+        ON rule_conflicts (profile, status, created_at DESC);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS fts_unicode USING fts5(
+        memory_id UNINDEXED,
+        title,
+        summary,
+        content,
+        tags,
+        tokenize = 'unicode61'
+      );
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS fts_trigram USING fts5(
+        memory_id UNINDEXED,
+        title,
+        summary,
+        content,
+        tags,
+        tokenize = 'trigram'
+      );
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS fts_cjk_gram USING fts5(
+        memory_id UNINDEXED,
+        title_grams,
+        body_grams,
+        tags,
+        tokenize = 'unicode61'
+      );
+    `);
+    }
+    /** Idempotently migrate legacy v1 databases without data loss. */
+    migrateSchema() {
+        const columns = this.db.prepare('PRAGMA table_info(memories)').all();
+        const colSet = new Set(columns.map(c => c.name));
+        if (!colSet.has('persona_id')) {
+            this.db.exec("ALTER TABLE memories ADD COLUMN persona_id TEXT NOT NULL DEFAULT 'all';");
+        }
+        if (!colSet.has('pitfall_trigger')) {
+            this.db.exec('ALTER TABLE memories ADD COLUMN pitfall_trigger TEXT;');
+        }
+        if (!colSet.has('pitfall_fix')) {
+            this.db.exec('ALTER TABLE memories ADD COLUMN pitfall_fix TEXT;');
+        }
+        if (!colSet.has('prevented_count')) {
+            this.db.exec('ALTER TABLE memories ADD COLUMN prevented_count INTEGER NOT NULL DEFAULT 0;');
+        }
+        this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_memories_persona
+        ON memories (profile, status, persona_id, tier);
+    `);
+        // Seed built-in Focus Modes idempotently
+        const now = Date.now();
+        const seedPersona = this.db.prepare(`INSERT OR IGNORE INTO personas (id, icon, name_zh, name_en, builtin, sort_order, created_at)
+       VALUES (?, ?, ?, ?, 1, ?, ?)`);
+        seedPersona.run('general', '🌍', '日常通用', 'Everyday', 10, now);
+        seedPersona.run('work', '💼', '严谨工作', 'Focused Work', 20, now);
+        seedPersona.run('casual', '☕', '轻松闲聊', 'Casual Chat', 30, now);
+    }
+    loadCachedSettings() {
+        const mode = this.getSetting('engine_mode');
+        if (mode === 'fast' || mode === 'smart') {
+            this.cachedEngineMode = mode;
+        }
+        const persona = this.getSetting('active_persona');
+        if (typeof persona === 'string' && persona.length > 0) {
+            this.cachedActivePersona = persona;
+        }
+        const lang = this.getSetting('ui_lang');
+        if (lang === 'zh' || lang === 'en') {
+            this.cachedUiLanguage = lang;
+        }
+    }
+    getSetting(key) {
+        this.assertOpen();
+        const row = this.db.prepare('SELECT value_json FROM settings_kv WHERE key = ?').get(key);
+        if (!row)
+            return null;
+        try {
+            return JSON.parse(row.value_json);
+        }
+        catch {
+            return null;
+        }
+    }
+    setSetting(key, value, now = Date.now()) {
+        this.assertOpen();
+        this.db
+            .prepare(`INSERT INTO settings_kv (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+            .run(key, JSON.stringify(value), now);
+    }
+    getEngineMode() {
+        return this.cachedEngineMode;
+    }
+    setEngineMode(mode) {
+        this.cachedEngineMode = mode;
+        this.setSetting('engine_mode', mode);
+        return mode;
+    }
+    getUiLanguage() {
+        return this.cachedUiLanguage;
+    }
+    setUiLanguage(lang) {
+        this.cachedUiLanguage = lang;
+        this.setSetting('ui_lang', lang);
+        return lang;
+    }
+    getActivePersona() {
+        return this.cachedActivePersona;
+    }
+    setActivePersona(personaId) {
+        this.assertOpen();
+        const row = this.db.prepare('SELECT * FROM personas WHERE id = ?').get(personaId);
+        if (!row) {
+            throw new Error(`Persona mode "${personaId}" not found`);
+        }
+        this.cachedActivePersona = row.id;
+        this.setSetting('active_persona', row.id);
+        return {
+            id: row.id,
+            icon: row.icon,
+            nameZh: row.name_zh,
+            nameEn: row.name_en,
+            builtin: row.builtin === 1,
+            sortOrder: row.sort_order,
+            createdAt: row.created_at,
+        };
+    }
+    listPersonas() {
+        this.assertOpen();
+        const rows = this.db
+            .prepare('SELECT * FROM personas ORDER BY sort_order ASC, created_at ASC')
+            .all();
+        return rows.map(r => ({
+            id: r.id,
+            icon: r.icon,
+            nameZh: r.name_zh,
+            nameEn: r.name_en,
+            builtin: r.builtin === 1,
+            sortOrder: r.sort_order,
+            createdAt: r.created_at,
+        }));
+    }
+    createPersona(input, now = Date.now()) {
+        this.assertOpen();
+        const id = `mode_${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`;
+        const icon = input.icon.trim() || '✨';
+        const nameZh = input.nameZh.trim();
+        const nameEn = (input.nameEn ?? nameZh).trim();
+        this.db
+            .prepare(`INSERT INTO personas (id, icon, name_zh, name_en, builtin, sort_order, created_at)
+         VALUES (?, ?, ?, ?, 0, 100, ?)`)
+            .run(id, icon, nameZh, nameEn, now);
+        return { id, icon, nameZh, nameEn, builtin: false, sortOrder: 100, createdAt: now };
+    }
+    incrementPreventedCount(memoryIds, now = Date.now()) {
+        this.assertOpen();
+        if (memoryIds.length === 0)
+            return;
+        this.runInTransaction(() => {
+            const stmt = this.db.prepare("UPDATE memories SET prevented_count = prevented_count + 1, last_accessed_at = ? WHERE id = ? AND category = 'pitfall'");
+            for (const id of memoryIds) {
+                stmt.run(now, id);
+            }
+        });
+    }
+    recordHabitSignal(params, now = Date.now()) {
+        this.assertOpen();
+        const threshold = params.threshold ?? 3;
+        return this.runInTransaction(() => {
+            const existing = this.db
+                .prepare('SELECT * FROM habit_signals WHERE profile = ? AND habit_key = ?')
+                .get(params.profile, params.habitKey);
+            const nextCount = (existing?.count ?? 0) + 1;
+            let nextStatus = existing?.status ?? 'observing';
+            if (nextStatus === 'observing' && nextCount >= threshold) {
+                nextStatus = 'pending';
+            }
+            this.db
+                .prepare(`INSERT INTO habit_signals (profile, habit_key, count, title_zh, title_en, rule_zh, rule_en, status, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(profile, habit_key) DO UPDATE SET
+             count = excluded.count,
+             title_zh = excluded.title_zh,
+             title_en = excluded.title_en,
+             rule_zh = excluded.rule_zh,
+             rule_en = excluded.rule_en,
+             status = excluded.status,
+             updated_at = excluded.updated_at`)
+                .run(params.profile, params.habitKey, nextCount, params.titleZh, params.titleEn, params.ruleZh, params.ruleEn, nextStatus, now);
+            return {
+                habitKey: params.habitKey,
+                profile: params.profile,
+                count: nextCount,
+                titleZh: params.titleZh,
+                titleEn: params.titleEn,
+                ruleZh: params.ruleZh,
+                ruleEn: params.ruleEn,
+                status: nextStatus,
+                updatedAt: now,
+            };
+        });
+    }
+    listPendingHabits(profile = this.config.profile) {
+        this.assertOpen();
+        const rows = this.db
+            .prepare("SELECT * FROM habit_signals WHERE profile = ? AND status = 'pending' ORDER BY updated_at DESC")
+            .all(profile);
+        return rows.map(r => ({
+            habitKey: r.habit_key,
+            profile: r.profile,
+            count: r.count,
+            titleZh: r.title_zh,
+            titleEn: r.title_en,
+            ruleZh: r.rule_zh,
+            ruleEn: r.rule_en,
+            status: r.status,
+            updatedAt: r.updated_at,
+        }));
+    }
+    getHabitByKey(habitKey, profile = this.config.profile) {
+        this.assertOpen();
+        const r = this.db
+            .prepare('SELECT * FROM habit_signals WHERE profile = ? AND habit_key = ?')
+            .get(profile, habitKey);
+        if (!r)
+            return null;
+        return {
+            habitKey: r.habit_key,
+            profile: r.profile,
+            count: r.count,
+            titleZh: r.title_zh,
+            titleEn: r.title_en,
+            ruleZh: r.rule_zh,
+            ruleEn: r.rule_en,
+            status: r.status,
+            updatedAt: r.updated_at,
+        };
+    }
+    updateHabitStatus(habitKey, status, profile = this.config.profile, now = Date.now()) {
+        this.assertOpen();
+        this.db
+            .prepare('UPDATE habit_signals SET status = ?, updated_at = ? WHERE profile = ? AND habit_key = ?')
+            .run(status, now, profile, habitKey);
+    }
+    createRuleConflict(params, now = Date.now()) {
+        this.assertOpen();
+        if (params.leftMemoryId === params.rightMemoryId)
+            return null;
+        // Avoid duplicate or previously-dismissed conflict pair in either order
+        const existing = this.db
+            .prepare(`SELECT * FROM rule_conflicts
+         WHERE profile = ?
+           AND ((left_memory_id = ? AND right_memory_id = ?) OR (left_memory_id = ? AND right_memory_id = ?))
+           AND status IN ('pending', 'dismissed')
+         LIMIT 1`)
+            .get(params.profile, params.leftMemoryId, params.rightMemoryId, params.rightMemoryId, params.leftMemoryId);
+        if (existing)
+            return null;
+        const id = `cf_${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`;
+        this.db
+            .prepare(`INSERT INTO rule_conflicts (id, profile, left_memory_id, right_memory_id, topic_zh, topic_en, reason_zh, reason_en, status, created_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL)`)
+            .run(id, params.profile, params.leftMemoryId, params.rightMemoryId, params.topicZh, params.topicEn, params.reasonZh, params.reasonEn, now);
+        return {
+            id,
+            profile: params.profile,
+            leftMemoryId: params.leftMemoryId,
+            rightMemoryId: params.rightMemoryId,
+            topicZh: params.topicZh,
+            topicEn: params.topicEn,
+            reasonZh: params.reasonZh,
+            reasonEn: params.reasonEn,
+            status: 'pending',
+            createdAt: now,
+            resolvedAt: null,
+        };
+    }
+    listPendingConflicts(profile = this.config.profile) {
+        this.assertOpen();
+        const rows = this.db
+            .prepare(`SELECT rc.* FROM rule_conflicts rc
+         JOIN memories ml ON ml.id = rc.left_memory_id AND ml.status = 'active'
+         JOIN memories mr ON mr.id = rc.right_memory_id AND mr.status = 'active'
+         WHERE rc.profile = ? AND rc.status = 'pending'
+         ORDER BY rc.created_at DESC`)
+            .all(profile);
+        return rows.map(r => ({
+            id: r.id,
+            profile: r.profile,
+            leftMemoryId: r.left_memory_id,
+            rightMemoryId: r.right_memory_id,
+            topicZh: r.topic_zh,
+            topicEn: r.topic_en,
+            reasonZh: r.reason_zh,
+            reasonEn: r.reason_en,
+            status: r.status,
+            createdAt: r.created_at,
+            resolvedAt: r.resolved_at,
+        }));
+    }
+    resolveRuleConflict(conflictId, decision, now = Date.now()) {
+        this.assertOpen();
+        const row = this.db.prepare('SELECT * FROM rule_conflicts WHERE id = ?').get(conflictId);
+        if (!row)
+            return null;
+        if (decision === 'keep_left') {
+            this.trashMemory(row.right_memory_id, 'Resolved rule clash (kept left rule)', now);
+        }
+        else if (decision === 'keep_right') {
+            this.trashMemory(row.left_memory_id, 'Resolved rule clash (kept right rule)', now);
+        }
+        const nextStatus = decision === 'keep_left'
+            ? 'resolved_left'
+            : decision === 'keep_right'
+                ? 'resolved_right'
+                : 'dismissed';
+        this.db
+            .prepare('UPDATE rule_conflicts SET status = ?, resolved_at = ? WHERE id = ?')
+            .run(nextStatus, now, conflictId);
+        return {
+            id: row.id,
+            profile: row.profile,
+            leftMemoryId: row.left_memory_id,
+            rightMemoryId: row.right_memory_id,
+            topicZh: row.topic_zh,
+            topicEn: row.topic_en,
+            reasonZh: row.reason_zh,
+            reasonEn: row.reason_en,
+            status: nextStatus,
+            createdAt: row.created_at,
+            resolvedAt: now,
+        };
+    }
+    runInTransaction(fn) {
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+            const result = fn();
+            this.db.exec('COMMIT');
+            return result;
+        }
+        catch (error) {
+            try {
+                this.db.exec('ROLLBACK');
+            }
+            catch {
+                // Ignore rollback failure if transaction already aborted
+            }
+            throw error;
+        }
+    }
+    indexFts(row) {
+        const tagsStr = row.tags.join(' ');
+        const titleGrams = buildCjkGrams(row.title);
+        this.removeFts(row.id);
+        this.db
+            .prepare('INSERT INTO fts_unicode (memory_id, title, summary, content, tags) VALUES (?, ?, ?, ?, ?)')
+            .run(row.id, row.title, row.summary, row.content, tagsStr);
+        this.db
+            .prepare('INSERT INTO fts_trigram (memory_id, title, summary, content, tags) VALUES (?, ?, ?, ?, ?)')
+            .run(row.id, row.title, row.summary, row.content, tagsStr);
+        this.db
+            .prepare('INSERT INTO fts_cjk_gram (memory_id, title_grams, body_grams, tags) VALUES (?, ?, ?, ?)')
+            .run(row.id, titleGrams, row.cjkGrams, tagsStr);
+    }
+    removeFts(memoryId) {
+        this.db.prepare('DELETE FROM fts_unicode WHERE memory_id = ?').run(memoryId);
+        this.db.prepare('DELETE FROM fts_trigram WHERE memory_id = ?').run(memoryId);
+        this.db.prepare('DELETE FROM fts_cjk_gram WHERE memory_id = ?').run(memoryId);
+    }
+    logRevision(params) {
+        this.db
+            .prepare(`INSERT INTO memory_revisions (memory_id, action, prev_status, next_status, related_memory_id, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            .run(params.memoryId, params.action, params.prevStatus, params.nextStatus, params.relatedMemoryId ?? null, params.reason ?? null, params.now);
+    }
+    /**
+     * Create, merge-reinforce, or atomically supersede a memory record.
+     * All fields pass through PrivacyGuard before touching SQLite.
+     */
+    async upsertMemory(input, now = Date.now()) {
+        this.assertOpen();
+        const titleSan = this.privacy.sanitize(input.title.trim(), input.privacyModeOverride);
+        const contentSan = this.privacy.sanitize(input.content.trim(), input.privacyModeOverride);
+        const rawSummary = input.summary?.trim() || buildAutoSummary(titleSan.text, contentSan.text);
+        const summarySan = this.privacy.sanitize(rawSummary, input.privacyModeOverride);
+        const pitfallTriggerSan = input.pitfallTrigger
+            ? this.privacy.sanitize(input.pitfallTrigger.trim(), input.privacyModeOverride)
+            : null;
+        const pitfallFixSan = input.pitfallFix
+            ? this.privacy.sanitize(input.pitfallFix.trim(), input.privacyModeOverride)
+            : null;
+        const cleanTags = mergeTags([], (input.tags ?? []).map(t => this.privacy.sanitize(t, input.privacyModeOverride).text));
+        const findings = [
+            ...titleSan.findings,
+            ...contentSan.findings,
+            ...summarySan.findings,
+            ...(pitfallTriggerSan?.findings ?? []),
+            ...(pitfallFixSan?.findings ?? []),
+        ];
+        const totalRedactions = titleSan.totalRedactions +
+            contentSan.totalRedactions +
+            summarySan.totalRedactions +
+            (pitfallTriggerSan?.totalRedactions ?? 0) +
+            (pitfallFixSan?.totalRedactions ?? 0);
+        const tier = input.tier ?? 'L2';
+        const category = input.category ?? (tier === 'L0' ? 'rule' : 'experience');
+        const scope = input.scope ?? (tier === 'L1' ? 'workspace' : 'global');
+        const workspaceId = scope === 'global' ? 'global' : (input.workspaceId ?? 'global');
+        const profile = input.profile ?? this.config.profile;
+        const personaId = input.personaId?.trim() || 'all';
+        const topicKey = input.topicKey?.trim() ? input.topicKey.trim().toLowerCase() : null;
+        const confidence = Math.max(0.1, Math.min(1.0, input.confidence ?? (tier === 'L0' ? 1.0 : 0.8)));
+        const importance = Math.max(0.1, Math.min(3.0, input.importance ?? (tier === 'L0' ? 2.0 : 1.0)));
+        const combinedText = [
+            titleSan.text,
+            summarySan.text,
+            contentSan.text,
+            pitfallTriggerSan?.text ?? '',
+            pitfallFixSan?.text ?? '',
+            cleanTags.join(' '),
+        ]
+            .filter(Boolean)
+            .join('\n');
+        const cjkGrams = buildCjkGrams(combinedText);
+        const fingerprint = computeFingerprint(titleSan.text, contentSan.text);
+        const embeddingVec = await this.embedder.embed(combinedText);
+        const embeddingBlob = serializeEmbedding(embeddingVec);
+        return this.runInTransaction(() => {
+            // 1. Check explicit supersession or same-topicKey conflict first
+            let targetToSupersede;
+            if (input.supersedesId) {
+                const found = this.db
+                    .prepare('SELECT * FROM memories WHERE id = ?')
+                    .get(input.supersedesId);
+                if (found && found.status === 'active') {
+                    targetToSupersede = found;
+                }
+            }
+            else if (topicKey) {
+                const found = this.db
+                    .prepare(`SELECT * FROM memories
+             WHERE profile = ? AND status = 'active' AND scope = ? AND workspace_id = ? AND topic_key = ?
+             ORDER BY revision DESC, updated_at DESC LIMIT 1`)
+                    .get(profile, scope, workspaceId, topicKey);
+                if (found) {
+                    if (found.fingerprint === fingerprint) {
+                        // Identical content on same topicKey -> reinforce in place
+                        const mergedTags = mergeTags(rowToRecord(found).tags, cleanTags);
+                        const newConf = reinforceConfidence(found.confidence, confidence);
+                        this.db
+                            .prepare(`UPDATE memories
+                 SET confidence = ?, tags_json = ?, hit_count = hit_count + 1,
+                     updated_at = ?, last_accessed_at = ?, redaction_count = redaction_count + ?
+                 WHERE id = ?`)
+                            .run(newConf, JSON.stringify(mergedTags), now, now, totalRedactions, found.id);
+                        this.indexFts({
+                            id: found.id,
+                            title: found.title,
+                            summary: found.summary,
+                            content: found.content,
+                            tags: mergedTags,
+                            cjkGrams: found.cjk_grams,
+                        });
+                        this.logRevision({
+                            memoryId: found.id,
+                            action: 'merge',
+                            prevStatus: 'active',
+                            nextStatus: 'active',
+                            reason: 'Identical topicKey fingerprint reinforcement',
+                            now,
+                        });
+                        const updated = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(found.id);
+                        return {
+                            outcome: 'merged',
+                            record: rowToRecord(updated),
+                            redactions: findings,
+                        };
+                    }
+                    targetToSupersede = found;
+                }
+            }
+            // 2. If not superseding, check exact fingerprint or near-duplicate merge
+            if (!targetToSupersede) {
+                const exact = this.db
+                    .prepare(`SELECT * FROM memories
+             WHERE profile = ? AND status = 'active' AND scope = ? AND workspace_id = ? AND fingerprint = ?
+             LIMIT 1`)
+                    .get(profile, scope, workspaceId, fingerprint);
+                let mergeTarget = exact;
+                if (!mergeTarget) {
+                    const candidates = this.db
+                        .prepare(`SELECT * FROM memories
+               WHERE profile = ? AND status = 'active' AND scope = ? AND workspace_id = ? AND tier = ?
+               ORDER BY updated_at DESC LIMIT 100`)
+                        .all(profile, scope, workspaceId, tier);
+                    let bestSim = 0;
+                    for (const cand of candidates) {
+                        // Never merge across explicitly distinct topic keys
+                        if (topicKey && cand.topic_key && cand.topic_key !== topicKey)
+                            continue;
+                        const candText = `${cand.title}\n${cand.content}`;
+                        const candVec = deserializeEmbedding(cand.embedding);
+                        const sim = computeDuplicateSimilarity(`${titleSan.text}\n${contentSan.text}`, candText, embeddingVec, candVec);
+                        if (sim >= this.config.metabolism.nearDuplicateThreshold && sim > bestSim) {
+                            bestSim = sim;
+                            mergeTarget = cand;
+                        }
+                    }
+                }
+                if (mergeTarget) {
+                    const mergedTags = mergeTags(rowToRecord(mergeTarget).tags, cleanTags);
+                    const newConf = reinforceConfidence(mergeTarget.confidence, confidence);
+                    const richerContent = contentSan.text.length > mergeTarget.content.length ? contentSan.text : mergeTarget.content;
+                    const richerSummary = summarySan.text.length > mergeTarget.summary.length ? summarySan.text : mergeTarget.summary;
+                    const richerGrams = buildCjkGrams(`${mergeTarget.title}\n${richerSummary}\n${richerContent}\n${mergedTags.join(' ')}`);
+                    this.db
+                        .prepare(`UPDATE memories
+               SET content = ?, summary = ?, tags_json = ?, cjk_grams = ?,
+                   confidence = ?, hit_count = hit_count + 1,
+                   updated_at = ?, last_accessed_at = ?, redaction_count = redaction_count + ?
+               WHERE id = ?`)
+                        .run(richerContent, richerSummary, JSON.stringify(mergedTags), richerGrams, newConf, now, now, totalRedactions, mergeTarget.id);
+                    this.indexFts({
+                        id: mergeTarget.id,
+                        title: mergeTarget.title,
+                        summary: richerSummary,
+                        content: richerContent,
+                        tags: mergedTags,
+                        cjkGrams: richerGrams,
+                    });
+                    this.logRevision({
+                        memoryId: mergeTarget.id,
+                        action: 'merge',
+                        prevStatus: 'active',
+                        nextStatus: 'active',
+                        reason: 'Near-duplicate memory merged and reinforced',
+                        now,
+                    });
+                    const updated = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(mergeTarget.id);
+                    return {
+                        outcome: 'merged',
+                        record: rowToRecord(updated),
+                        redactions: findings,
+                    };
+                }
+            }
+            // 3. Insert new record (and atomically supersede old record if applicable)
+            const newId = generateMemoryId();
+            const nextRevision = targetToSupersede ? targetToSupersede.revision + 1 : 1;
+            const supersedesId = targetToSupersede ? targetToSupersede.id : null;
+            const changeReason = input.changeReason ??
+                (targetToSupersede
+                    ? topicKey
+                        ? `Superseded active memory on topic "${topicKey}"`
+                        : `Superseded memory ${targetToSupersede.id}`
+                    : null);
+            this.db
+                .prepare(`INSERT INTO memories (
+             id, tier, category, scope, workspace_id, profile, persona_id, topic_key,
+             title, content, summary, pitfall_trigger, pitfall_fix, prevented_count,
+             tags_json, cjk_grams, fingerprint, embedding,
+             confidence, importance, hit_count, revision, status,
+             supersedes_id, superseded_by, change_reason, source_session_id,
+             redaction_count, created_at, updated_at, last_accessed_at, trashed_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, NULL)`)
+                .run(newId, tier, category, scope, workspaceId, profile, personaId, topicKey, titleSan.text, contentSan.text, summarySan.text, pitfallTriggerSan?.text ?? null, pitfallFixSan?.text ?? null, JSON.stringify(cleanTags), cjkGrams, fingerprint, embeddingBlob, confidence, importance, nextRevision, supersedesId, changeReason, input.sourceSessionId ?? null, totalRedactions, now, now, now);
+            this.indexFts({
+                id: newId,
+                title: titleSan.text,
+                summary: summarySan.text,
+                content: contentSan.text,
+                tags: cleanTags,
+                cjkGrams,
+            });
+            let supersededRecord;
+            if (targetToSupersede) {
+                this.db
+                    .prepare(`UPDATE memories
+             SET status = 'superseded', superseded_by = ?, updated_at = ?
+             WHERE id = ?`)
+                    .run(newId, now, targetToSupersede.id);
+                this.removeFts(targetToSupersede.id);
+                this.logRevision({
+                    memoryId: targetToSupersede.id,
+                    action: 'supersede',
+                    prevStatus: 'active',
+                    nextStatus: 'superseded',
+                    relatedMemoryId: newId,
+                    reason: changeReason,
+                    now,
+                });
+                this.logRevision({
+                    memoryId: newId,
+                    action: 'create',
+                    prevStatus: null,
+                    nextStatus: 'active',
+                    relatedMemoryId: targetToSupersede.id,
+                    reason: changeReason,
+                    now,
+                });
+                const oldUpdated = this.db
+                    .prepare('SELECT * FROM memories WHERE id = ?')
+                    .get(targetToSupersede.id);
+                supersededRecord = rowToRecord(oldUpdated);
+            }
+            else {
+                this.logRevision({
+                    memoryId: newId,
+                    action: 'create',
+                    prevStatus: null,
+                    nextStatus: 'active',
+                    reason: changeReason,
+                    now,
+                });
+            }
+            const created = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(newId);
+            return {
+                outcome: targetToSupersede ? 'superseded' : 'created',
+                record: rowToRecord(created),
+                supersededRecord,
+                redactions: findings,
+            };
+        });
+    }
+    /**
+     * 4-arm hybrid CJK + lexical + semantic RRF retrieval.
+     * Arms: (1) FTS5 unicode61, (2) FTS5 trigram (>=3 chars), (3) FTS5 CJK unigram+bigram,
+     * (4) Parameterized LIKE safety net + Semantic vector cosine reranking.
+     */
+    async search(options) {
+        this.assertOpen();
+        const query = options.query.trim();
+        if (!query)
+            return [];
+        const profile = options.profile ?? this.config.profile;
+        const workspaceId = options.workspaceId ?? 'global';
+        const scopeFilter = options.scope ?? 'all';
+        const limit = Math.max(1, Math.min(50, options.limit ?? 10));
+        const now = options.now ?? Date.now();
+        const includeHistory = options.includeHistory === true;
+        const minConfidence = options.minConfidence ?? 0;
+        const allowedTiers = options.tiers ? new Set(options.tiers) : null;
+        const allowedCategories = options.categories ? new Set(options.categories) : null;
+        const candidateCap = Math.max(60, limit * 8);
+        const unicodeRanks = new Map();
+        const trigramRanks = new Map();
+        const cjkGramRanks = new Map();
+        const likeRanks = new Map();
+        const runFtsArm = (sql, ftsQuery, rankMap) => {
+            if (!ftsQuery)
+                return;
+            try {
+                const rows = this.db.prepare(sql).all(ftsQuery, candidateCap);
+                rows.forEach((r, idx) => {
+                    if (!rankMap.has(r.memory_id))
+                        rankMap.set(r.memory_id, idx + 1);
+                });
+            }
+            catch {
+                // Malformed edge-case FTS expression safely skipped; other arms remain active
+            }
+        };
+        // Arm 1: FTS5 unicode61 (weighted: title 3.0, summary 2.0, content 1.0, tags 2.5)
+        runFtsArm(`SELECT memory_id, bm25(fts_unicode, 0.0, 3.0, 2.0, 1.0, 2.5) AS rank_score
+       FROM fts_unicode
+       WHERE fts_unicode MATCH ?
+       ORDER BY rank_score ASC
+       LIMIT ?`, buildUnicodeFtsQuery(query), unicodeRanks);
+        // Arm 2: FTS5 trigram (>=3 char continuous CJK phrases & substrings)
+        runFtsArm(`SELECT memory_id, bm25(fts_trigram, 0.0, 3.0, 2.0, 1.0, 2.5) AS rank_score
+       FROM fts_trigram
+       WHERE fts_trigram MATCH ?
+       ORDER BY rank_score ASC
+       LIMIT ?`, buildTrigramFtsQuery(query), trigramRanks);
+        // Arm 3: FTS5 CJK Unigram+Bigram inverted index (fast BM25 for 1-2 char Chinese terms)
+        runFtsArm(`SELECT memory_id, bm25(fts_cjk_gram, 0.0, 3.0, 1.5, 2.5) AS rank_score
+       FROM fts_cjk_gram
+       WHERE fts_cjk_gram MATCH ?
+       ORDER BY rank_score ASC
+       LIMIT ?`, buildCjkGramFtsQuery(query), cjkGramRanks);
+        // Arm 3b: Parameterized LIKE safety net for 1-2 char terms or symbol queries
+        const likeTerms = extractLikeFallbackTerms(query);
+        if (likeTerms.length > 0) {
+            const clauses = likeTerms.map(() => '(title LIKE ? OR summary LIKE ? OR content LIKE ? OR tags_json LIKE ?)');
+            const params = [profile];
+            for (const term of likeTerms) {
+                const pat = `%${term.replace(/[%_]/g, '')}%`;
+                params.push(pat, pat, pat, pat);
+            }
+            params.push(candidateCap);
+            const statusClause = includeHistory ? "status != 'trashed'" : "status = 'active'";
+            const likeRows = this.db
+                .prepare(`SELECT id FROM memories
+           WHERE profile = ? AND ${statusClause} AND (${clauses.join(' OR ')})
+           ORDER BY updated_at DESC LIMIT ?`)
+                .all(...params);
+            likeRows.forEach((r, idx) => {
+                likeRanks.set(r.id, idx + 1);
+            });
+        }
+        // Collect candidate rows (lexical union + bounded active pool for cross-language semantic arm)
+        const candidateIds = new Set([
+            ...unicodeRanks.keys(),
+            ...trigramRanks.keys(),
+            ...cjkGramRanks.keys(),
+            ...likeRanks.keys(),
+        ]);
+        const rowsById = new Map();
+        if (candidateIds.size > 0) {
+            const ids = [...candidateIds];
+            const placeholders = ids.map(() => '?').join(',');
+            const fetched = this.db
+                .prepare(`SELECT * FROM memories WHERE id IN (${placeholders})`)
+                .all(...ids);
+            for (const row of fetched)
+                rowsById.set(row.id, row);
+        }
+        // Add bounded scoped pool so pure cross-language semantic queries (Arm 4) can still recall
+        const statusClause = includeHistory ? "status != 'trashed'" : "status = 'active'";
+        const semanticPool = this.db
+            .prepare(`SELECT * FROM memories
+         WHERE profile = ? AND ${statusClause} AND (scope = 'global' OR workspace_id = ?)
+         ORDER BY updated_at DESC LIMIT 300`)
+            .all(profile, workspaceId);
+        for (const row of semanticPool) {
+            if (!rowsById.has(row.id))
+                rowsById.set(row.id, row);
+        }
+        const queryVec = await this.embedder.embed(query);
+        const { rrfK, lexicalWeight, trigramWeight, cjkGramWeight, semanticWeight, workspaceBoost, } = this.config.retrieval;
+        const results = [];
+        for (const row of rowsById.values()) {
+            if (row.profile !== profile)
+                continue;
+            if (!includeHistory && row.status !== 'active')
+                continue;
+            if (includeHistory && row.status === 'trashed')
+                continue;
+            // Scope & Persona isolation
+            if (row.scope === 'workspace' && row.workspace_id !== workspaceId)
+                continue;
+            if (scopeFilter === 'global' && row.scope !== 'global')
+                continue;
+            if (scopeFilter === 'workspace' && row.scope !== 'workspace')
+                continue;
+            if (options.personaId && options.personaId !== 'all') {
+                const rowPersona = row.persona_id || 'all';
+                if (rowPersona !== 'all' && rowPersona !== options.personaId)
+                    continue;
+            }
+            if (allowedTiers && !allowedTiers.has(row.tier))
+                continue;
+            if (allowedCategories && !allowedCategories.has(row.category))
+                continue;
+            const record = rowToRecord(row);
+            const effectiveConfidence = computeEffectiveConfidence(record, this.config.metabolism, now);
+            if (effectiveConfidence < minConfidence)
+                continue;
+            const uRank = unicodeRanks.get(row.id) ?? null;
+            const tRank = trigramRanks.get(row.id) ?? null;
+            const cRank = cjkGramRanks.get(row.id) ?? null;
+            const lRank = likeRanks.get(row.id) ?? null;
+            let rrfScore = 0;
+            if (uRank !== null)
+                rrfScore += lexicalWeight / (rrfK + uRank);
+            if (tRank !== null)
+                rrfScore += trigramWeight / (rrfK + tRank);
+            if (cRank !== null)
+                rrfScore += cjkGramWeight / (rrfK + cRank);
+            if (lRank !== null)
+                rrfScore += 0.65 / (rrfK + lRank);
+            const docVec = deserializeEmbedding(row.embedding);
+            const semanticScore = Math.max(0, cosineSimilarity(queryVec, docVec));
+            // Skip entries that matched neither lexical arms nor meaningful semantic similarity
+            if (rrfScore === 0 && semanticScore < 0.22)
+                continue;
+            const scopeBoost = row.scope === 'workspace' && row.workspace_id === workspaceId ? workspaceBoost : 1.0;
+            const combinedBase = rrfScore + semanticWeight * semanticScore;
+            const finalScore = combinedBase * effectiveConfidence * scopeBoost * (0.85 + 0.15 * row.importance);
+            results.push({
+                record,
+                score: Number(finalScore.toFixed(6)),
+                breakdown: {
+                    unicodeRank: uRank,
+                    trigramRank: tRank,
+                    cjkGramRank: cRank,
+                    likeRank: lRank,
+                    rrfScore: Number(rrfScore.toFixed(6)),
+                    semanticScore: Number(semanticScore.toFixed(4)),
+                    effectiveConfidence: Number(effectiveConfidence.toFixed(4)),
+                    scopeBoost,
+                },
+            });
+        }
+        results.sort((a, b) => b.score - a.score);
+        const topResults = results.slice(0, limit);
+        if (options.recordHits !== false && topResults.length > 0) {
+            this.runInTransaction(() => {
+                const stmt = this.db.prepare('UPDATE memories SET hit_count = hit_count + 1, last_accessed_at = ? WHERE id = ?');
+                for (const item of topResults) {
+                    stmt.run(now, item.record.id);
+                }
+            });
+        }
+        return topResults;
+    }
+    /** Soft-delete a memory into the recycle bin. */
+    trashMemory(id, reason = 'Deleted by user/agent', now = Date.now()) {
+        this.assertOpen();
+        return this.runInTransaction(() => {
+            const existing = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id);
+            if (!existing || existing.status === 'trashed')
+                return false;
+            this.db
+                .prepare("UPDATE memories SET status = 'trashed', trashed_at = ?, updated_at = ?, change_reason = ? WHERE id = ?")
+                .run(now, now, reason, id);
+            this.removeFts(id);
+            this.logRevision({
+                memoryId: id,
+                action: 'trash',
+                prevStatus: existing.status,
+                nextStatus: 'trashed',
+                reason,
+                now,
+            });
+            return true;
+        });
+    }
+    /** Restore a soft-deleted memory from the recycle bin. */
+    restoreMemory(id, reason = 'Restored from recycle bin', now = Date.now()) {
+        this.assertOpen();
+        return this.runInTransaction(() => {
+            const existing = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id);
+            if (!existing || existing.status !== 'trashed')
+                return null;
+            this.db
+                .prepare("UPDATE memories SET status = 'active', trashed_at = NULL, updated_at = ?, last_accessed_at = ? WHERE id = ?")
+                .run(now, now, id);
+            const restored = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id);
+            const record = rowToRecord(restored);
+            this.indexFts({
+                id: record.id,
+                title: record.title,
+                summary: record.summary,
+                content: record.content,
+                tags: record.tags,
+                cjkGrams: restored.cjk_grams,
+            });
+            this.logRevision({
+                memoryId: id,
+                action: 'restore',
+                prevStatus: 'trashed',
+                nextStatus: 'active',
+                reason,
+                now,
+            });
+            return record;
+        });
+    }
+    /**
+     * Transactionally roll back a memory:
+     * - If `id` is trashed -> restores it to active.
+     * - If `id` is active and has `supersedes_id` -> trashes `id` and reactivates its predecessor.
+     * - If `id` is superseded -> trashes its active descendant(s) in the chain and reactivates `id`.
+     */
+    rollbackMemory(id, reason = 'Rolled back revision', now = Date.now()) {
+        this.assertOpen();
+        return this.runInTransaction(() => {
+            const target = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id);
+            if (!target)
+                return null;
+            if (target.status === 'trashed') {
+                this.db
+                    .prepare("UPDATE memories SET status = 'active', trashed_at = NULL, updated_at = ?, last_accessed_at = ? WHERE id = ?")
+                    .run(now, now, target.id);
+                const restored = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(target.id);
+                const record = rowToRecord(restored);
+                this.indexFts({
+                    id: record.id,
+                    title: record.title,
+                    summary: record.summary,
+                    content: record.content,
+                    tags: record.tags,
+                    cjkGrams: restored.cjk_grams,
+                });
+                this.logRevision({
+                    memoryId: target.id,
+                    action: 'rollback',
+                    prevStatus: 'trashed',
+                    nextStatus: 'active',
+                    reason,
+                    now,
+                });
+                return record;
+            }
+            if (target.status === 'active' && target.supersedes_id) {
+                const predecessor = this.db
+                    .prepare('SELECT * FROM memories WHERE id = ?')
+                    .get(target.supersedes_id);
+                if (!predecessor)
+                    return null;
+                this.db
+                    .prepare("UPDATE memories SET status = 'trashed', trashed_at = ?, updated_at = ?, change_reason = ? WHERE id = ?")
+                    .run(now, now, reason, target.id);
+                this.removeFts(target.id);
+                this.db
+                    .prepare("UPDATE memories SET status = 'active', superseded_by = NULL, trashed_at = NULL, updated_at = ?, last_accessed_at = ? WHERE id = ?")
+                    .run(now, now, predecessor.id);
+                const reactivated = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(predecessor.id);
+                const record = rowToRecord(reactivated);
+                this.indexFts({
+                    id: record.id,
+                    title: record.title,
+                    summary: record.summary,
+                    content: record.content,
+                    tags: record.tags,
+                    cjkGrams: reactivated.cjk_grams,
+                });
+                this.logRevision({
+                    memoryId: target.id,
+                    action: 'rollback',
+                    prevStatus: 'active',
+                    nextStatus: 'trashed',
+                    relatedMemoryId: predecessor.id,
+                    reason,
+                    now,
+                });
+                this.logRevision({
+                    memoryId: predecessor.id,
+                    action: 'rollback',
+                    prevStatus: predecessor.status,
+                    nextStatus: 'active',
+                    relatedMemoryId: target.id,
+                    reason,
+                    now,
+                });
+                return record;
+            }
+            if (target.status === 'superseded') {
+                // Walk forward along superseded_by chain and trash newer descendants
+                let cursorId = target.superseded_by;
+                const visited = new Set([target.id]);
+                while (cursorId && !visited.has(cursorId)) {
+                    visited.add(cursorId);
+                    const child = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(cursorId);
+                    if (!child)
+                        break;
+                    if (child.status !== 'trashed') {
+                        this.db
+                            .prepare("UPDATE memories SET status = 'trashed', trashed_at = ?, updated_at = ?, change_reason = ? WHERE id = ?")
+                            .run(now, now, reason, child.id);
+                        this.removeFts(child.id);
+                        this.logRevision({
+                            memoryId: child.id,
+                            action: 'rollback',
+                            prevStatus: child.status,
+                            nextStatus: 'trashed',
+                            relatedMemoryId: target.id,
+                            reason,
+                            now,
+                        });
+                    }
+                    cursorId = child.superseded_by;
+                }
+                this.db
+                    .prepare("UPDATE memories SET status = 'active', superseded_by = NULL, trashed_at = NULL, updated_at = ?, last_accessed_at = ? WHERE id = ?")
+                    .run(now, now, target.id);
+                const reactivated = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(target.id);
+                const record = rowToRecord(reactivated);
+                this.indexFts({
+                    id: record.id,
+                    title: record.title,
+                    summary: record.summary,
+                    content: record.content,
+                    tags: record.tags,
+                    cjkGrams: reactivated.cjk_grams,
+                });
+                this.logRevision({
+                    memoryId: target.id,
+                    action: 'rollback',
+                    prevStatus: 'superseded',
+                    nextStatus: 'active',
+                    reason,
+                    now,
+                });
+                return record;
+            }
+            return null;
+        });
+    }
+    getById(id) {
+        this.assertOpen();
+        const row = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id);
+        return row ? rowToRecord(row) : null;
+    }
+    list(filter) {
+        this.assertOpen();
+        const profile = filter?.profile ?? this.config.profile;
+        const status = filter?.status ?? 'active';
+        const limit = Math.max(1, Math.min(500, filter?.limit ?? 100));
+        const where = ['profile = ?', 'status = ?'];
+        const params = [profile, status];
+        if (filter?.tier) {
+            where.push('tier = ?');
+            params.push(filter.tier);
+        }
+        if (filter?.category) {
+            where.push('category = ?');
+            params.push(filter.category);
+        }
+        if (filter?.personaId && filter.personaId !== 'all') {
+            where.push("(persona_id = 'all' OR persona_id = ?)");
+            params.push(filter.personaId);
+        }
+        if (filter?.scope === 'global') {
+            where.push("scope = 'global'");
+        }
+        else if (filter?.scope === 'workspace') {
+            where.push("scope = 'workspace'");
+            if (filter.workspaceId) {
+                where.push('workspace_id = ?');
+                params.push(filter.workspaceId);
+            }
+        }
+        else if (filter?.workspaceId) {
+            where.push("(scope = 'global' OR workspace_id = ?)");
+            params.push(filter.workspaceId);
+        }
+        params.push(limit);
+        const rows = this.db
+            .prepare(`SELECT * FROM memories
+         WHERE ${where.join(' AND ')}
+         ORDER BY importance DESC, confidence DESC, updated_at DESC
+         LIMIT ?`)
+            .all(...params);
+        return rows.map(rowToRecord);
+    }
+    getRevisions(memoryId) {
+        this.assertOpen();
+        const rows = this.db
+            .prepare('SELECT * FROM memory_revisions WHERE memory_id = ? ORDER BY id ASC')
+            .all(memoryId);
+        return rows.map(rowToRevision);
+    }
+    /** Record human-friendly folder metadata for an internal workspace key. */
+    upsertWorkspace(workspaceId, folderPath, now = Date.now()) {
+        this.assertOpen();
+        if (!workspaceId || workspaceId === 'global')
+            return;
+        const resolved = resolve(folderPath);
+        const rawName = basename(resolved) || resolved;
+        this.db
+            .prepare(`INSERT INTO workspaces (workspace_id, folder_name, folder_path, last_seen_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(workspace_id) DO UPDATE SET
+           folder_name = excluded.folder_name,
+           folder_path = excluded.folder_path,
+           last_seen_at = excluded.last_seen_at`)
+            .run(workspaceId, rawName, resolved, now);
+    }
+    /** List known project folders with human-friendly names (disambiguated when two folders share a basename). */
+    listWorkspaces() {
+        this.assertOpen();
+        const rows = this.db
+            .prepare('SELECT workspace_id, folder_name, folder_path, last_seen_at FROM workspaces ORDER BY last_seen_at DESC')
+            .all();
+        const nameCounts = new Map();
+        for (const r of rows) {
+            nameCounts.set(r.folder_name, (nameCounts.get(r.folder_name) ?? 0) + 1);
+        }
+        return rows.map(r => {
+            let displayName = r.folder_name;
+            if ((nameCounts.get(r.folder_name) ?? 0) > 1) {
+                const parent = basename(dirname(r.folder_path));
+                if (parent)
+                    displayName = `${parent} / ${r.folder_name}`;
+            }
+            return {
+                workspaceId: r.workspace_id,
+                folderName: displayName,
+                folderPath: r.folder_path,
+                lastSeenAt: r.last_seen_at,
+            };
+        });
+    }
+    /** Walk supersedes_id / superseded_by links to return full version lineage oldest -> newest. */
+    getVersionChain(id) {
+        this.assertOpen();
+        const start = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id);
+        if (!start)
+            return [];
+        const visited = new Set([start.id]);
+        const backward = [];
+        let cursorPrev = start.supersedes_id;
+        while (cursorPrev && !visited.has(cursorPrev)) {
+            visited.add(cursorPrev);
+            const prev = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(cursorPrev);
+            if (!prev)
+                break;
+            backward.push(prev);
+            cursorPrev = prev.supersedes_id;
+        }
+        const forward = [];
+        let cursorNext = start.superseded_by;
+        while (cursorNext && !visited.has(cursorNext)) {
+            visited.add(cursorNext);
+            const next = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(cursorNext);
+            if (!next)
+                break;
+            forward.push(next);
+            cursorNext = next.superseded_by;
+        }
+        return [...backward.reverse(), start, ...forward].map(rowToRecord);
+    }
+    /** Permanently remove one trashed item (or all trashed items when id is omitted). */
+    purgeTrashed(id) {
+        this.assertOpen();
+        return this.runInTransaction(() => {
+            if (id) {
+                const existing = this.db
+                    .prepare("SELECT id FROM memories WHERE id = ? AND status = 'trashed'")
+                    .get(id);
+                if (!existing)
+                    return 0;
+                this.db.prepare('DELETE FROM memories WHERE id = ?').run(id);
+                this.removeFts(id);
+                return 1;
+            }
+            const rows = this.db
+                .prepare("SELECT id FROM memories WHERE status = 'trashed'")
+                .all();
+            for (const r of rows) {
+                this.db.prepare('DELETE FROM memories WHERE id = ?').run(r.id);
+                this.removeFts(r.id);
+            }
+            return rows.length;
+        });
+    }
+    /**
+     * One-click tidy: merges near-duplicate active memories (keeping the stronger/newer entry)
+     * and executes standard confidence-decay archival + expired recycle-bin purge.
+     */
+    tidy(workspaceId, now = Date.now()) {
+        this.assertOpen();
+        const start = Date.now();
+        let merged = 0;
+        this.runInTransaction(() => {
+            const where = workspaceId
+                ? "profile = ? AND status = 'active' AND (scope = 'global' OR workspace_id = ?)"
+                : "profile = ? AND status = 'active'";
+            const params = workspaceId ? [this.config.profile, workspaceId] : [this.config.profile];
+            const rows = this.db
+                .prepare(`SELECT * FROM memories WHERE ${where} ORDER BY importance DESC, confidence DESC, updated_at DESC`)
+                .all(...params);
+            const consumed = new Set();
+            const threshold = Math.min(this.config.metabolism.nearDuplicateThreshold, 0.78);
+            for (let i = 0; i < rows.length; i += 1) {
+                const keep = rows[i];
+                if (consumed.has(keep.id))
+                    continue;
+                const keepVec = deserializeEmbedding(keep.embedding);
+                const keepText = `${keep.title}\n${keep.content}`;
+                for (let j = i + 1; j < rows.length; j += 1) {
+                    const dup = rows[j];
+                    if (consumed.has(dup.id))
+                        continue;
+                    if (dup.scope !== keep.scope || dup.workspace_id !== keep.workspace_id)
+                        continue;
+                    if (dup.tier !== keep.tier)
+                        continue;
+                    if (keep.topic_key && dup.topic_key && keep.topic_key !== dup.topic_key)
+                        continue;
+                    const dupVec = deserializeEmbedding(dup.embedding);
+                    const sim = computeDuplicateSimilarity(keepText, `${dup.title}\n${dup.content}`, keepVec, dupVec);
+                    if (sim >= threshold) {
+                        consumed.add(dup.id);
+                        const mergedTags = mergeTags(rowToRecord(keep).tags, rowToRecord(dup).tags);
+                        const newConf = reinforceConfidence(keep.confidence, dup.confidence);
+                        this.db
+                            .prepare(`UPDATE memories
+                 SET confidence = ?, tags_json = ?, hit_count = hit_count + ?, updated_at = ?
+                 WHERE id = ?`)
+                            .run(newConf, JSON.stringify(mergedTags), dup.hit_count + 1, now, keep.id);
+                        this.db
+                            .prepare("UPDATE memories SET status = 'trashed', trashed_at = ?, updated_at = ?, change_reason = ? WHERE id = ?")
+                            .run(now, now, `Merged into duplicate ${keep.id}`, dup.id);
+                        this.removeFts(dup.id);
+                        this.logRevision({
+                            memoryId: dup.id,
+                            action: 'merge',
+                            prevStatus: 'active',
+                            nextStatus: 'trashed',
+                            relatedMemoryId: keep.id,
+                            reason: 'Merged during one-click tidy',
+                            now,
+                        });
+                        merged += 1;
+                    }
+                }
+            }
+        });
+        const maint = this.runMaintenance(now);
+        return {
+            merged,
+            archived: maint.archived,
+            purged: maint.purged,
+            durationMs: Date.now() - start,
+        };
+    }
+    /**
+     * Run periodic metabolism maintenance:
+     * - Archive stale L2/L1 memories whose effective confidence decayed below autoArchiveThreshold
+     * - Physically purge trashed memories older than recycleBinRetentionDays
+     */
+    runMaintenance(now = Date.now()) {
+        this.assertOpen();
+        const start = Date.now();
+        let evaluated = 0;
+        let archived = 0;
+        let purged = 0;
+        this.runInTransaction(() => {
+            const activeRows = this.db
+                .prepare("SELECT * FROM memories WHERE status = 'active' AND tier != 'L0'")
+                .all();
+            evaluated = activeRows.length;
+            for (const row of activeRows) {
+                const record = rowToRecord(row);
+                if (shouldAutoArchive(record, this.config.metabolism, now)) {
+                    this.db
+                        .prepare("UPDATE memories SET status = 'trashed', trashed_at = ?, updated_at = ?, change_reason = ? WHERE id = ?")
+                        .run(now, now, 'Auto-archived due to confidence decay', record.id);
+                    this.removeFts(record.id);
+                    this.logRevision({
+                        memoryId: record.id,
+                        action: 'archive',
+                        prevStatus: 'active',
+                        nextStatus: 'trashed',
+                        reason: 'Auto-archived due to confidence decay',
+                        now,
+                    });
+                    archived += 1;
+                }
+            }
+            const trashedRows = this.db
+                .prepare("SELECT * FROM memories WHERE status = 'trashed'")
+                .all();
+            for (const row of trashedRows) {
+                const record = rowToRecord(row);
+                if (shouldPurgeTrashed(record, this.config.metabolism, now)) {
+                    this.db.prepare('DELETE FROM memories WHERE id = ?').run(record.id);
+                    this.removeFts(record.id);
+                    purged += 1;
+                }
+            }
+        });
+        return {
+            evaluated,
+            archived,
+            purged,
+            durationMs: Date.now() - start,
+        };
+    }
+    /** Update timestamps for a record (primarily used for deterministic decay testing & migration). */
+    touchTimestamps(id, timestamps) {
+        this.assertOpen();
+        const sets = [];
+        const params = [];
+        if (timestamps.createdAt !== undefined) {
+            sets.push('created_at = ?');
+            params.push(timestamps.createdAt);
+        }
+        if (timestamps.updatedAt !== undefined) {
+            sets.push('updated_at = ?');
+            params.push(timestamps.updatedAt);
+        }
+        if (timestamps.lastAccessedAt !== undefined) {
+            sets.push('last_accessed_at = ?');
+            params.push(timestamps.lastAccessedAt);
+        }
+        if (timestamps.trashedAt !== undefined) {
+            sets.push('trashed_at = ?');
+            params.push(timestamps.trashedAt);
+        }
+        if (sets.length === 0)
+            return;
+        params.push(id);
+        this.db.prepare(`UPDATE memories SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    }
+    stats() {
+        this.assertOpen();
+        const byStatus = { active: 0, superseded: 0, trashed: 0 };
+        const byTier = { L0: 0, L1: 0, L2: 0 };
+        const byScope = { global: 0, workspace: 0 };
+        const statusRows = this.db
+            .prepare('SELECT status, COUNT(*) AS cnt FROM memories GROUP BY status')
+            .all();
+        for (const r of statusRows)
+            byStatus[r.status] = Number(r.cnt);
+        const tierRows = this.db
+            .prepare("SELECT tier, COUNT(*) AS cnt FROM memories WHERE status = 'active' GROUP BY tier")
+            .all();
+        for (const r of tierRows)
+            byTier[r.tier] = Number(r.cnt);
+        const scopeRows = this.db
+            .prepare("SELECT scope, COUNT(*) AS cnt FROM memories WHERE status = 'active' GROUP BY scope")
+            .all();
+        for (const r of scopeRows)
+            byScope[r.scope] = Number(r.cnt);
+        const redRow = this.db
+            .prepare('SELECT COALESCE(SUM(redaction_count), 0) AS total FROM memories')
+            .get();
+        return {
+            total: byStatus.active + byStatus.superseded + byStatus.trashed,
+            byStatus,
+            byTier,
+            byScope,
+            totalRedactions: Number(redRow.total),
+            dbPath: this.dbPath,
+        };
+    }
+    exportJson(workspaceId) {
+        this.assertOpen();
+        const rows = this.list({ workspaceId, status: 'active', limit: 500 });
+        return JSON.stringify({
+            format: 'dsh-memory-cortex/v1',
+            exportedAt: new Date().toISOString(),
+            profile: this.config.profile,
+            count: rows.length,
+            memories: rows,
+        }, null, 2);
+    }
+    async importJson(jsonText) {
+        this.assertOpen();
+        const parsed = JSON.parse(jsonText);
+        if (!Array.isArray(parsed.memories)) {
+            throw new Error('Invalid memory export JSON: missing "memories" array');
+        }
+        let imported = 0;
+        let skipped = 0;
+        for (const item of parsed.memories) {
+            if (!item || typeof item.title !== 'string' || typeof item.content !== 'string') {
+                skipped += 1;
+                continue;
+            }
+            await this.upsertMemory(item);
+            imported += 1;
+        }
+        return { imported, skipped };
+    }
+    close() {
+        if (this.closed)
+            return;
+        this.closed = true;
+        this.db.close();
+    }
+}
+//# sourceMappingURL=store.js.map

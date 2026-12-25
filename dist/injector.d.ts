@@ -1,0 +1,48 @@
+import type { Config } from './config.js';
+import type { PrivacyGuard } from './privacy.js';
+import type { MemoryStore } from './store.js';
+/**
+ * KV-Cache-aware three-tier Prompt Dynamic Injector.
+ * - L0 (`pinned`): Stable system prompt section (never mutates on routine L2 writes -> preserves KV-Cache).
+ * - L1 (`working`): Workspace-scoped active decisions, pitfalls, and todos injected as dynamic context.
+ * - L2 (`episodic`): On-demand pre-step recall reminder triggered ONLY on human user inputs,
+ *   guarded by session-level Seen-ID cooldown deduplication and egress DLP sanitization.
+ */
+export declare class PromptInjector {
+    private readonly config;
+    private readonly store;
+    private readonly privacy;
+    /** Map<sessionId, Map<memoryId, SessionDedupEntry>> */
+    private readonly sessionSeen;
+    constructor(config: Config, store: MemoryStore, privacy: PrivacyGuard);
+    /** Clear all in-memory session deduplication caches (called on plugin unload). */
+    clearSessionCache(sessionId?: string): void;
+    private safeLine;
+    /**
+     * Render L0 Pinned Hard Rules for `ctx.systemPrompt.section`.
+     * Filters by active Focus Mode (`persona_id IN ('all', activePersona)`) while preserving
+     * deterministic lexicographic-tie ordering so each Focus Mode stays byte-identical for KV-Cache stability.
+     */
+    renderPinnedSection(workspaceId: string, personaId?: string): string;
+    /**
+     * Render L1 Project Working Memory (decisions, pitfalls, active todos) for `ctx.systemPrompt.context`.
+     */
+    renderWorkingContext(workspaceId: string, now?: number, personaId?: string): string;
+    /**
+     * Build bounded L2 dynamic recall `<system-reminder>` for `agent/pre-step`.
+     * Applies persona isolation, proactive pitfall vaccine counting, and session-level Seen-ID cooldown.
+     */
+    buildRecallReminder(params: {
+        sessionId: string;
+        workspaceId: string;
+        query: string;
+        turn?: number;
+        now?: number;
+        personaId?: string;
+    }): Promise<{
+        text: string | null;
+        injectedIds: string[];
+        estimatedTokens: number;
+    }>;
+}
+//# sourceMappingURL=injector.d.ts.map

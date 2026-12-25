@@ -1,0 +1,135 @@
+import type { Config } from './config.js';
+import { type EmbeddingProvider } from './embedding.js';
+import type { PrivacyGuard } from './privacy.js';
+import type { EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+/**
+ * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
+ */
+export declare class MemoryStore {
+    readonly dbPath: string;
+    private readonly db;
+    private readonly config;
+    private readonly privacy;
+    private readonly embedder;
+    private closed;
+    private cachedEngineMode;
+    private cachedActivePersona;
+    private cachedUiLanguage;
+    constructor(config: Config, privacy: PrivacyGuard, embedder: EmbeddingProvider);
+    get isClosed(): boolean;
+    private assertOpen;
+    private initSchema;
+    /** Idempotently migrate legacy v1 databases without data loss. */
+    private migrateSchema;
+    private loadCachedSettings;
+    getSetting<T>(key: string): T | null;
+    setSetting(key: string, value: unknown, now?: number): void;
+    getEngineMode(): EngineMode;
+    setEngineMode(mode: EngineMode): EngineMode;
+    getUiLanguage(): UiLanguage;
+    setUiLanguage(lang: UiLanguage): UiLanguage;
+    getActivePersona(): string;
+    setActivePersona(personaId: string): PersonaMode;
+    listPersonas(): PersonaMode[];
+    createPersona(input: {
+        icon: string;
+        nameZh: string;
+        nameEn?: string;
+    }, now?: number): PersonaMode;
+    incrementPreventedCount(memoryIds: readonly string[], now?: number): void;
+    recordHabitSignal(params: {
+        profile: string;
+        habitKey: string;
+        titleZh: string;
+        titleEn: string;
+        ruleZh: string;
+        ruleEn: string;
+        threshold?: number;
+    }, now?: number): HabitSuggestion;
+    listPendingHabits(profile?: string): HabitSuggestion[];
+    getHabitByKey(habitKey: string, profile?: string): HabitSuggestion | null;
+    updateHabitStatus(habitKey: string, status: HabitSuggestion['status'], profile?: string, now?: number): void;
+    createRuleConflict(params: {
+        profile: string;
+        leftMemoryId: string;
+        rightMemoryId: string;
+        topicZh: string;
+        topicEn: string;
+        reasonZh: string;
+        reasonEn: string;
+    }, now?: number): RuleConflict | null;
+    listPendingConflicts(profile?: string): RuleConflict[];
+    resolveRuleConflict(conflictId: string, decision: 'keep_left' | 'keep_right' | 'keep_both', now?: number): RuleConflict | null;
+    private runInTransaction;
+    private indexFts;
+    private removeFts;
+    private logRevision;
+    /**
+     * Create, merge-reinforce, or atomically supersede a memory record.
+     * All fields pass through PrivacyGuard before touching SQLite.
+     */
+    upsertMemory(input: UpsertMemoryInput, now?: number): Promise<UpsertMemoryResult>;
+    /**
+     * 4-arm hybrid CJK + lexical + semantic RRF retrieval.
+     * Arms: (1) FTS5 unicode61, (2) FTS5 trigram (>=3 chars), (3) FTS5 CJK unigram+bigram,
+     * (4) Parameterized LIKE safety net + Semantic vector cosine reranking.
+     */
+    search(options: SearchOptions): Promise<SearchResult[]>;
+    /** Soft-delete a memory into the recycle bin. */
+    trashMemory(id: string, reason?: string, now?: number): boolean;
+    /** Restore a soft-deleted memory from the recycle bin. */
+    restoreMemory(id: string, reason?: string, now?: number): MemoryRecord | null;
+    /**
+     * Transactionally roll back a memory:
+     * - If `id` is trashed -> restores it to active.
+     * - If `id` is active and has `supersedes_id` -> trashes `id` and reactivates its predecessor.
+     * - If `id` is superseded -> trashes its active descendant(s) in the chain and reactivates `id`.
+     */
+    rollbackMemory(id: string, reason?: string, now?: number): MemoryRecord | null;
+    getById(id: string): MemoryRecord | null;
+    list(filter?: {
+        workspaceId?: string;
+        profile?: string;
+        personaId?: string;
+        tier?: MemoryTier;
+        category?: MemoryCategory;
+        status?: MemoryStatus;
+        scope?: MemoryScope | 'all';
+        limit?: number;
+    }): MemoryRecord[];
+    getRevisions(memoryId: string): MemoryRevision[];
+    /** Record human-friendly folder metadata for an internal workspace key. */
+    upsertWorkspace(workspaceId: string, folderPath: string, now?: number): void;
+    /** List known project folders with human-friendly names (disambiguated when two folders share a basename). */
+    listWorkspaces(): WorkspaceFolderInfo[];
+    /** Walk supersedes_id / superseded_by links to return full version lineage oldest -> newest. */
+    getVersionChain(id: string): MemoryRecord[];
+    /** Permanently remove one trashed item (or all trashed items when id is omitted). */
+    purgeTrashed(id?: string): number;
+    /**
+     * One-click tidy: merges near-duplicate active memories (keeping the stronger/newer entry)
+     * and executes standard confidence-decay archival + expired recycle-bin purge.
+     */
+    tidy(workspaceId?: string, now?: number): TidyReport;
+    /**
+     * Run periodic metabolism maintenance:
+     * - Archive stale L2/L1 memories whose effective confidence decayed below autoArchiveThreshold
+     * - Physically purge trashed memories older than recycleBinRetentionDays
+     */
+    runMaintenance(now?: number): MaintenanceReport;
+    /** Update timestamps for a record (primarily used for deterministic decay testing & migration). */
+    touchTimestamps(id: string, timestamps: {
+        createdAt?: number;
+        updatedAt?: number;
+        lastAccessedAt?: number;
+        trashedAt?: number | null;
+    }): void;
+    stats(): StoreStats;
+    exportJson(workspaceId?: string): string;
+    importJson(jsonText: string): Promise<{
+        imported: number;
+        skipped: number;
+    }>;
+    close(): void;
+}
+//# sourceMappingURL=store.d.ts.map

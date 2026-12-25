@@ -1,0 +1,61 @@
+import type { SmartEngineConfig } from './config.js';
+import type { MemoryStore } from './store.js';
+import type { DistillLlmAdapter, DistillTurnPayload, HabitSuggestion, MemoryRecord, RuleConflict, ToolStepRecord } from './types.js';
+export interface ExtractedPitfall {
+    readonly title: string;
+    readonly trigger: string;
+    readonly fix: string;
+    readonly tags: string[];
+}
+export interface SmartCallTelemetry {
+    readonly smartCalls: number;
+    readonly throttledCalls: number;
+    readonly fallbackCount: number;
+    readonly lastCallTokens: number;
+}
+/**
+ * Dual-Gear Hybrid Intelligence Engine powering:
+ * - Zero-Token Fast Mode vs. Bounded Smart Hybrid Mode (<= 800 tokens/call + cooldown + silent fallback)
+ * - Pitfall Vaccine (tool failure -> recovery closed loop)
+ * - Habit & Style Observer (cross-turn >= 3 preference induction)
+ * - Rule Clash Detector (antonym polarity + optional LLM micro-verdict)
+ */
+export declare class IntelligenceEngine {
+    private readonly config;
+    private readonly store;
+    private readonly llmAdapter?;
+    private readonly sessionTrajectories;
+    private lastSmartCallAt;
+    private smartCalls;
+    private throttledCalls;
+    private fallbackCount;
+    private lastCallTokens;
+    constructor(config: SmartEngineConfig, store: MemoryStore, llmAdapter?: DistillLlmAdapter);
+    getTelemetry(): SmartCallTelemetry;
+    /** Record a tool execution step for closed-loop failure -> fix detection. */
+    recordToolStep(step: ToolStepRecord): void;
+    consumeSessionTrajectory(sessionId?: string): ToolStepRecord[];
+    clearTrajectories(): void;
+    /**
+     * Invoke host LLM strictly within Smart Mode guardrails:
+     * - Never runs in 'fast' mode
+     * - Enforces cooldownMs throttle
+     * - Hard-caps system + user + output tokens <= config.maxCallTokens (default 800)
+     * - Enforces timeoutMs and silently falls back to null on any error/timeout
+     */
+    invokeBoundedSmartJson(systemPrompt: string, userSnippet: string, now?: number): Promise<string | null>;
+    /**
+     * 1. Pitfall Vaccine: extract failure -> recovery vaccine cards from tool trajectory or dialogue.
+     */
+    extractPitfallVaccine(payload: DistillTurnPayload, now?: number): Promise<ExtractedPitfall | null>;
+    /**
+     * 2. Habit & Style Observer: observe repeated user feedback signals (>= 3 -> pending suggestion).
+     */
+    observeUserHabits(userText: string, profile: string, workspaceId: string, now?: number): HabitSuggestion[];
+    /**
+     * 3. Rule Clash Detector: check whether a newly saved rule clashes with existing active rules.
+     */
+    detectRuleClashes(newRecord: MemoryRecord, now?: number): Promise<RuleConflict[]>;
+    private detectLocalPolarityClash;
+}
+//# sourceMappingURL=intelligence.d.ts.map

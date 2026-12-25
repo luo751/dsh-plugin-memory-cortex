@@ -1,0 +1,479 @@
+import type { Context } from '@deepseek-ai/cordis';
+/** Three-tier hierarchical memory classification. */
+export type MemoryTier = 'L0' | 'L1' | 'L2';
+/** Semantic category of a memory item. */
+export type MemoryCategory = 'rule' | 'decision' | 'pitfall' | 'todo' | 'preference' | 'fact' | 'experience';
+/** Visibility scope of a memory item. */
+export type MemoryScope = 'global' | 'workspace';
+/** Lifecycle status supporting supersession chains and soft-delete recycle bin. */
+export type MemoryStatus = 'active' | 'superseded' | 'trashed';
+/** Immutable revision action recorded in memory_revisions audit table. */
+export type RevisionAction = 'create' | 'merge' | 'supersede' | 'trash' | 'restore' | 'rollback' | 'archive';
+/** Dual-gear hybrid compute mode: 'fast' (0 extra LLM calls) or 'smart' (local pre-filter + bounded AI verdict). */
+export type EngineMode = 'fast' | 'smart';
+/** Supported Web UI display languages. */
+export type UiLanguage = 'zh' | 'en';
+/** Focus Mode / Persona profile for one-click brain switching. */
+export interface PersonaMode {
+    readonly id: string;
+    readonly icon: string;
+    readonly nameZh: string;
+    readonly nameEn: string;
+    readonly builtin: boolean;
+    readonly sortOrder: number;
+    readonly createdAt: number;
+}
+/** Observed user style/habit suggestion awaiting one-click confirmation. */
+export interface HabitSuggestion {
+    readonly habitKey: string;
+    readonly profile: string;
+    readonly count: number;
+    readonly titleZh: string;
+    readonly titleEn: string;
+    readonly ruleZh: string;
+    readonly ruleEn: string;
+    readonly status: 'observing' | 'pending' | 'accepted' | 'dismissed';
+    readonly updatedAt: number;
+}
+/** Detected clash between two active rules awaiting side-by-side resolution. */
+export interface RuleConflict {
+    readonly id: string;
+    readonly profile: string;
+    readonly leftMemoryId: string;
+    readonly rightMemoryId: string;
+    readonly topicZh: string;
+    readonly topicEn: string;
+    readonly reasonZh: string;
+    readonly reasonEn: string;
+    readonly status: 'pending' | 'resolved_left' | 'resolved_right' | 'dismissed';
+    readonly createdAt: number;
+    readonly resolvedAt: number | null;
+}
+/** One tool execution step recorded for failure -> recovery pitfall detection. */
+export interface ToolStepRecord {
+    readonly sessionId?: string;
+    readonly workspaceId?: string;
+    readonly toolName: string;
+    readonly isError: boolean;
+    readonly summary: string;
+    readonly timestamp?: number;
+}
+/** Core persisted memory record. */
+export interface MemoryRecord {
+    readonly id: string;
+    readonly tier: MemoryTier;
+    readonly category: MemoryCategory;
+    readonly scope: MemoryScope;
+    readonly workspaceId: string;
+    readonly profile: string;
+    readonly personaId: string;
+    readonly topicKey: string | null;
+    readonly title: string;
+    readonly content: string;
+    readonly summary: string;
+    readonly pitfallTrigger: string | null;
+    readonly pitfallFix: string | null;
+    readonly preventedCount: number;
+    readonly tags: readonly string[];
+    readonly fingerprint: string;
+    readonly confidence: number;
+    readonly importance: number;
+    readonly hitCount: number;
+    readonly revision: number;
+    readonly status: MemoryStatus;
+    readonly supersedesId: string | null;
+    readonly supersededBy: string | null;
+    readonly changeReason: string | null;
+    readonly sourceSessionId: string | null;
+    readonly redactionCount: number;
+    readonly createdAt: number;
+    readonly updatedAt: number;
+    readonly lastAccessedAt: number;
+    readonly trashedAt: number | null;
+}
+/** Audit trail entry for memory mutations. */
+export interface MemoryRevision {
+    readonly id: number;
+    readonly memoryId: string;
+    readonly action: RevisionAction;
+    readonly prevStatus: MemoryStatus | null;
+    readonly nextStatus: MemoryStatus;
+    readonly relatedMemoryId: string | null;
+    readonly reason: string | null;
+    readonly createdAt: number;
+}
+/** Input payload for creating or updating a memory. */
+export interface UpsertMemoryInput {
+    tier?: MemoryTier;
+    category?: MemoryCategory;
+    scope?: MemoryScope;
+    workspaceId?: string;
+    profile?: string;
+    personaId?: string;
+    topicKey?: string | null;
+    title: string;
+    content: string;
+    summary?: string;
+    pitfallTrigger?: string | null;
+    pitfallFix?: string | null;
+    tags?: string[];
+    confidence?: number;
+    importance?: number;
+    supersedesId?: string | null;
+    changeReason?: string | null;
+    sourceSessionId?: string | null;
+    privacyModeOverride?: 'redact' | 'reject';
+    skipConflictCheck?: boolean;
+}
+/** Structured outcome of an upsert operation. */
+export interface UpsertMemoryResult {
+    readonly outcome: 'created' | 'merged' | 'superseded';
+    readonly record: MemoryRecord;
+    readonly supersededRecord?: MemoryRecord;
+    readonly redactions: readonly RedactionFinding[];
+}
+/** A single DLP redaction finding. */
+export interface RedactionFinding {
+    readonly rule: string;
+    readonly count: number;
+    readonly preview: string;
+}
+/** Hybrid search options. */
+export interface SearchOptions {
+    readonly query: string;
+    readonly workspaceId?: string;
+    readonly profile?: string;
+    readonly personaId?: string;
+    readonly tiers?: readonly MemoryTier[];
+    readonly categories?: readonly MemoryCategory[];
+    readonly scope?: MemoryScope | 'all';
+    readonly includeHistory?: boolean;
+    readonly limit?: number;
+    readonly minConfidence?: number;
+    readonly now?: number;
+    readonly recordHits?: boolean;
+}
+/** Breakdown of individual retrieval arm contributions for observability. */
+export interface SearchArmScores {
+    readonly unicodeRank: number | null;
+    readonly trigramRank: number | null;
+    readonly cjkGramRank: number | null;
+    readonly likeRank: number | null;
+    readonly rrfScore: number;
+    readonly semanticScore: number;
+    readonly effectiveConfidence: number;
+    readonly scopeBoost: number;
+}
+/** Single ranked memory search result. */
+export interface SearchResult {
+    readonly record: MemoryRecord;
+    readonly score: number;
+    readonly breakdown: SearchArmScores;
+}
+/** Maintenance / garbage collection statistics. */
+export interface MaintenanceReport {
+    readonly evaluated: number;
+    readonly archived: number;
+    readonly purged: number;
+    readonly durationMs: number;
+}
+/** Overall store telemetry summary. */
+export interface StoreStats {
+    readonly total: number;
+    readonly byStatus: Record<MemoryStatus, number>;
+    readonly byTier: Record<MemoryTier, number>;
+    readonly byScope: Record<MemoryScope, number>;
+    readonly totalRedactions: number;
+    readonly dbPath: string;
+}
+/** Turn payload passed to the asynchronous distiller. */
+export interface DistillTurnPayload {
+    readonly sessionId?: string;
+    readonly workspaceId: string;
+    readonly profile: string;
+    readonly userText: string;
+    readonly assistantText?: string;
+    readonly toolSummaries?: readonly string[];
+    readonly toolSteps?: readonly ToolStepRecord[];
+}
+/** Candidate structured memory produced by distillation. */
+export interface DistilledCandidate {
+    readonly action: 'add' | 'supersede' | 'skip';
+    readonly tier: MemoryTier;
+    readonly category: MemoryCategory;
+    readonly scope: MemoryScope;
+    readonly topicKey?: string | null;
+    readonly title: string;
+    readonly content: string;
+    readonly summary: string;
+    readonly tags: string[];
+    readonly confidence: number;
+    readonly reason?: string;
+}
+/** Result of a distillation run. */
+export interface DistillResult {
+    readonly skipped: boolean;
+    readonly reason?: string;
+    readonly persisted: readonly UpsertMemoryResult[];
+}
+/** Optional LLM adapter interface for Stage-B background distillation and Smart-mode micro-verdicts. */
+export interface DistillLlmAdapter {
+    completeJson(systemPrompt: string, userPrompt: string, signal?: AbortSignal, maxTokens?: number): Promise<string>;
+}
+export interface DshTextBlock {
+    readonly type: 'text';
+    readonly text: string;
+}
+export interface DshUserMessage {
+    readonly role: 'user';
+    readonly content: readonly DshTextBlock[] | string;
+    readonly source?: {
+        readonly kind: string;
+        readonly form?: string;
+        readonly sections?: readonly {
+            readonly name: string;
+            readonly text: string;
+        }[];
+        readonly [key: string]: unknown;
+    };
+}
+export interface DshAssembleContext {
+    readonly session?: {
+        readonly id?: string;
+        readonly cwd?: string;
+        readonly header?: {
+            readonly cwd?: string;
+        };
+    };
+    readonly agent?: {
+        readonly id?: string;
+        readonly session?: {
+            readonly id?: string;
+            readonly cwd?: string;
+        };
+    };
+    readonly scope?: unknown;
+    readonly signal?: AbortSignal;
+}
+export interface DshPromptSection {
+    readonly name: string;
+    readonly order: number;
+    readonly text: string | ((context: DshAssembleContext) => string);
+    readonly interpolate?: boolean;
+    readonly replacement?: string;
+    readonly retirement?: string;
+}
+export interface DshPromptContext {
+    readonly name: string;
+    readonly order: number;
+    readonly text: string | ((context: DshAssembleContext) => string);
+    readonly interpolate?: boolean;
+    readonly required?: boolean;
+}
+export interface DshSystemPromptService {
+    section(section: DshPromptSection): () => void;
+    context(context: DshPromptContext): () => void;
+}
+export interface DshToolRunContext {
+    readonly sessionId?: string;
+    readonly cwd?: string;
+    readonly signal?: AbortSignal;
+    readonly agent?: {
+        readonly id?: string;
+        readonly session?: {
+            readonly id?: string;
+            readonly cwd?: string;
+        };
+    };
+}
+export interface DshToolDefinition<TArgs = Record<string, unknown>, TOut = unknown> {
+    readonly name: string;
+    readonly description: string;
+    readonly parameters: Record<string, unknown>;
+    readonly output?: {
+        readonly schema: Record<string, unknown>;
+        render(args: TArgs, value: TOut): DshTextBlock[];
+    };
+    readonly guidance?: {
+        readonly section: string;
+        readonly order: number;
+        readonly text: string;
+    };
+    isConcurrencySafe?(args: TArgs): boolean;
+    execute(args: TArgs, exec?: DshToolRunContext): Promise<TOut>;
+}
+export interface DshToolsService {
+    register(tool: DshToolDefinition<any, any>): () => void;
+}
+/** Human-friendly folder metadata mapped from an internal workspace key. */
+export interface WorkspaceFolderInfo {
+    readonly workspaceId: string;
+    readonly folderName: string;
+    readonly folderPath: string;
+    readonly lastSeenAt: number;
+}
+/** Result of one-click workspace tidy (duplicate merge + stale archive + recycle purge). */
+export interface TidyReport {
+    readonly merged: number;
+    readonly archived: number;
+    readonly purged: number;
+    readonly durationMs: number;
+}
+/** Runtime privacy protection state exposed to the visual panel. */
+export interface PrivacyShieldState {
+    readonly enabled: boolean;
+    readonly mode: 'redact' | 'reject';
+    readonly totalRedactions: number;
+}
+export type DshPreStepDecision = {
+    readonly kind: 'reject';
+} | {
+    readonly kind: 'enter';
+    readonly messages: DshUserMessage[];
+    readonly startsRequestSeries?: true;
+};
+export interface DshPreStepPayload {
+    readonly agent?: {
+        readonly id?: string;
+        readonly session?: {
+            readonly id?: string;
+            readonly cwd?: string;
+        };
+    };
+    readonly messages: DshUserMessage[];
+    readonly turn: number;
+    readonly step: number;
+    readonly signal?: AbortSignal;
+}
+export interface DshTurnStoppingPayload {
+    readonly agent?: {
+        readonly id?: string;
+        readonly session?: {
+            readonly id?: string;
+            readonly cwd?: string;
+            readonly events?: readonly unknown[];
+        };
+    };
+    readonly turn: number;
+    readonly signal?: AbortSignal;
+    readonly userText?: string;
+    readonly assistantText?: string;
+}
+export interface DshLlmService {
+    complete?(request: {
+        system?: string;
+        prompt: string;
+        maxTokens?: number;
+        signal?: AbortSignal;
+    }): Promise<string | {
+        text?: string;
+        content?: string;
+    }>;
+}
+/** Public Cordis service contract exposed as `ctx.memoryCortex`. */
+export interface MemoryCortexApi {
+    readonly disposed: boolean;
+    readonly workspaceId: string;
+    readonly profile: string;
+    readonly webUiUrl: string | null;
+    resolveWorkspaceId(cwd?: string): string;
+    registerWorkspace(cwd: string): string;
+    listWorkspaces(): WorkspaceFolderInfo[];
+    getEngineMode(): EngineMode;
+    setEngineMode(mode: EngineMode): EngineMode;
+    getUiLanguage(): UiLanguage;
+    setUiLanguage(lang: UiLanguage): UiLanguage;
+    getActivePersona(): string;
+    setActivePersona(personaId: string): PersonaMode;
+    listPersonas(): PersonaMode[];
+    createPersona(input: {
+        icon: string;
+        nameZh: string;
+        nameEn?: string;
+    }): PersonaMode;
+    recordToolStep(step: ToolStepRecord): void;
+    listPendingHabits(): HabitSuggestion[];
+    resolveHabitSuggestion(habitKey: string, decision: 'accept' | 'dismiss'): Promise<{
+        accepted: boolean;
+        record?: MemoryRecord;
+    }>;
+    listPendingConflicts(): RuleConflict[];
+    resolveRuleConflict(conflictId: string, decision: 'keep_left' | 'keep_right' | 'keep_both'): RuleConflict | null;
+    save(input: UpsertMemoryInput): Promise<UpsertMemoryResult>;
+    search(options: SearchOptions): Promise<SearchResult[]>;
+    correct(params: {
+        targetId: string;
+        newContent: string;
+        newTitle?: string;
+        newSummary?: string;
+        newTier?: MemoryTier;
+        newScope?: MemoryScope;
+        newPersonaId?: string;
+        newPitfallTrigger?: string | null;
+        newPitfallFix?: string | null;
+        workspaceId?: string;
+        reason: string;
+        tags?: string[];
+    }): Promise<UpsertMemoryResult>;
+    forget(id: string, reason?: string): boolean;
+    restore(id: string): MemoryRecord | null;
+    purgeTrash(id?: string): number;
+    rollback(id: string, reason?: string): MemoryRecord | null;
+    getById(id: string): MemoryRecord | null;
+    getVersionChain(id: string): MemoryRecord[];
+    list(filter?: {
+        workspaceId?: string;
+        profile?: string;
+        personaId?: string;
+        tier?: MemoryTier;
+        category?: MemoryCategory;
+        status?: MemoryStatus;
+        scope?: MemoryScope | 'all';
+        limit?: number;
+    }): MemoryRecord[];
+    getRevisions(memoryId: string): MemoryRevision[];
+    runMaintenance(now?: number): MaintenanceReport;
+    tidy(workspaceId?: string, now?: number): TidyReport;
+    getPrivacyState(): PrivacyShieldState;
+    setPrivacyPolicy(policy: {
+        enabled?: boolean;
+        mode?: 'redact' | 'reject';
+    }): PrivacyShieldState;
+    distillTurn(payload: DistillTurnPayload): Promise<DistillResult>;
+    enqueueDistill(payload: DistillTurnPayload): void;
+    drainBackgroundTasks(): Promise<void>;
+    stats(): StoreStats;
+    exportJson(workspaceId?: string): string;
+    importJson(jsonText: string): Promise<{
+        imported: number;
+        skipped: number;
+    }>;
+    renderPinnedSection(workspaceId?: string, personaId?: string): string;
+    renderWorkingContext(workspaceId?: string, personaId?: string): string;
+    buildRecallReminder(params: {
+        sessionId: string;
+        workspaceId: string;
+        query: string;
+        turn?: number;
+        personaId?: string;
+    }): Promise<{
+        text: string | null;
+        injectedIds: string[];
+        estimatedTokens: number;
+    }>;
+}
+declare module '@deepseek-ai/cordis' {
+    interface Context {
+        memoryCortex: MemoryCortexApi;
+        systemPrompt: DshSystemPromptService;
+        tools: DshToolsService;
+        llm: DshLlmService;
+    }
+    interface Events {
+        'agent/pre-step'(payload: DshPreStepPayload, next: () => Promise<DshPreStepDecision>): Promise<DshPreStepDecision>;
+        'agent/turn-stopping'(payload: DshTurnStoppingPayload): Promise<void> | void;
+        'memory-cortex/turn-complete'(payload: DistillTurnPayload): void;
+    }
+}
+export type PluginContext = Context;
+//# sourceMappingURL=types.d.ts.map

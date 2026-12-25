@@ -1,0 +1,26 @@
+import type { Config } from './config.js';
+import type { MemoryCortexApi } from './types.js';
+/**
+ * Local-only HTTP server providing the bilingual plain-language visual Memory Management Web UI.
+ */
+export declare class MemoryWebUiServer {
+    private readonly service;
+    private readonly config;
+    private server;
+    private readonly sockets;
+    private boundUrl;
+    private boundPort;
+    constructor(service: MemoryCortexApi, config: Config);
+    get url(): string | null;
+    get port(): number | null;
+    start(): Promise<string>;
+    stop(): Promise<void>;
+    private resolveLang;
+    private resolveFolderKey;
+    private getFolderNameMap;
+    private getPersonaMap;
+    private toFriendlyCard;
+    private buildOverview;
+    private handleRequest;
+}
+//# sourceMappingURL=webui.d.ts.map

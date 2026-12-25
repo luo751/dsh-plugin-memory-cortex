@@ -1,0 +1,48 @@
+# DeepSeek Harness (DSH) Profile Patch for dsh-memory-cortex
+# Usage:
+#   dsh web --patch ./cordis.patch.yml
+# Or merge this insert entry into your $DSH_HOME/profiles/<profile>/cordis.patch.yml
+
+- insert:
+    - id: memory-cortex
+      name: dsh-memory-cortex
+      config:
+        profile: default
+        budgets:
+          pinnedTokens: 400
+          workingTokens: 600
+          recallTokens: 500
+          maxRecallItems: 6
+        retrieval:
+          rrfK: 60
+          lexicalWeight: 1.0
+          trigramWeight: 1.1
+          cjkGramWeight: 1.05
+          semanticWeight: 0.45
+          workspaceBoost: 1.25
+          minRecallConfidence: 0.25
+          dedupCooldownTurns: 4
+        metabolism:
+          workingHalfLifeDays: 45
+          episodicHalfLifeDays: 90
+          minConfidence: 0.1
+          autoArchiveThreshold: 0.15
+          nearDuplicateThreshold: 0.85
+          recycleBinRetentionDays: 30
+          maintenanceIntervalMs: 3600000
+        distill:
+          enabled: true
+          useLlm: false
+          minTurnChars: 24
+          maxPendingTasks: 8
+        privacy:
+          mode: redact
+          entropyThreshold: 3.6
+          customPatterns: []
+        embedding:
+          provider: local-hash
+          dimensions: 256
+        webUi:
+          enabled: true
+          host: '127.0.0.1'
+          port: 7999
