@@ -131,16 +131,17 @@ export function renderWebUiHtml(initialLang = 'zh') {
     /* Header */
     .topbar {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
-      margin-bottom: 16px;
+      gap: 12px;
+      margin-bottom: 10px;
+      flex-wrap: nowrap;
     }
     .brand {
       display: flex;
       align-items: center;
       gap: 12px;
+      min-width: 0;
     }
     .brand-icon {
       width: 44px;
@@ -150,24 +151,52 @@ export function renderWebUiHtml(initialLang = 'zh') {
       display: grid;
       place-items: center;
       font-size: 22px;
+      flex-shrink: 0;
     }
     .brand h1 {
       margin: 0;
-      font-size: 21px;
+      font-size: 20px;
       font-weight: 700;
       letter-spacing: -0.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .brand p {
       margin: 2px 0 0;
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .top-actions {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
       gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .sub-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .sub-toolbar-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: nowrap;
+      min-width: 0;
+    }
+    @media (max-width: 600px) {
+      .topbar { flex-wrap: wrap; }
+      .brand p { white-space: normal; }
     }
 
     select, input, textarea, button {
@@ -176,15 +205,22 @@ export function renderWebUiHtml(initialLang = 'zh') {
     }
 
     .folder-select {
-      min-width: 140px;
+      min-width: 128px;
+      max-width: 185px;
       background: var(--surface);
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-md);
-      padding: 8px 13px;
-      font-size: 13.5px;
+      padding: 7px 12px;
+      font-size: 13px;
       font-weight: 500;
       cursor: pointer;
       box-shadow: var(--shadow-sm);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #chatSelect {
+      min-width: 136px;
       max-width: 220px;
     }
 
@@ -200,6 +236,8 @@ export function renderWebUiHtml(initialLang = 'zh') {
       display: inline-flex;
       align-items: center;
       gap: 6px;
+      white-space: nowrap;
+      flex-shrink: 0;
       transition: all 0.16s ease;
       box-shadow: var(--shadow-sm);
     }
@@ -278,7 +316,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       gap: 12px;
       margin-bottom: 16px;
     }
-    @media (max-width: 880px) {
+    @media (max-width: 720px) {
       .status-grid { grid-template-columns: 1fr; }
     }
 
@@ -431,12 +469,13 @@ export function renderWebUiHtml(initialLang = 'zh') {
     /* 5 Tabs */
     .tabs {
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(5, minmax(0, 1fr));
       gap: 9px;
       margin-bottom: 12px;
+      align-items: stretch;
     }
-    @media (max-width: 860px) {
-      .tabs { grid-template-columns: repeat(2, 1fr); }
+    @media (max-width: 700px) {
+      .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     .tab-btn {
       text-align: left;
@@ -449,19 +488,28 @@ export function renderWebUiHtml(initialLang = 'zh') {
       display: flex;
       flex-direction: column;
       gap: 4px;
+      min-width: 0;
     }
     .tab-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
     .tab-btn.active { border-color: var(--accent); background: var(--accent-bg); }
     .tab-head {
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      font-size: 14px; font-weight: 600;
+      font-size: 13.5px; font-weight: 600; white-space: nowrap;
     }
     .tab-count {
       font-size: 11.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
-      background: var(--surface-soft); color: var(--text-secondary);
+      background: var(--surface-soft); color: var(--text-secondary); flex-shrink: 0;
     }
     .tab-btn.active .tab-count { background: var(--accent); color: #ffffff; }
-    .tab-desc { font-size: 11.5px; color: var(--text-muted); line-height: 1.38; }
+    .tab-desc {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      line-height: 1.38;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
 
     .section-banner {
       margin: 4px 2px 12px;
@@ -922,15 +970,23 @@ export function renderWebUiHtml(initialLang = 'zh') {
         </div>
       </div>
       <div class="top-actions">
-        <select id="folderSelect" class="folder-select"><option value="global">${t['scopeGlobal']}</option></select>
-        <select id="chatSelect" class="folder-select" title="${t['chatSelectTitle']}"><option value="">${t['chatAllOption']}</option></select>
-        <button id="previewAiBtn" class="btn">${t['previewAiBtn']}</button>
-        <button id="backupBtn" class="btn">${t['backupBtn']}</button>
         <button id="langToggle" class="btn lang-btn">${t['langSwitchBtn']}</button>
         <button id="themeToggle" class="btn icon-btn">🌓</button>
         <button id="openAddBtn" class="btn btn-primary">${t['addBtn']}</button>
       </div>
     </header>
+
+    <!-- Dedicated Fixed Sub-Toolbar (Workspace / Chat selectors + AI View / Backup) -->
+    <div class="sub-toolbar">
+      <div class="sub-toolbar-group">
+        <select id="folderSelect" class="folder-select"><option value="global">${t['scopeGlobal']}</option></select>
+        <select id="chatSelect" class="folder-select" title="${t['chatSelectTitle']}"><option value="">${t['chatAllOption']}</option></select>
+      </div>
+      <div class="sub-toolbar-group">
+        <button id="previewAiBtn" class="btn btn-sm">${t['previewAiBtn']}</button>
+        <button id="backupBtn" class="btn btn-sm">${t['backupBtn']}</button>
+      </div>
+    </div>
 
     <!-- Focus Mode Capsules -->
     <section class="focus-bar" id="focusBar">
@@ -1562,7 +1618,9 @@ export function renderWebUiHtml(initialLang = 'zh') {
       $('count-trash').textContent = String(ov.counts.trash);
     }
 
+    let listReqSeq = 0;
     async function refreshList() {
+      const seq = ++listReqSeq;
       const params = new URLSearchParams();
       params.set('folder', state.activeFolder || 'global');
       params.set('group', state.activeGroup);
@@ -1571,6 +1629,7 @@ export function renderWebUiHtml(initialLang = 'zh') {
       if (state.query.trim()) params.set('q', state.query.trim());
       if (state.activeTag.trim()) params.set('tag', state.activeTag.trim());
       const data = await api('/api/memories?' + params.toString());
+      if (seq !== listReqSeq) return;
       state.items = data.items || [];
       renderCards();
     }
@@ -2254,6 +2313,18 @@ export function renderWebUiHtml(initialLang = 'zh') {
       } finally {
         e.target.value = '';
       }
+    });
+
+    // Keyboard Escape & backdrop click close any open modal cleanly
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        document.querySelectorAll('.modal-backdrop.open').forEach(el => el.classList.remove('open'));
+      }
+    });
+    document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) backdrop.classList.remove('open');
+      });
     });
 
     applyStaticTranslations();

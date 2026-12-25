@@ -170,11 +170,11 @@ export class MemoryCortexService {
         if (this._disposed || !this.hostSessionSyncer)
             return 0;
         const now = Date.now();
-        if (!force && now - this.lastSessionSyncAt < 4000)
+        if (!force && now - this.lastSessionSyncAt < 8000)
             return 0;
         this.lastSessionSyncAt = now;
         try {
-            const timeoutPromise = new Promise(resolve => setTimeout(() => resolve(0), 1500));
+            const timeoutPromise = new Promise(resolve => setTimeout(() => resolve(0), 800));
             return await Promise.race([this.hostSessionSyncer(), timeoutPromise]);
         }
         catch {

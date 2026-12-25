@@ -132,6 +132,8 @@ export class MemoryStore {
       PRAGMA synchronous = NORMAL;
       PRAGMA foreign_keys = ON;
       PRAGMA busy_timeout = 3000;
+      PRAGMA temp_store = MEMORY;
+      PRAGMA cache_size = -8000;
 
       CREATE TABLE IF NOT EXISTS memories (
         id TEXT PRIMARY KEY,

@@ -271,27 +271,22 @@ export class MemoryWebUiServer {
         const selectedSession = sessionId ? this.service.getSessionSettings(sessionId) : null;
         const activePersona = selectedSession?.personaOverride ?? this.service.getActivePersona();
         const sessions = this.service.listSessions(wsArg);
-        const permanent = this.service
-            .list({ workspaceId: wsArg, personaId: activePersona, sessionId: sessionId ?? null, tier: 'L0', status: 'active', scope: scopeArg, limit: 200 })
-            .filter(r => r.category !== 'pitfall');
-        const project = this.service
-            .list({ workspaceId: wsArg, personaId: activePersona, sessionId: sessionId ?? null, tier: 'L1', status: 'active', scope: scopeArg, limit: 200 })
-            .filter(r => r.category !== 'pitfall');
-        const experience = this.service
-            .list({ workspaceId: wsArg, personaId: activePersona, sessionId: sessionId ?? null, tier: 'L2', status: 'active', scope: scopeArg, limit: 200 })
-            .filter(r => r.category !== 'pitfall');
-        const pitfalls = this.service.list({
+        // Single batched query partitioned in memory instead of 4 separate SQLite scans
+        const allActive = this.service.list({
             workspaceId: wsArg,
             personaId: activePersona,
             sessionId: sessionId ?? null,
-            category: 'pitfall',
             status: 'active',
             scope: scopeArg,
-            limit: 200,
+            limit: 500,
         });
+        const permanent = allActive.filter(r => r.category !== 'pitfall' && r.tier === 'L0');
+        const project = allActive.filter(r => r.category !== 'pitfall' && r.tier === 'L1');
+        const experience = allActive.filter(r => r.category !== 'pitfall' && r.tier === 'L2');
+        const pitfalls = allActive.filter(r => r.category === 'pitfall');
         const trash = this.service.list({ workspaceId: wsArg, status: 'trashed', scope: scopeArg, limit: 200 });
-        const pinnedText = this.service.renderPinnedSection(wsArg, activePersona);
-        const workingText = this.service.renderWorkingContext(wsArg, activePersona);
+        const pinnedText = this.service.renderPinnedSection(wsArg, activePersona, sessionId ?? undefined);
+        const workingText = this.service.renderWorkingContext(wsArg, activePersona, sessionId ?? undefined);
         const usedUnits = estimateTokens(pinnedText) + estimateTokens(workingText);
         const capUnits = Math.max(1, this.config.budgets.pinnedTokens + this.config.budgets.workingTokens);
         const percent = Math.min(100, Math.round((usedUnits / capUnits) * 100));

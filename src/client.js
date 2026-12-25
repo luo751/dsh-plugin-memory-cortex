@@ -99,7 +99,7 @@ window.__ModuleLoader__.load({
       var containerStyle = {
         position: 'relative',
         width: '100%',
-        height: 'min(76vh, 840px)',
+        height: 'clamp(580px, calc(100vh - 200px), 860px)',
         minHeight: '580px',
         marginTop: '8px',
         overflow: 'hidden',
