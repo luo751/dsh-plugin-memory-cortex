@@ -28,6 +28,7 @@ import {
   extractLikeFallbackTerms,
 } from './tokenizer.js'
 import type {
+  ChatSessionInfo,
   EngineMode,
   HabitSuggestion,
   MaintenanceReport,
@@ -80,6 +81,7 @@ interface RawMemoryRow {
   superseded_by: string | null
   change_reason: string | null
   source_session_id: string | null
+  session_only?: number | null
   redaction_count: number
   created_at: number
   updated_at: number
@@ -138,6 +140,7 @@ function rowToRecord(row: RawMemoryRow): MemoryRecord {
     supersededBy: row.superseded_by,
     changeReason: row.change_reason,
     sourceSessionId: row.source_session_id,
+    sessionOnly: Boolean(row.session_only),
     redactionCount: row.redaction_count,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -356,6 +359,18 @@ export class MemoryStore {
       CREATE INDEX IF NOT EXISTS idx_pending_reviews_profile
         ON pending_reviews (profile, created_at DESC);
 
+      CREATE TABLE IF NOT EXISTS sessions (
+        session_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL DEFAULT 'global',
+        title TEXT NOT NULL,
+        memory_paused INTEGER NOT NULL DEFAULT 0,
+        persona_override TEXT,
+        last_seen_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sessions_workspace
+        ON sessions (workspace_id, last_seen_at DESC);
+
       CREATE VIRTUAL TABLE IF NOT EXISTS fts_unicode USING fts5(
         memory_id UNINDEXED,
         title,
@@ -392,6 +407,13 @@ export class MemoryStore {
     if (!colSet.has('persona_id')) {
       this.db.exec("ALTER TABLE memories ADD COLUMN persona_id TEXT NOT NULL DEFAULT 'all';")
     }
+    if (!colSet.has('session_only')) {
+      this.db.exec('ALTER TABLE memories ADD COLUMN session_only INTEGER NOT NULL DEFAULT 0;')
+    }
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_memories_session
+        ON memories (profile, status, session_only, source_session_id);
+    `)
     if (!colSet.has('pitfall_trigger')) {
       this.db.exec('ALTER TABLE memories ADD COLUMN pitfall_trigger TEXT;')
     }
@@ -1323,9 +1345,9 @@ export class MemoryStore {
              title, content, summary, pitfall_trigger, pitfall_fix, prevented_count,
              tags_json, cjk_grams, fingerprint, embedding,
              confidence, importance, hit_count, revision, status,
-             supersedes_id, superseded_by, change_reason, source_session_id,
+             supersedes_id, superseded_by, change_reason, source_session_id, session_only,
              redaction_count, created_at, updated_at, last_accessed_at, trashed_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, NULL)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         )
         .run(
           newId,
@@ -1351,6 +1373,7 @@ export class MemoryStore {
           supersedesId,
           changeReason,
           input.sourceSessionId ?? null,
+          input.sessionOnly ? 1 : 0,
           totalRedactions,
           now,
           now,
@@ -1563,13 +1586,20 @@ export class MemoryStore {
       if (!includeHistory && row.status !== 'active') continue
       if (includeHistory && row.status === 'trashed') continue
 
-      // Scope & Persona isolation
+      // Scope, Persona & Per-Chat isolation
       if (row.scope === 'workspace' && row.workspace_id !== workspaceId) continue
       if (scopeFilter === 'global' && row.scope !== 'global') continue
       if (scopeFilter === 'workspace' && row.scope !== 'workspace') continue
       if (options.personaId && options.personaId !== 'all') {
         const rowPersona = row.persona_id || 'all'
         if (rowPersona !== 'all' && rowPersona !== options.personaId) continue
+      }
+      if (options.onlySessionMemories && options.sessionId) {
+        if (row.source_session_id !== options.sessionId) continue
+      } else if (options.sessionId) {
+        if (Boolean(row.session_only) && row.source_session_id !== options.sessionId) continue
+      } else if (Boolean(row.session_only)) {
+        continue
       }
 
       if (allowedTiers && !allowedTiers.has(row.tier)) continue
@@ -1840,6 +1870,8 @@ export class MemoryStore {
     category?: MemoryCategory
     status?: MemoryStatus
     scope?: MemoryScope | 'all'
+    sessionId?: string | null
+    onlySessionMemories?: boolean
     limit?: number
   }): MemoryRecord[] {
     this.assertOpen()
@@ -1863,6 +1895,16 @@ export class MemoryStore {
     if (filter?.personaId && filter.personaId !== 'all') {
       where.push("(persona_id = 'all' OR persona_id = ?)")
       params.push(filter.personaId)
+    }
+
+    if (filter?.onlySessionMemories && filter.sessionId) {
+      where.push('source_session_id = ?')
+      params.push(filter.sessionId)
+    } else if (filter?.sessionId) {
+      where.push('(COALESCE(session_only, 0) = 0 OR source_session_id = ?)')
+      params.push(filter.sessionId)
+    } else {
+      where.push('COALESCE(session_only, 0) = 0')
     }
 
     if (filter?.scope === 'global') {
@@ -1896,6 +1938,111 @@ export class MemoryStore {
       .prepare('SELECT * FROM memory_revisions WHERE memory_id = ? ORDER BY id ASC')
       .all(memoryId) as unknown as RawRevisionRow[]
     return rows.map(rowToRevision)
+  }
+
+  private rowToSession(row: Record<string, unknown>): ChatSessionInfo {
+    return {
+      sessionId: String(row['session_id']),
+      workspaceId: String(row['workspace_id']),
+      title: String(row['title']),
+      memoryPaused: Boolean(row['memory_paused']),
+      personaOverride: row['persona_override'] != null ? String(row['persona_override']) : null,
+      lastSeenAt: Number(row['last_seen_at']),
+    }
+  }
+
+  upsertSession(input: {
+    sessionId: string
+    workspaceId?: string
+    title?: string
+    isExplicitTitle?: boolean
+    now?: number
+  }): ChatSessionInfo {
+    this.assertOpen()
+    const now = input.now ?? Date.now()
+    const cleanId = input.sessionId.trim()
+    const cleanWs = input.workspaceId?.trim() || 'global'
+    const cleanTitle = (input.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 48)
+    const existing = this.getSession(cleanId)
+
+    if (!existing) {
+      const initialTitle = cleanTitle || `对话 ${cleanId.slice(-6)}`
+      this.db
+        .prepare(
+          `INSERT INTO sessions (session_id, workspace_id, title, memory_paused, persona_override, last_seen_at)
+           VALUES (?, ?, ?, 0, NULL, ?)`,
+        )
+        .run(cleanId, cleanWs, initialTitle, now)
+      return {
+        sessionId: cleanId,
+        workspaceId: cleanWs,
+        title: initialTitle,
+        memoryPaused: false,
+        personaOverride: null,
+        lastSeenAt: now,
+      }
+    }
+
+    const nextWs = cleanWs !== 'global' ? cleanWs : existing.workspaceId
+    const existingIsGeneric = existing.title.startsWith('对话 ') && existing.title.length <= 10
+    const nextTitle =
+      cleanTitle && (input.isExplicitTitle || existingIsGeneric) ? cleanTitle : existing.title
+    this.db
+      .prepare('UPDATE sessions SET workspace_id = ?, title = ?, last_seen_at = ? WHERE session_id = ?')
+      .run(nextWs, nextTitle, now, cleanId)
+
+    return {
+      ...existing,
+      workspaceId: nextWs,
+      title: nextTitle,
+      lastSeenAt: now,
+    }
+  }
+
+  getSession(sessionId: string): ChatSessionInfo | null {
+    this.assertOpen()
+    const row = this.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as
+      | Record<string, unknown>
+      | undefined
+    return row ? this.rowToSession(row) : null
+  }
+
+  listSessions(workspaceId?: string): ChatSessionInfo[] {
+    this.assertOpen()
+    const rows = workspaceId
+      ? (this.db
+          .prepare('SELECT * FROM sessions WHERE workspace_id = ? OR workspace_id = ? ORDER BY last_seen_at DESC LIMIT 60')
+          .all(workspaceId, 'global') as Array<Record<string, unknown>>)
+      : (this.db
+          .prepare('SELECT * FROM sessions ORDER BY last_seen_at DESC LIMIT 60')
+          .all() as Array<Record<string, unknown>>)
+    return rows.map(r => this.rowToSession(r))
+  }
+
+  updateSession(
+    sessionId: string,
+    patch: { title?: string; memoryPaused?: boolean; personaOverride?: string | null },
+  ): ChatSessionInfo | null {
+    this.assertOpen()
+    const existing = this.getSession(sessionId)
+    if (!existing) return null
+    const nextTitle = patch.title !== undefined && patch.title.trim() ? patch.title.trim().slice(0, 48) : existing.title
+    const nextPaused = patch.memoryPaused !== undefined ? Boolean(patch.memoryPaused) : existing.memoryPaused
+    const nextPersona =
+      patch.personaOverride === undefined
+        ? existing.personaOverride
+        : patch.personaOverride === null || patch.personaOverride === '' || patch.personaOverride === 'follow'
+          ? null
+          : patch.personaOverride
+    this.db
+      .prepare('UPDATE sessions SET title = ?, memory_paused = ?, persona_override = ? WHERE session_id = ?')
+      .run(nextTitle, nextPaused ? 1 : 0, nextPersona, sessionId)
+    return {
+      ...existing,
+      title: nextTitle,
+      memoryPaused: nextPaused,
+      personaOverride: nextPersona,
+    }
   }
 
   /** Record human-friendly folder metadata for an internal workspace key. */

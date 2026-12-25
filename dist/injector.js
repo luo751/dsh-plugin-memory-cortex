@@ -36,14 +36,18 @@ export class PromptInjector {
      * Filters by active Focus Mode (`persona_id IN ('all', activePersona)`) while preserving
      * deterministic lexicographic-tie ordering so each Focus Mode stays byte-identical for KV-Cache stability.
      */
-    renderPinnedSection(workspaceId, personaId) {
+    renderPinnedSection(workspaceId, personaId, sessionId) {
         if (this.store.isClosed)
             return '';
-        const effectivePersona = personaId ?? this.store.getActivePersona();
+        const sess = sessionId ? this.store.getSession(sessionId) : null;
+        if (sess?.memoryPaused)
+            return '';
+        const effectivePersona = personaId ?? sess?.personaOverride ?? this.store.getActivePersona();
         const records = this.store.list({
             workspaceId,
             profile: this.config.profile,
             personaId: effectivePersona,
+            sessionId: sessionId ?? null,
             tier: 'L0',
             status: 'active',
             limit: 50,
@@ -69,14 +73,18 @@ export class PromptInjector {
     /**
      * Render L1 Project Working Memory (decisions, pitfalls, active todos) for `ctx.systemPrompt.context`.
      */
-    renderWorkingContext(workspaceId, now = Date.now(), personaId) {
+    renderWorkingContext(workspaceId, now = Date.now(), personaId, sessionId) {
         if (this.store.isClosed)
             return '';
-        const effectivePersona = personaId ?? this.store.getActivePersona();
+        const sess = sessionId ? this.store.getSession(sessionId) : null;
+        if (sess?.memoryPaused)
+            return '';
+        const effectivePersona = personaId ?? sess?.personaOverride ?? this.store.getActivePersona();
         const records = this.store.list({
             workspaceId,
             profile: this.config.profile,
             personaId: effectivePersona,
+            sessionId: sessionId ?? null,
             tier: 'L1',
             status: 'active',
             limit: 80,
@@ -115,13 +123,18 @@ export class PromptInjector {
         }
         const turn = params.turn ?? 1;
         const cooldown = this.config.retrieval.dedupCooldownTurns;
+        const sess = params.sessionId ? this.store.getSession(params.sessionId) : null;
+        if (sess?.memoryPaused) {
+            return { text: null, injectedIds: [], estimatedTokens: 0 };
+        }
         const seenMap = this.sessionSeen.get(params.sessionId) ?? new Map();
-        const effectivePersona = params.personaId ?? this.store.getActivePersona();
+        const effectivePersona = params.personaId ?? sess?.personaOverride ?? this.store.getActivePersona();
         const hits = await this.store.search({
             query,
             workspaceId: params.workspaceId,
             profile: this.config.profile,
             personaId: effectivePersona,
+            sessionId: params.sessionId,
             tiers: ['L2', 'L1'],
             minConfidence: this.config.retrieval.minRecallConfidence,
             limit: this.config.budgets.maxRecallItems * 2,

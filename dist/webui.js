@@ -213,15 +213,27 @@ export class MemoryWebUiServer {
         }
         return map;
     }
-    toFriendlyCard(record, folderNames, personas, now, lang, relevanceScore) {
+    getSessionTitleMap() {
+        const map = new Map();
+        for (const s of this.service.listSessions()) {
+            map.set(s.sessionId, s.title);
+        }
+        return map;
+    }
+    toFriendlyCard(record, folderNames, personas, now, lang, relevanceScore, sessionTitles) {
         const group = recordToGroup(record);
         const vitality = formatVitality(record, this.config, now, lang);
         const isGlobal = record.scope === 'global';
-        const folderLabel = isGlobal
+        const sessionTitle = record.sourceSessionId ? (sessionTitles?.get(record.sourceSessionId) ?? null) : null;
+        const folderLabel = record.sessionOnly
             ? lang === 'en'
-                ? '🌍 All Chats'
-                : '🌍 所有对话通用'
-            : `📂 ${folderNames.get(record.workspaceId) ?? (lang === 'en' ? 'Current Folder' : '当前项目文件夹')}`;
+                ? `💬 ${sessionTitle ? sessionTitle : 'This Chat Only'}`
+                : `💬 ${sessionTitle ? `仅对话：${sessionTitle}` : '仅本对话生效'}`
+            : isGlobal
+                ? lang === 'en'
+                    ? '🌍 All Chats'
+                    : '🌍 所有对话通用'
+                : `📂 ${folderNames.get(record.workspaceId) ?? (lang === 'en' ? 'Current Folder' : '当前项目文件夹')}`;
         const persona = record.personaId !== 'all' ? personas.get(record.personaId) : undefined;
         const personaLabel = persona
             ? `${persona.icon} ${lang === 'en' ? persona.nameEn : persona.nameZh}`
@@ -240,6 +252,9 @@ export class MemoryWebUiServer {
             personaLabel,
             tags: filterVisibleTags(record.tags),
             isGlobal,
+            sessionOnly: record.sessionOnly,
+            sourceSessionId: record.sourceSessionId,
+            sessionTitle,
             scopeLabel: folderLabel,
             vitalityKind: vitality.kind,
             vitalityLabel: vitality.label,
@@ -249,23 +264,26 @@ export class MemoryWebUiServer {
             updatedAt: record.updatedAt,
         };
     }
-    buildOverview(folderKey, lang) {
+    buildOverview(folderKey, lang, sessionId) {
         const isGlobalOnly = folderKey === 'global';
         const scopeArg = isGlobalOnly ? 'global' : 'all';
         const wsArg = isGlobalOnly ? undefined : folderKey;
-        const activePersona = this.service.getActivePersona();
+        const selectedSession = sessionId ? this.service.getSessionSettings(sessionId) : null;
+        const activePersona = selectedSession?.personaOverride ?? this.service.getActivePersona();
+        const sessions = this.service.listSessions(wsArg);
         const permanent = this.service
-            .list({ workspaceId: wsArg, personaId: activePersona, tier: 'L0', status: 'active', scope: scopeArg, limit: 200 })
+            .list({ workspaceId: wsArg, personaId: activePersona, sessionId: sessionId ?? null, tier: 'L0', status: 'active', scope: scopeArg, limit: 200 })
             .filter(r => r.category !== 'pitfall');
         const project = this.service
-            .list({ workspaceId: wsArg, personaId: activePersona, tier: 'L1', status: 'active', scope: scopeArg, limit: 200 })
+            .list({ workspaceId: wsArg, personaId: activePersona, sessionId: sessionId ?? null, tier: 'L1', status: 'active', scope: scopeArg, limit: 200 })
             .filter(r => r.category !== 'pitfall');
         const experience = this.service
-            .list({ workspaceId: wsArg, personaId: activePersona, tier: 'L2', status: 'active', scope: scopeArg, limit: 200 })
+            .list({ workspaceId: wsArg, personaId: activePersona, sessionId: sessionId ?? null, tier: 'L2', status: 'active', scope: scopeArg, limit: 200 })
             .filter(r => r.category !== 'pitfall');
         const pitfalls = this.service.list({
             workspaceId: wsArg,
             personaId: activePersona,
+            sessionId: sessionId ?? null,
             category: 'pitfall',
             status: 'active',
             scope: scopeArg,
@@ -366,8 +384,10 @@ export class MemoryWebUiServer {
         return {
             currentFolderKey: isGlobalOnly ? 'global' : folderKey,
             folders,
+            sessions,
+            selectedSession,
             personas,
-            activePersona,
+            activePersona: this.service.getActivePersona(),
             engineMode: this.service.getEngineMode(),
             uiLanguage: this.service.getUiLanguage(),
             reviewBeforeSave: this.service.getReviewBeforeSave(),
@@ -412,7 +432,28 @@ export class MemoryWebUiServer {
             }
             if (method === 'GET' && pathname === '/api/overview') {
                 const folderKey = this.resolveFolderKey(parsedUrl.searchParams.get('folder'));
-                sendJson(res, 200, this.buildOverview(folderKey, lang));
+                const sessionParam = (parsedUrl.searchParams.get('session') ?? '').trim() || null;
+                sendJson(res, 200, this.buildOverview(folderKey, lang, sessionParam));
+                return;
+            }
+            const sessionMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+            if (method === 'POST' && sessionMatch) {
+                const targetSessionId = decodeURIComponent(sessionMatch[1]);
+                const body = await readJsonBody(req);
+                const updated = this.service.updateSessionSettings(targetSessionId, {
+                    title: typeof body['title'] === 'string' ? body['title'] : undefined,
+                    memoryPaused: typeof body['memoryPaused'] === 'boolean' ? body['memoryPaused'] : undefined,
+                    personaOverride: body['personaOverride'] === null || body['personaOverride'] === '' || body['personaOverride'] === 'follow'
+                        ? null
+                        : typeof body['personaOverride'] === 'string'
+                            ? body['personaOverride']
+                            : undefined,
+                });
+                if (!updated) {
+                    sendJson(res, 404, { message: lang === 'en' ? 'Chat not found.' : '找不到这条对话记录。' });
+                    return;
+                }
+                sendJson(res, 200, { session: updated });
                 return;
             }
             if (method === 'POST' && pathname === '/api/settings') {
@@ -479,9 +520,13 @@ export class MemoryWebUiServer {
                 const folderKey = this.resolveFolderKey(parsedUrl.searchParams.get('folder'));
                 const group = parsedUrl.searchParams.get('group') ?? 'permanent';
                 const q = (parsedUrl.searchParams.get('q') ?? '').trim();
+                const sessionParam = (parsedUrl.searchParams.get('session') ?? '').trim() || null;
+                const onlyThisChat = parsedUrl.searchParams.get('onlyThisChat') === '1';
                 const isGlobalOnly = folderKey === 'global';
-                const activePersona = this.service.getActivePersona();
+                const selectedSession = sessionParam ? this.service.getSessionSettings(sessionParam) : null;
+                const activePersona = selectedSession?.personaOverride ?? this.service.getActivePersona();
                 const folderNames = this.getFolderNameMap(lang);
+                const sessionTitles = this.getSessionTitleMap();
                 const personas = this.getPersonaMap();
                 const now = Date.now();
                 if (q.length > 0) {
@@ -489,12 +534,14 @@ export class MemoryWebUiServer {
                         query: q,
                         workspaceId: isGlobalOnly ? 'global' : folderKey,
                         personaId: activePersona,
+                        sessionId: sessionParam,
+                        onlySessionMemories: onlyThisChat && Boolean(sessionParam),
                         scope: isGlobalOnly ? 'global' : 'all',
                         limit: 30,
                         recordHits: false,
                     });
                     sendJson(res, 200, {
-                        items: hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score)),
+                        items: hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score, sessionTitles)),
                     });
                     return;
                 }
@@ -502,6 +549,8 @@ export class MemoryWebUiServer {
                 if (group === 'trash') {
                     records = this.service.list({
                         workspaceId: isGlobalOnly ? undefined : folderKey,
+                        sessionId: sessionParam,
+                        onlySessionMemories: onlyThisChat && Boolean(sessionParam),
                         status: 'trashed',
                         scope: isGlobalOnly ? 'global' : 'all',
                         limit: 100,
@@ -511,6 +560,8 @@ export class MemoryWebUiServer {
                     records = this.service.list({
                         workspaceId: isGlobalOnly ? undefined : folderKey,
                         personaId: activePersona,
+                        sessionId: sessionParam,
+                        onlySessionMemories: onlyThisChat && Boolean(sessionParam),
                         category: 'pitfall',
                         status: 'active',
                         scope: isGlobalOnly ? 'global' : 'all',
@@ -522,6 +573,8 @@ export class MemoryWebUiServer {
                         .list({
                         workspaceId: isGlobalOnly ? undefined : folderKey,
                         personaId: activePersona,
+                        sessionId: sessionParam,
+                        onlySessionMemories: onlyThisChat && Boolean(sessionParam),
                         tier: groupToTier(group),
                         status: 'active',
                         scope: isGlobalOnly ? 'global' : 'all',
@@ -534,16 +587,20 @@ export class MemoryWebUiServer {
                     ? records.filter(r => r.tags.some(t => t.toLowerCase() === tagFilter.toLowerCase()))
                     : records;
                 sendJson(res, 200, {
-                    items: filteredRecords.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang)),
+                    items: filteredRecords.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles)),
                 });
                 return;
             }
             if (method === 'GET' && pathname === '/api/preview') {
                 const folderKey = this.resolveFolderKey(parsedUrl.searchParams.get('folder'));
                 const q = (parsedUrl.searchParams.get('q') ?? '').trim();
+                const sessionParam = (parsedUrl.searchParams.get('session') ?? '').trim() || null;
                 const isGlobalOnly = folderKey === 'global';
-                const activePersona = this.service.getActivePersona();
+                const selectedSession = sessionParam ? this.service.getSessionSettings(sessionParam) : null;
+                const memoryPaused = Boolean(selectedSession?.memoryPaused);
+                const activePersona = selectedSession?.personaOverride ?? this.service.getActivePersona();
                 const folderNames = this.getFolderNameMap(lang);
+                const sessionTitles = this.getSessionTitleMap();
                 const personas = this.getPersonaMap();
                 const now = Date.now();
                 const personaObj = personas.get(activePersona);
@@ -552,13 +609,26 @@ export class MemoryWebUiServer {
                     : activePersona;
                 const folderLabel = isGlobalOnly
                     ? lang === 'en'
-                        ? '🌍 All Chats'
-                        : '🌍 所有对话通用'
+                        ? '🌍 Global Only'
+                        : '🌍 仅看全局通用'
                     : `📂 ${folderNames.get(folderKey) ?? folderKey}`;
+                if (memoryPaused) {
+                    sendJson(res, 200, {
+                        activePersonaLabel,
+                        folderLabel,
+                        memoryPaused: true,
+                        pinnedItems: [],
+                        workingItems: [],
+                        recalledItems: [],
+                        totalCount: 0,
+                    });
+                    return;
+                }
                 const pinned = this.service
                     .list({
                     workspaceId: isGlobalOnly ? undefined : folderKey,
                     personaId: activePersona,
+                    sessionId: sessionParam,
                     tier: 'L0',
                     status: 'active',
                     scope: isGlobalOnly ? 'global' : 'all',
@@ -569,6 +639,7 @@ export class MemoryWebUiServer {
                     .list({
                     workspaceId: isGlobalOnly ? undefined : folderKey,
                     personaId: activePersona,
+                    sessionId: sessionParam,
                     tier: 'L1',
                     status: 'active',
                     scope: isGlobalOnly ? 'global' : 'all',
@@ -581,18 +652,20 @@ export class MemoryWebUiServer {
                         query: q,
                         workspaceId: isGlobalOnly ? undefined : folderKey,
                         personaId: activePersona,
+                        sessionId: sessionParam,
                         tiers: ['L1', 'L2'],
                         scope: isGlobalOnly ? 'global' : 'all',
                         limit: 6,
                         recordHits: false,
                     });
-                    recalled = hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score));
+                    recalled = hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score, sessionTitles));
                 }
                 sendJson(res, 200, {
                     activePersonaLabel,
                     folderLabel,
-                    pinnedItems: pinned.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang)),
-                    workingItems: working.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang)),
+                    memoryPaused: false,
+                    pinnedItems: pinned.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles)),
+                    workingItems: working.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles)),
                     recalledItems: recalled,
                     totalCount: pinned.length + working.length + recalled.length,
                 });
@@ -693,18 +766,22 @@ export class MemoryWebUiServer {
                 const scopeChoice = body['scope'] === 'global' || folderKey === 'global' ? 'global' : 'workspace';
                 const personaId = typeof body['personaId'] === 'string' && body['personaId'].trim() ? body['personaId'].trim() : 'all';
                 const category = isPitfall ? 'pitfall' : tier === 'L0' ? 'rule' : tier === 'L1' ? 'decision' : 'experience';
+                const sessionIdBody = typeof body['sessionId'] === 'string' && body['sessionId'].trim() ? body['sessionId'].trim() : null;
+                const sessionOnly = body['scope'] === 'chat' || (body['sessionOnly'] === true && Boolean(sessionIdBody));
                 const tags = parseInputTags(body['tags']);
                 const result = await this.service.save({
                     title,
                     content,
                     tier,
                     category,
-                    scope: scopeChoice,
+                    scope: sessionOnly ? (folderKey === 'global' ? 'global' : 'workspace') : scopeChoice,
                     workspaceId: scopeChoice === 'global' ? 'global' : folderKey,
                     personaId,
                     pitfallTrigger: isPitfall ? pitfallTrigger : null,
                     pitfallFix: isPitfall ? pitfallFix : null,
                     tags,
+                    sourceSessionId: sessionIdBody,
+                    sessionOnly: sessionOnly && Boolean(sessionIdBody),
                     confidence: tier === 'L0' ? 1.0 : 0.85,
                     importance: tier === 'L0' ? 2.0 : 1.0,
                 });
@@ -786,8 +863,18 @@ export class MemoryWebUiServer {
                     const newTitle = deriveFriendlyTitle(typeof body['title'] === 'string' ? body['title'] : existing.title, newContent);
                     const newTier = typeof body['group'] === 'string' ? groupToTier(body['group']) : existing.tier;
                     const folderKey = this.resolveFolderKey(typeof body['folderKey'] === 'string' ? body['folderKey'] : undefined);
-                    const newScope = body['scope'] === 'global' ? 'global' : body['scope'] === 'folder' ? 'workspace' : existing.scope;
+                    const newScope = body['scope'] === 'global'
+                        ? 'global'
+                        : body['scope'] === 'folder' || body['scope'] === 'chat'
+                            ? 'workspace'
+                            : existing.scope;
                     const newPersonaId = typeof body['personaId'] === 'string' ? body['personaId'] : existing.personaId;
+                    const sessionIdBody = typeof body['sessionId'] === 'string' && body['sessionId'].trim() ? body['sessionId'].trim() : null;
+                    const newSessionOnly = body['scope'] === 'chat'
+                        ? true
+                        : body['scope'] === 'global' || body['scope'] === 'folder'
+                            ? false
+                            : existing.sessionOnly;
                     const resUpdate = await this.service.correct({
                         targetId: id,
                         newTitle,
@@ -795,6 +882,8 @@ export class MemoryWebUiServer {
                         newTier,
                         newScope,
                         newPersonaId,
+                        newSessionOnly,
+                        newSourceSessionId: newSessionOnly ? (sessionIdBody ?? existing.sourceSessionId) : existing.sourceSessionId,
                         newPitfallTrigger: typeof body['pitfallTrigger'] === 'string' ? body['pitfallTrigger'] : undefined,
                         newPitfallFix: typeof body['pitfallFix'] === 'string' ? body['pitfallFix'] : undefined,
                         tags: body['tags'] !== undefined ? parseInputTags(body['tags']) : undefined,

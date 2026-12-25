@@ -6,6 +6,15 @@ export type MemoryTier = 'L0' | 'L1' | 'L2';
 export type MemoryCategory = 'rule' | 'decision' | 'pitfall' | 'todo' | 'preference' | 'fact' | 'experience';
 /** Visibility scope of a memory item. */
 export type MemoryScope = 'global' | 'workspace';
+/** Tracked chat session metadata with per-chat memory controls. */
+export interface ChatSessionInfo {
+    readonly sessionId: string;
+    readonly workspaceId: string;
+    readonly title: string;
+    readonly memoryPaused: boolean;
+    readonly personaOverride: string | null;
+    readonly lastSeenAt: number;
+}
 /** Lifecycle status supporting supersession chains and soft-delete recycle bin. */
 export type MemoryStatus = 'active' | 'superseded' | 'trashed';
 /** Immutable revision action recorded in memory_revisions audit table. */
@@ -104,6 +113,7 @@ export interface MemoryRecord {
     readonly supersededBy: string | null;
     readonly changeReason: string | null;
     readonly sourceSessionId: string | null;
+    readonly sessionOnly: boolean;
     readonly redactionCount: number;
     readonly createdAt: number;
     readonly updatedAt: number;
@@ -141,6 +151,7 @@ export interface UpsertMemoryInput {
     supersedesId?: string | null;
     changeReason?: string | null;
     sourceSessionId?: string | null;
+    sessionOnly?: boolean;
     privacyModeOverride?: 'redact' | 'reject';
     skipConflictCheck?: boolean;
 }
@@ -166,6 +177,8 @@ export interface SearchOptions {
     readonly tiers?: readonly MemoryTier[];
     readonly categories?: readonly MemoryCategory[];
     readonly scope?: MemoryScope | 'all';
+    readonly sessionId?: string | null;
+    readonly onlySessionMemories?: boolean;
     readonly includeHistory?: boolean;
     readonly limit?: number;
     readonly minConfidence?: number;
@@ -412,6 +425,19 @@ export interface MemoryCortexApi {
     resolveWorkspaceId(cwd?: string): string;
     registerWorkspace(cwd: string): string;
     listWorkspaces(): WorkspaceFolderInfo[];
+    registerSession(input: {
+        sessionId: string;
+        workspaceId?: string;
+        title?: string;
+        isExplicitTitle?: boolean;
+    }): ChatSessionInfo;
+    listSessions(workspaceId?: string): ChatSessionInfo[];
+    getSessionSettings(sessionId: string): ChatSessionInfo | null;
+    updateSessionSettings(sessionId: string, patch: {
+        title?: string;
+        memoryPaused?: boolean;
+        personaOverride?: string | null;
+    }): ChatSessionInfo | null;
     getEngineMode(): EngineMode;
     setEngineMode(mode: EngineMode): EngineMode;
     getUiLanguage(): UiLanguage;
@@ -454,6 +480,8 @@ export interface MemoryCortexApi {
         newPersonaId?: string;
         newPitfallTrigger?: string | null;
         newPitfallFix?: string | null;
+        newSessionOnly?: boolean;
+        newSourceSessionId?: string | null;
         workspaceId?: string;
         reason: string;
         tags?: string[];
@@ -472,6 +500,8 @@ export interface MemoryCortexApi {
         category?: MemoryCategory;
         status?: MemoryStatus;
         scope?: MemoryScope | 'all';
+        sessionId?: string | null;
+        onlySessionMemories?: boolean;
         limit?: number;
     }): MemoryRecord[];
     getRevisions(memoryId: string): MemoryRevision[];
@@ -492,8 +522,8 @@ export interface MemoryCortexApi {
         imported: number;
         skipped: number;
     }>;
-    renderPinnedSection(workspaceId?: string, personaId?: string): string;
-    renderWorkingContext(workspaceId?: string, personaId?: string): string;
+    renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string): string;
+    renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string): string;
     buildRecallReminder(params: {
         sessionId: string;
         workspaceId: string;

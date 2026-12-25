@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { describe, it } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import * as MemoryCortexPlugin from '../src/index.js'
+import type { DshWebServerRoute } from '../src/types.js'
+
+describe('v1.3.0 Per-Chat (Session) Memory Controls', () => {
+  it('captures chat titles, isolates chat-only memories, honors Clean Mode & per-chat persona override', async () => {
+    const ctx = new Context()
+    const routes: DshWebServerRoute[] = []
+    ctx.provide('webServer', {
+      register(route: DshWebServerRoute) {
+        routes.push(route)
+        return () => {}
+      },
+    })
+
+    const fork = ctx.plugin(
+      MemoryCortexPlugin,
+      MemoryCortexPlugin.resolveConfig({
+        dbPath: ':memory:',
+        profile: 'v13-test',
+        workspaceRoot: 'C:\\Users\\demo\\Documents\\deepseek-harness\\default-workspace',
+        metabolism: { maintenanceIntervalMs: 0 },
+        webUi: { enabled: true, standalone: false },
+      }),
+    )
+    await fork
+
+    const cortex = ctx.get('memoryCortex')!
+    const wsCwd = 'C:\\Users\\demo\\Documents\\deepseek-harness\\default-workspace'
+    const chatA = { id: 'sess-alpha', cwd: wsCwd }
+    const chatB = { id: 'sess-beta', cwd: wsCwd }
+
+    // 1. Register chats via real DSH session/event (user/message + session/title)
+    ctx.emit('session/event', chatA, {
+      type: 'user/message',
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text: '帮我写一份周报草稿' }] },
+    })
+    ctx.emit('session/event', chatA, {
+      type: 'session/title',
+      data: { title: '本周工作周报' },
+    })
+    ctx.emit('session/event', chatB, {
+      type: 'user/message',
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text: '一起聊聊周末去哪玩' }] },
+    })
+
+    const sessions = cortex.listSessions(cortex.workspaceId)
+    assert.equal(sessions.length, 2)
+    assert.equal(sessions.find(s => s.sessionId === 'sess-alpha')?.title, '本周工作周报')
+    assert.equal(sessions.find(s => s.sessionId === 'sess-beta')?.title, '一起聊聊周末去哪玩')
+
+    // 2. Save a workspace-wide rule, a persona-specific rule ('work'), and a chat-A-only rule
+    await cortex.save({
+      tier: 'L0',
+      category: 'rule',
+      scope: 'global',
+      personaId: 'all',
+      title: '全局习惯',
+      content: '回答请简短直接。',
+    })
+    await cortex.save({
+      tier: 'L0',
+      category: 'rule',
+      scope: 'global',
+      personaId: 'work',
+      title: '工作模式规则',
+      content: '列出要点和风险评估。',
+    })
+    await cortex.save({
+      tier: 'L0',
+      category: 'rule',
+      scope: 'workspace',
+      personaId: 'all',
+      sessionOnly: true,
+      sourceSessionId: 'sess-alpha',
+      title: '周报专属格式',
+      content: '本次周报统一按【本周完成 / 下周计划】两段输出。',
+    })
+
+    // Chat A sees its own chat-only rule; Chat B does NOT
+    const pinnedA = cortex.renderPinnedSection(cortex.workspaceId, undefined, 'sess-alpha')
+    const pinnedB = cortex.renderPinnedSection(cortex.workspaceId, undefined, 'sess-beta')
+    assert.ok(pinnedA.includes('周报专属格式'))
+    assert.ok(!pinnedB.includes('周报专属格式'))
+    assert.ok(pinnedA.includes('全局习惯') && pinnedB.includes('全局习惯'))
+
+    // 3. Per-chat persona override on Chat A -> sees '工作模式规则'; Chat B stays 'general'
+    cortex.updateSessionSettings('sess-alpha', { personaOverride: 'work' })
+    const pinnedAWork = cortex.renderPinnedSection(cortex.workspaceId, undefined, 'sess-alpha')
+    const pinnedBGen = cortex.renderPinnedSection(cortex.workspaceId, undefined, 'sess-beta')
+    assert.ok(pinnedAWork.includes('工作模式规则'))
+    assert.ok(!pinnedBGen.includes('工作模式规则'))
+
+    // 4. Clean Mode (memoryPaused) on Chat A suppresses ALL injection & auto-distillation
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      void routes[0]!.handler(req, res)
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as AddressInfo).port
+    const base = `http://127.0.0.1:${port}/dsh-memory-cortex`
+
+    try {
+      const pauseRes = await fetch(`${base}/api/sessions/sess-alpha`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memoryPaused: true }),
+      })
+      assert.equal(pauseRes.status, 200)
+      assert.equal(cortex.renderPinnedSection(cortex.workspaceId, undefined, 'sess-alpha'), '')
+      assert.equal(cortex.renderWorkingContext(cortex.workspaceId, undefined, 'sess-alpha'), '')
+      const recallPaused = await cortex.buildRecallReminder({
+        sessionId: 'sess-alpha',
+        workspaceId: cortex.workspaceId,
+        query: '周报',
+      })
+      assert.equal(recallPaused.text, null)
+
+      // Preview API reflects Clean Mode
+      const prevRes = await fetch(`${base}/api/preview?session=sess-alpha&lang=zh`)
+      const prev = (await prevRes.json()) as { memoryPaused: boolean; pinnedItems: unknown[] }
+      assert.equal(prev.memoryPaused, true)
+      assert.equal(prev.pinnedItems.length, 0)
+
+      // Chat B is completely unaffected
+      assert.ok(cortex.renderPinnedSection(cortex.workspaceId, undefined, 'sess-beta').includes('全局习惯'))
+
+      // Save chat-only note through Web UI API (scope: 'chat')
+      const chatSaveRes = await fetch(`${base}/api/memories`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          group: 'project',
+          scope: 'chat',
+          sessionId: 'sess-beta',
+          title: '周末想去海边',
+          content: '预算控制在 1000 元以内。',
+        }),
+      })
+      assert.equal(chatSaveRes.status, 201)
+
+      const onlyBRes = await fetch(`${base}/api/memories?group=project&session=sess-beta&onlyThisChat=1&lang=zh`)
+      const onlyB = (await onlyBRes.json()) as { items: Array<{ title: string; sessionOnly: boolean }> }
+      assert.equal(onlyB.items.length, 1)
+      assert.equal(onlyB.items[0]!.title, '周末想去海边')
+      assert.equal(onlyB.items[0]!.sessionOnly, true)
+
+      // Chat A turn-stopping skips auto-distill while paused
+      const countBefore = cortex.list({ status: 'active' }).length
+      ctx.emit('agent/turn-stopping', {
+        agent: { id: 'a1', session: chatA },
+        turn: 2,
+        userText: '请记住：以后周报全用英文写，不要用中文。',
+        assistantText: '好的，以后周报全用英文写。',
+      })
+      await cortex.drainBackgroundTasks()
+      assert.equal(cortex.list({ status: 'active' }).length, countBefore)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      await fork.dispose()
+    }
+  })
+})

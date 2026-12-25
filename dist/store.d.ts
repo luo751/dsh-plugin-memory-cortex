@@ -1,7 +1,7 @@
 import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
 import type { PrivacyGuard } from './privacy.js';
-import type { EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { ChatSessionInfo, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare class MemoryStore {
     readonly dbPath: string;
     private readonly db;
@@ -100,9 +100,26 @@ export declare class MemoryStore {
         category?: MemoryCategory;
         status?: MemoryStatus;
         scope?: MemoryScope | 'all';
+        sessionId?: string | null;
+        onlySessionMemories?: boolean;
         limit?: number;
     }): MemoryRecord[];
     getRevisions(memoryId: string): MemoryRevision[];
+    private rowToSession;
+    upsertSession(input: {
+        sessionId: string;
+        workspaceId?: string;
+        title?: string;
+        isExplicitTitle?: boolean;
+        now?: number;
+    }): ChatSessionInfo;
+    getSession(sessionId: string): ChatSessionInfo | null;
+    listSessions(workspaceId?: string): ChatSessionInfo[];
+    updateSession(sessionId: string, patch: {
+        title?: string;
+        memoryPaused?: boolean;
+        personaOverride?: string | null;
+    }): ChatSessionInfo | null;
     /** Record human-friendly folder metadata for an internal workspace key. */
     upsertWorkspace(workspaceId: string, folderPath: string, now?: number): void;
     /** List known project folders with human-friendly names (disambiguated when two folders share a basename). */

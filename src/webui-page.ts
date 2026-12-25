@@ -873,6 +873,44 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       margin-top: 10px;
       justify-content: flex-end;
     }
+    .chat-control-bar {
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      background: var(--surface);
+      border: 1px solid rgba(37, 99, 235, 0.25);
+      border-radius: var(--radius-md);
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      box-shadow: var(--shadow-sm);
+      font-size: 13px;
+    }
+    .chat-control-bar.visible { display: flex; }
+    .chat-control-title {
+      font-weight: 600;
+      color: var(--blue);
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .chat-toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      color: var(--text-secondary);
+    }
+    .chat-persona-select {
+      background: var(--surface-soft);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 4px 8px;
+      font: inherit;
+      font-size: 12.5px;
+      color: var(--text);
+    }
   </style>
 </head>
 <body>
@@ -888,6 +926,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       </div>
       <div class="top-actions">
         <select id="folderSelect" class="folder-select"><option value="global">${t['scopeGlobal']}</option></select>
+        <select id="chatSelect" class="folder-select" title="${t['chatSelectTitle']}"><option value="">${t['chatAllOption']}</option></select>
         <button id="previewAiBtn" class="btn">${t['previewAiBtn']}</button>
         <button id="backupBtn" class="btn">${t['backupBtn']}</button>
         <button id="langToggle" class="btn lang-btn">${t['langSwitchBtn']}</button>
@@ -901,6 +940,24 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       <span class="focus-label" id="focusLabel">${t['focusLabel']}</span>
       <div id="personaCapsules" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
       <button id="openPersonaBtn" class="capsule capsule-add">${t['addPersonaBtn']}</button>
+    </section>
+
+    <!-- Per-Chat Memory Control Bar (shown only when a single chat is selected) -->
+    <section class="chat-control-bar" id="chatControlBar">
+      <span id="chatBarLabel" style="color:var(--text-muted);">${t['chatBarLabel']}</span>
+      <span id="chatBarTitle" class="chat-control-title"></span>
+      <label class="chat-toggle-label">
+        <input type="checkbox" id="chatPauseToggle" />
+        <span id="chatPauseLabel">${t['chatPauseLabel']}</span>
+      </label>
+      <label class="chat-toggle-label">
+        <span id="chatPersonaLabel">${t['chatPersonaLabel']}</span>
+        <select id="chatPersonaSelect" class="chat-persona-select"></select>
+      </label>
+      <label class="chat-toggle-label">
+        <input type="checkbox" id="chatOnlyToggle" />
+        <span id="chatOnlyLabel">${t['chatOnlyToggle']}</span>
+      </label>
     </section>
 
     <!-- 3-Column Status Strip -->
@@ -1189,6 +1246,8 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       lang: storedLang === 'en' ? 'en' : 'zh',
       activeGroup: 'permanent',
       activeFolder: '',
+      activeSession: '',
+      onlyThisChat: false,
       activeTag: '',
       viewMode: 'cards',
       query: '',
@@ -1306,7 +1365,13 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
 
       $('scopeSelect').innerHTML =
         '<option value="folder">' + escapeHtml(tr('scopeFolder')) + '</option>' +
-        '<option value="global">' + escapeHtml(tr('scopeGlobal')) + '</option>';
+        '<option value="global">' + escapeHtml(tr('scopeGlobal')) + '</option>' +
+        '<option value="chat">' + escapeHtml(tr('scopeChatOption')) + '</option>';
+      $('chatSelect').title = tr('chatSelectTitle');
+      $('chatBarLabel').textContent = tr('chatBarLabel');
+      $('chatPauseLabel').textContent = tr('chatPauseLabel');
+      $('chatPersonaLabel').textContent = tr('chatPersonaLabel');
+      $('chatOnlyLabel').textContent = tr('chatOnlyToggle');
 
       $('modalExamples').innerHTML = getExamples().map((ex, idx) =>
         '<button type="button" class="example-chip" onclick="useExample(' + idx + ')"><strong>' + escapeHtml(ex.label) + '</strong>' + escapeHtml(ex.title) + '</button>'
@@ -1337,7 +1402,8 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
 
     async function refreshAll() {
       const folderParam = encodeURIComponent(state.activeFolder || '');
-      const ov = await api('/api/overview?folder=' + folderParam);
+      const sessionParam = state.activeSession ? '&session=' + encodeURIComponent(state.activeSession) : '';
+      const ov = await api('/api/overview?folder=' + folderParam + sessionParam);
       state.overview = ov;
       if (!state.activeFolder && ov.currentFolderKey) {
         state.activeFolder = ov.currentFolderKey;
@@ -1370,6 +1436,42 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         pOpts.push('<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.icon + ' ' + label) + '</option>');
       }
       pSel.innerHTML = pOpts.join('');
+
+      // Per-chat selector dropdown & control bar
+      const cSel = $('chatSelect');
+      const sessions = ov.sessions || [];
+      const cOpts = ['<option value="">' + escapeHtml(tr('chatAllOption')) + '</option>'];
+      for (const s of sessions) {
+        const prefix = s.memoryPaused ? '🔇 ' : '💬 ';
+        cOpts.push('<option value="' + escapeHtml(s.sessionId) + '">' + escapeHtml(prefix + s.title) + '</option>');
+      }
+      cSel.innerHTML = cOpts.join('');
+      if (state.activeSession && sessions.some(s => s.sessionId === state.activeSession)) {
+        cSel.value = state.activeSession;
+      } else if (state.activeSession) {
+        state.activeSession = '';
+        state.onlyThisChat = false;
+        cSel.value = '';
+      }
+
+      const chatBar = $('chatControlBar');
+      const curSess = ov.selectedSession;
+      if (curSess) {
+        $('chatBarTitle').textContent = '💬 ' + curSess.title;
+        $('chatPauseToggle').checked = Boolean(curSess.memoryPaused);
+        $('chatOnlyToggle').checked = Boolean(state.onlyThisChat);
+        const cpSel = $('chatPersonaSelect');
+        const cpOpts = ['<option value="follow">' + escapeHtml(tr('chatPersonaFollow')) + '</option>'];
+        for (const p of ov.personas || []) {
+          const label = state.lang === 'en' ? p.nameEn : p.nameZh;
+          cpOpts.push('<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.icon + ' ' + label) + '</option>');
+        }
+        cpSel.innerHTML = cpOpts.join('');
+        cpSel.value = curSess.personaOverride || 'follow';
+        chatBar.classList.add('visible');
+      } else {
+        chatBar.classList.remove('visible');
+      }
 
       // Brain health
       const levelKey = ov.health.level === 'heavy' ? 'Heavy' : (ov.health.level === 'moderate' ? 'Moderate' : 'Easy');
@@ -1467,6 +1569,8 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       const params = new URLSearchParams();
       params.set('folder', state.activeFolder || 'global');
       params.set('group', state.activeGroup);
+      if (state.activeSession) params.set('session', state.activeSession);
+      if (state.activeSession && state.onlyThisChat) params.set('onlyThisChat', '1');
       if (state.query.trim()) params.set('q', state.query.trim());
       if (state.activeTag.trim()) params.set('tag', state.activeTag.trim());
       const data = await api('/api/memories?' + params.toString());
@@ -1662,7 +1766,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       $('editorAlert').textContent = '';
       $('quickExamplesWrap').style.display = 'none';
       setModalGroup(item.group);
-      $('scopeSelect').value = item.isGlobal ? 'global' : 'folder';
+      $('scopeSelect').value = item.sessionOnly ? 'chat' : (item.isGlobal ? 'global' : 'folder');
       $('personaSelect').value = item.personaId || 'all';
       $('inputTitle').value = item.title;
       $('inputTags').value = (item.tags || []).join(', ');
@@ -1694,6 +1798,8 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         scope: $('scopeSelect').value,
         personaId: $('personaSelect').value,
         folderKey: state.activeFolder,
+        sessionId: state.activeSession || undefined,
+        sessionOnly: $('scopeSelect').value === 'chat',
         tags: $('inputTags').value.trim(),
         pitfallTrigger: isPitfall ? pitfallTrigger : null,
         pitfallFix: isPitfall ? pitfallFix : null
@@ -1911,6 +2017,42 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       refreshAll();
     });
 
+    $('chatSelect').addEventListener('change', (e) => {
+      state.activeSession = e.target.value || '';
+      if (!state.activeSession) state.onlyThisChat = false;
+      refreshAll();
+    });
+
+    $('chatPauseToggle').addEventListener('change', async (e) => {
+      if (!state.activeSession) return;
+      try {
+        const paused = Boolean(e.target.checked);
+        await api('/api/sessions/' + encodeURIComponent(state.activeSession), {
+          method: 'POST',
+          body: JSON.stringify({ memoryPaused: paused })
+        });
+        showToast(paused ? tr('toastChatPaused') : tr('toastChatResumed'));
+        await refreshAll();
+      } catch (err) { showToast(err.message); }
+    });
+
+    $('chatPersonaSelect').addEventListener('change', async (e) => {
+      if (!state.activeSession) return;
+      try {
+        await api('/api/sessions/' + encodeURIComponent(state.activeSession), {
+          method: 'POST',
+          body: JSON.stringify({ personaOverride: e.target.value })
+        });
+        showToast(tr('toastChatPersonaUpdated'));
+        await refreshAll();
+      } catch (err) { showToast(err.message); }
+    });
+
+    $('chatOnlyToggle').addEventListener('change', (e) => {
+      state.onlyThisChat = Boolean(e.target.checked);
+      refreshList();
+    });
+
     let searchTimer = null;
     $('searchInput').addEventListener('input', (e) => {
       state.query = e.target.value;
@@ -2002,8 +2144,13 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       const q = $('previewQueryInput').value.trim();
       const params = new URLSearchParams();
       params.set('folder', state.activeFolder || 'global');
+      if (state.activeSession) params.set('session', state.activeSession);
       if (q) params.set('q', q);
       const data = await api('/api/preview?' + params.toString());
+      if (data.memoryPaused) {
+        $('previewContent').innerHTML = '<div class="preview-section" style="text-align:center;padding:22px;">' + escapeHtml(tr('previewChatPaused')) + '</div>';
+        return;
+      }
       const renderMini = (items) => {
         if (!items || items.length === 0) return '<div style="font-size:12.5px;color:var(--text-muted);">' + escapeHtml(tr('previewNone')) + '</div>';
         return items.map(it => '<div class="preview-mini-item"><strong>' + escapeHtml(it.title) + '</strong>' + (it.relevanceLabel ? ' <span class="pill ' + (it.relevanceHigh ? 'pill-match-high' : 'pill-match-mid') + '">' + escapeHtml(it.relevanceLabel) + '</span>' : '') + '<div style="color:var(--text-secondary);margin-top:3px;">' + escapeHtml(it.content) + '</div></div>').join('');

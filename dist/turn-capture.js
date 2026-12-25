@@ -36,8 +36,10 @@ function clipStart(text, max = MAX_TOOL_SUMMARY_CHARS) {
 export class TurnCapture {
     buffers = new WeakMap();
     onToolStep;
+    onSessionActivity;
     constructor(options) {
         this.onToolStep = options?.onToolStep;
+        this.onSessionActivity = options?.onSessionActivity;
     }
     bufferOf(session) {
         let buf = this.buffers.get(session);
@@ -59,13 +61,36 @@ export class TurnCapture {
             const data = ev.data;
             if (!data)
                 return;
+            if (ev.type === 'session/title') {
+                const title = typeof data.title === 'string' ? data.title.trim() : '';
+                if (s.id && title && this.onSessionActivity) {
+                    this.onSessionActivity({
+                        sessionId: s.id,
+                        cwd: s.cwd ?? s.header?.cwd,
+                        title,
+                        isExplicitTitle: true,
+                    });
+                }
+                return;
+            }
             if (ev.type === 'user/message') {
                 const source = data.source;
                 if (source?.kind !== 'user')
                     return;
                 const text = contentToText(data.content).trim();
-                if (text)
+                if (text) {
                     this.bufferOf(session).users.push(text);
+                    if (s.id && this.onSessionActivity) {
+                        const firstLine = text.split(/[\r\n]/)[0]?.trim() ?? text;
+                        const snippet = firstLine.length > 26 ? `${firstLine.slice(0, 24)}…` : firstLine;
+                        this.onSessionActivity({
+                            sessionId: s.id,
+                            cwd: s.cwd ?? s.header?.cwd,
+                            title: snippet,
+                            isExplicitTitle: false,
+                        });
+                    }
+                }
                 return;
             }
             if (ev.type === 'assistant/message') {

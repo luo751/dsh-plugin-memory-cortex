@@ -23,11 +23,11 @@ export declare class PromptInjector {
      * Filters by active Focus Mode (`persona_id IN ('all', activePersona)`) while preserving
      * deterministic lexicographic-tie ordering so each Focus Mode stays byte-identical for KV-Cache stability.
      */
-    renderPinnedSection(workspaceId: string, personaId?: string): string;
+    renderPinnedSection(workspaceId: string, personaId?: string, sessionId?: string): string;
     /**
      * Render L1 Project Working Memory (decisions, pitfalls, active todos) for `ctx.systemPrompt.context`.
      */
-    renderWorkingContext(workspaceId: string, now?: number, personaId?: string): string;
+    renderWorkingContext(workspaceId: string, now?: number, personaId?: string, sessionId?: string): string;
     /**
      * Build bounded L2 dynamic recall `<system-reminder>` for `agent/pre-step`.
      * Applies persona isolation, proactive pitfall vaccine counting, and session-level Seen-ID cooldown.

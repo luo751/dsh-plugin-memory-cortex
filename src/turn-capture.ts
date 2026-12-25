@@ -33,6 +33,12 @@ export interface CapturedTurn {
 
 export interface TurnCaptureOptions {
   readonly onToolStep?: (step: ToolStepRecord, sessionCwd?: string) => void
+  readonly onSessionActivity?: (info: {
+    sessionId: string
+    cwd?: string
+    title?: string
+    isExplicitTitle?: boolean
+  }) => void
 }
 
 /** Flatten a DSH message `content` (string or content-block array) into plain text. */
@@ -61,9 +67,11 @@ function clipStart(text: string, max = MAX_TOOL_SUMMARY_CHARS): string {
 export class TurnCapture {
   private readonly buffers = new WeakMap<object, TurnBuffer>()
   private readonly onToolStep?: (step: ToolStepRecord, sessionCwd?: string) => void
+  private readonly onSessionActivity?: TurnCaptureOptions['onSessionActivity']
 
   constructor(options?: TurnCaptureOptions) {
     this.onToolStep = options?.onToolStep
+    this.onSessionActivity = options?.onSessionActivity
   }
 
   private bufferOf(session: object): TurnBuffer {
@@ -85,11 +93,36 @@ export class TurnCapture {
       const data = ev.data
       if (!data) return
 
+      if (ev.type === 'session/title') {
+        const title = typeof data.title === 'string' ? data.title.trim() : ''
+        if (s.id && title && this.onSessionActivity) {
+          this.onSessionActivity({
+            sessionId: s.id,
+            cwd: s.cwd ?? s.header?.cwd,
+            title,
+            isExplicitTitle: true,
+          })
+        }
+        return
+      }
+
       if (ev.type === 'user/message') {
         const source = data.source as { kind?: string } | undefined
         if (source?.kind !== 'user') return
         const text = contentToText(data.content).trim()
-        if (text) this.bufferOf(session).users.push(text)
+        if (text) {
+          this.bufferOf(session).users.push(text)
+          if (s.id && this.onSessionActivity) {
+            const firstLine = text.split(/[\r\n]/)[0]?.trim() ?? text
+            const snippet = firstLine.length > 26 ? `${firstLine.slice(0, 24)}…` : firstLine
+            this.onSessionActivity({
+              sessionId: s.id,
+              cwd: s.cwd ?? s.header?.cwd,
+              title: snippet,
+              isExplicitTitle: false,
+            })
+          }
+        }
         return
       }
 

@@ -11,6 +11,7 @@ import { MemoryStore } from './store.js'
 import { TurnCapture } from './turn-capture.js'
 import { createMemoryTools } from './tools.js'
 import type {
+  ChatSessionInfo,
   DistillLlmAdapter,
   DistillResult,
   DistillTurnPayload,
@@ -173,6 +174,35 @@ export class MemoryCortexService implements MemoryCortexApi {
     return this.store.listWorkspaces()
   }
 
+  registerSession(input: {
+    sessionId: string
+    workspaceId?: string
+    title?: string
+    isExplicitTitle?: boolean
+  }): ChatSessionInfo {
+    return this.store.upsertSession({
+      sessionId: input.sessionId,
+      workspaceId: input.workspaceId ?? this.workspaceId,
+      title: input.title,
+      isExplicitTitle: input.isExplicitTitle,
+    })
+  }
+
+  listSessions(workspaceId?: string): ChatSessionInfo[] {
+    return this.store.listSessions(workspaceId)
+  }
+
+  getSessionSettings(sessionId: string): ChatSessionInfo | null {
+    return this.store.getSession(sessionId)
+  }
+
+  updateSessionSettings(
+    sessionId: string,
+    patch: { title?: string; memoryPaused?: boolean; personaOverride?: string | null },
+  ): ChatSessionInfo | null {
+    return this.store.updateSession(sessionId, patch)
+  }
+
   getEngineMode(): EngineMode {
     return this.store.getEngineMode()
   }
@@ -333,6 +363,8 @@ export class MemoryCortexService implements MemoryCortexApi {
     newPersonaId?: string
     newPitfallTrigger?: string | null
     newPitfallFix?: string | null
+    newSessionOnly?: boolean
+    newSourceSessionId?: string | null
     workspaceId?: string
     reason: string
     tags?: string[]
@@ -366,7 +398,8 @@ export class MemoryCortexService implements MemoryCortexApi {
       importance: nextTier === 'L0' ? Math.max(2.0, existing.importance) : existing.importance,
       supersedesId: existing.id,
       changeReason: params.reason,
-      sourceSessionId: existing.sourceSessionId,
+      sourceSessionId: params.newSourceSessionId !== undefined ? params.newSourceSessionId : existing.sourceSessionId,
+      sessionOnly: params.newSessionOnly !== undefined ? params.newSessionOnly : existing.sessionOnly,
     })
   }
 
@@ -402,6 +435,8 @@ export class MemoryCortexService implements MemoryCortexApi {
     category?: MemoryCategory
     status?: MemoryStatus
     scope?: MemoryScope | 'all'
+    sessionId?: string | null
+    onlySessionMemories?: boolean
     limit?: number
   }): MemoryRecord[] {
     return this.store.list({
@@ -512,12 +547,12 @@ export class MemoryCortexService implements MemoryCortexApi {
     return this.store.importJson(jsonText)
   }
 
-  renderPinnedSection(workspaceId?: string, personaId?: string): string {
-    return this.injector.renderPinnedSection(workspaceId ?? this.workspaceId, personaId)
+  renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string): string {
+    return this.injector.renderPinnedSection(workspaceId ?? this.workspaceId, personaId, sessionId)
   }
 
-  renderWorkingContext(workspaceId?: string, personaId?: string): string {
-    return this.injector.renderWorkingContext(workspaceId ?? this.workspaceId, undefined, personaId)
+  renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string): string {
+    return this.injector.renderWorkingContext(workspaceId ?? this.workspaceId, undefined, personaId, sessionId)
   }
 
   async buildRecallReminder(params: {
@@ -647,7 +682,8 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
           text: (asmCtx) => {
             try {
               const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd
-              return service.renderPinnedSection(service.resolveWorkspaceId(cwd))
+              const sessionId = asmCtx.session?.id ?? asmCtx.agent?.session?.id
+              return service.renderPinnedSection(service.resolveWorkspaceId(cwd), undefined, sessionId)
             } catch {
               return ''
             }
@@ -662,7 +698,8 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
           text: (asmCtx) => {
             try {
               const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd
-              return service.renderWorkingContext(service.resolveWorkspaceId(cwd))
+              const sessionId = asmCtx.session?.id ?? asmCtx.agent?.session?.id
+              return service.renderWorkingContext(service.resolveWorkspaceId(cwd), undefined, sessionId)
             } catch {
               return ''
             }
@@ -717,6 +754,15 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
 
       const sessionId = payload.agent?.session?.id ?? payload.agent?.id ?? 'default-session'
       const workspaceId = service.resolveWorkspaceId(payload.agent?.session?.cwd)
+      if (sessionId && sessionId !== 'default-session') {
+        const snippet = queryText.split(/[\r\n]/)[0]?.trim() ?? queryText
+        service.registerSession({
+          sessionId,
+          workspaceId,
+          title: snippet.length > 26 ? `${snippet.slice(0, 24)}…` : snippet,
+          isExplicitTitle: false,
+        })
+      }
       const recall = await service.buildRecallReminder({
         sessionId,
         workspaceId,
@@ -748,6 +794,19 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
   // 7. Hook turn completion events for non-blocking asynchronous distillation & pitfall tracking
   // Real DSH `agent/turn-stopping` carries no text, so collect it from `session/event`.
   const capture = new TurnCapture({
+    onSessionActivity: (info) => {
+      if (service.disposed) return
+      try {
+        service.registerSession({
+          sessionId: info.sessionId,
+          workspaceId: service.resolveWorkspaceId(info.cwd),
+          title: info.title,
+          isExplicitTitle: info.isExplicitTitle,
+        })
+      } catch {
+        // Never disturb host event loop
+      }
+    },
     onToolStep: (step, sessionCwd) => {
       if (service.disposed) return
       try {
@@ -769,11 +828,13 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
     try {
       const captured = capture.flush(payload.agent?.session)
       if (service.disposed || !config.distill.enabled) return
+      const sessionId = payload.agent?.session?.id ?? payload.agent?.id
+      if (sessionId && service.getSessionSettings(sessionId)?.memoryPaused) return
       const userText = payload.userText ?? captured?.userText ?? ''
       const assistantText = payload.assistantText ?? captured?.assistantText ?? ''
       if (!userText && !assistantText) return
       service.enqueueDistill({
-        sessionId: payload.agent?.session?.id ?? payload.agent?.id,
+        sessionId,
         workspaceId: service.resolveWorkspaceId(payload.agent?.session?.cwd),
         profile: service.profile,
         userText,

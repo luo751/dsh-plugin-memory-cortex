@@ -15,12 +15,19 @@ export interface CapturedTurn {
 }
 export interface TurnCaptureOptions {
     readonly onToolStep?: (step: ToolStepRecord, sessionCwd?: string) => void;
+    readonly onSessionActivity?: (info: {
+        sessionId: string;
+        cwd?: string;
+        title?: string;
+        isExplicitTitle?: boolean;
+    }) => void;
 }
 /** Flatten a DSH message `content` (string or content-block array) into plain text. */
 export declare function contentToText(content: unknown): string;
 export declare class TurnCapture {
     private readonly buffers;
     private readonly onToolStep?;
+    private readonly onSessionActivity?;
     constructor(options?: TurnCaptureOptions);
     private bufferOf;
     /** Feed one committed durable session event. Never throws. */

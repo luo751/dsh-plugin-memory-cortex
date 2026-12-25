@@ -20,6 +20,7 @@ export declare class MemoryWebUiServer {
     private resolveFolderKey;
     private getFolderNameMap;
     private getPersonaMap;
+    private getSessionTitleMap;
     private toFriendlyCard;
     private buildOverview;
     handleRequest(req: IncomingMessage, res: ServerResponse, basePath?: string): Promise<void>;

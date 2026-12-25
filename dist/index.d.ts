@@ -5,7 +5,7 @@ import { PromptInjector } from './injector.js';
 import { IntelligenceEngine } from './intelligence.js';
 import { PrivacyGuard } from './privacy.js';
 import { MemoryStore } from './store.js';
-import type { DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare const name = "memory-cortex";
 export { Config } from './config.js';
 export { computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
@@ -42,6 +42,19 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     registerWorkspace(cwd: string): string;
     resolveWorkspaceId(cwd?: string): string;
     listWorkspaces(): WorkspaceFolderInfo[];
+    registerSession(input: {
+        sessionId: string;
+        workspaceId?: string;
+        title?: string;
+        isExplicitTitle?: boolean;
+    }): ChatSessionInfo;
+    listSessions(workspaceId?: string): ChatSessionInfo[];
+    getSessionSettings(sessionId: string): ChatSessionInfo | null;
+    updateSessionSettings(sessionId: string, patch: {
+        title?: string;
+        memoryPaused?: boolean;
+        personaOverride?: string | null;
+    }): ChatSessionInfo | null;
     getEngineMode(): EngineMode;
     setEngineMode(mode: EngineMode): EngineMode;
     getUiLanguage(): UiLanguage;
@@ -84,6 +97,8 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         newPersonaId?: string;
         newPitfallTrigger?: string | null;
         newPitfallFix?: string | null;
+        newSessionOnly?: boolean;
+        newSourceSessionId?: string | null;
         workspaceId?: string;
         reason: string;
         tags?: string[];
@@ -102,6 +117,8 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         category?: MemoryCategory;
         status?: MemoryStatus;
         scope?: MemoryScope | 'all';
+        sessionId?: string | null;
+        onlySessionMemories?: boolean;
         limit?: number;
     }): MemoryRecord[];
     getRevisions(memoryId: string): MemoryRevision[];
@@ -122,8 +139,8 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         imported: number;
         skipped: number;
     }>;
-    renderPinnedSection(workspaceId?: string, personaId?: string): string;
-    renderWorkingContext(workspaceId?: string, personaId?: string): string;
+    renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string): string;
+    renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string): string;
     buildRecallReminder(params: {
         sessionId: string;
         workspaceId: string;
