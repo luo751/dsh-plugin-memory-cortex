@@ -47,7 +47,7 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
     name: 'memory_save',
     host: 'independent',
     description:
-      'Persist a durable long-term memory (L0 pinned rule, L1 project working decision/pitfall/todo, or L2 reusable experience). AVOID duplicates: check existing context or memory_search first, use memory_correct to update existing entries, and combine related user profile details (e.g. name + preferred way to be addressed) into a single concise memory. Do NOT append date/provenance chatter like "(2026-xx-xx 自述)". Never store raw secrets, API keys, or passwords.',
+      'Persist a durable long-term memory (L0 pinned rule, L1 project working decision/pitfall/todo, or L2 reusable experience). Use tier="L0" and scope="global" for core user identity, preferred form of address, or mandatory rules. AVOID duplicates: check existing context or memory_search first, use memory_correct to update existing entries, and combine related user profile details (e.g. name + preferred way to be addressed) into a single concise memory. Do NOT append date/provenance chatter like "(2026-xx-xx 自述)". Never store raw secrets, API keys, or passwords.',
     isConcurrencySafe: () => false,
     parameters: {
       type: 'object',
@@ -441,7 +441,7 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
     name: 'memory_forget',
     host: 'independent',
     description:
-      'Move an obsolete memory to the soft-delete recycle bin (action="trash") or restore it from the recycle bin (action="restore").',
+      'Use when the user asks to forget/remove a memory or move an obsolete memory to the soft-delete recycle bin (action="trash"), or restore it from the recycle bin (action="restore").',
     isConcurrencySafe: () => false,
     parameters: {
       type: 'object',

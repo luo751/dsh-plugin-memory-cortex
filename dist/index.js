@@ -18,7 +18,7 @@ export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicode
 export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
 export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
 export { MemoryStore } from './store.js';
-export { AsyncDistiller } from './distiller.js';
+export { AsyncDistiller, buildLocalSessionSummary, extractForgetQuery } from './distiller.js';
 export { PromptInjector } from './injector.js';
 export { IntelligenceEngine } from './intelligence.js';
 export { createMemoryTools } from './tools.js';
@@ -394,6 +394,18 @@ export class MemoryCortexService {
     }
     setMasterEnabled(enabled) {
         return this.store.setMasterEnabled(enabled);
+    }
+    getReferenceChatHistory() {
+        return this.store.getReferenceChatHistory();
+    }
+    setReferenceChatHistory(enabled) {
+        return this.store.setReferenceChatHistory(enabled);
+    }
+    updateSessionSummary(sessionId, summary, workspaceId) {
+        return this.store.updateSessionSummary(sessionId, summary, workspaceId);
+    }
+    listRecentSessionSummaries(options) {
+        return this.store.listRecentSessionSummaries(options);
     }
     setMemoryPaused(id, paused) {
         return this.store.setMemoryPaused(id, paused);

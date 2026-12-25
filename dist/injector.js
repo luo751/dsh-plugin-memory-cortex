@@ -273,6 +273,38 @@ export class PromptInjector {
                 }
             }
         }
+        // Recent Sessions Digest (<= 120 tokens, strictly inside existing workingTokens budget).
+        // Excludes current session, paused sessions, and archived sessions.
+        const remForSessions = this.config.budgets.workingTokens - estimateTokens(workingText);
+        if (this.store.getReferenceChatHistory() && remForSessions >= 36) {
+            const recentSessions = this.store.listRecentSessionSummaries({
+                workspaceId,
+                excludeSessionId: sessionId ?? null,
+                limit: 5,
+                maxAgeDays: 14,
+                now,
+            });
+            if (recentSessions.length > 0) {
+                const sessCandidates = recentSessions.map((s, idx) => {
+                    const safeSummary = this.safeLine(s.summary ?? '');
+                    const safeTitle = this.safeLine(s.title);
+                    const isGeneric = safeTitle.startsWith('会话 ') ||
+                        safeTitle.startsWith('对话 ') ||
+                        safeTitle === safeSummary ||
+                        safeSummary.startsWith(safeTitle);
+                    const body = isGeneric ? safeSummary : `${safeTitle}: ${safeSummary}`;
+                    return {
+                        item: s,
+                        score: recentSessions.length - idx,
+                        line: `- [${formatRelativeRecency(s.lastSeenAt, now)}] ${body}`,
+                    };
+                });
+                const packedSessions = packWithinBudget(sessCandidates, Math.min(120, remForSessions), '## Recent Sessions');
+                if (packedSessions.text) {
+                    workingText = workingText ? `${workingText}\n\n${packedSessions.text}` : packedSessions.text;
+                }
+            }
+        }
         return workingText;
     }
     /**

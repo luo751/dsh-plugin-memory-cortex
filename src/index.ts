@@ -71,7 +71,7 @@ export {
 } from './embedding.js'
 export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js'
 export { MemoryStore } from './store.js'
-export { AsyncDistiller } from './distiller.js'
+export { AsyncDistiller, buildLocalSessionSummary, extractForgetQuery } from './distiller.js'
 export { PromptInjector } from './injector.js'
 export { IntelligenceEngine } from './intelligence.js'
 export { createMemoryTools } from './tools.js'
@@ -501,6 +501,28 @@ export class MemoryCortexService implements MemoryCortexApi {
 
   setMasterEnabled(enabled: boolean): boolean {
     return this.store.setMasterEnabled(enabled)
+  }
+
+  getReferenceChatHistory(): boolean {
+    return this.store.getReferenceChatHistory()
+  }
+
+  setReferenceChatHistory(enabled: boolean): boolean {
+    return this.store.setReferenceChatHistory(enabled)
+  }
+
+  updateSessionSummary(sessionId: string, summary: string, workspaceId?: string): ChatSessionInfo | null {
+    return this.store.updateSessionSummary(sessionId, summary, workspaceId)
+  }
+
+  listRecentSessionSummaries(options?: {
+    workspaceId?: string
+    excludeSessionId?: string | null
+    limit?: number
+    maxAgeDays?: number
+    now?: number
+  }): ChatSessionInfo[] {
+    return this.store.listRecentSessionSummaries(options)
   }
 
   setMemoryPaused(id: string, paused: boolean): MemoryRecord | null {

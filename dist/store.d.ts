@@ -14,6 +14,7 @@ export declare class MemoryStore {
     private cachedUiLanguage;
     private cachedReviewBeforeSave;
     private cachedMasterEnabled;
+    private cachedReferenceChatHistory;
     private cachedSmartModel;
     private _mutationVersion;
     private cachedTotalRedactions;
@@ -58,6 +59,8 @@ export declare class MemoryStore {
     } | null;
     getMasterEnabled(): boolean;
     setMasterEnabled(enabled: boolean): boolean;
+    getReferenceChatHistory(): boolean;
+    setReferenceChatHistory(enabled: boolean): boolean;
     logActivity(entry: {
         kind: ActivityKind;
         title: string;
@@ -205,6 +208,14 @@ export declare class MemoryStore {
         memoryPaused?: boolean;
         personaOverride?: string | null;
     }): ChatSessionInfo | null;
+    updateSessionSummary(sessionId: string, summary: string, workspaceId?: string, now?: number): ChatSessionInfo | null;
+    listRecentSessionSummaries(options?: {
+        workspaceId?: string;
+        excludeSessionId?: string | null;
+        limit?: number;
+        maxAgeDays?: number;
+        now?: number;
+    }): ChatSessionInfo[];
     /** Record human-friendly folder metadata for an internal workspace key. */
     upsertWorkspace(workspaceId: string, folderPath: string, now?: number): void;
     /** List known project folders with human-friendly names (disambiguated when two folders share a basename). */

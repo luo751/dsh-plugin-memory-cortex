@@ -212,6 +212,7 @@ export class MemoryStore {
   private cachedUiLanguage: UiLanguage
   private cachedReviewBeforeSave: boolean
   private cachedMasterEnabled: boolean
+  private cachedReferenceChatHistory = true
   private cachedSmartModel: { provider: string; model: string } | null = null
   private _mutationVersion = 0
   private cachedTotalRedactions: { version: number; total: number } | null = null
@@ -578,6 +579,9 @@ export class MemoryStore {
     if (!sessColSet.has('sort_order')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;')
     }
+    if (!sessColSet.has('summary')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN summary TEXT;')
+    }
     if (!colSet.has('pitfall_trigger')) {
       this.db.exec('ALTER TABLE memories ADD COLUMN pitfall_trigger TEXT;')
     }
@@ -717,6 +721,10 @@ export class MemoryStore {
     if (typeof master === 'boolean') {
       this.cachedMasterEnabled = master
     }
+    const refHistory = this.getSetting<boolean>('reference_chat_history')
+    if (typeof refHistory === 'boolean') {
+      this.cachedReferenceChatHistory = refHistory
+    }
     const smartModel = this.getSetting<{ provider?: unknown; model?: unknown }>('smart_model')
     if (
       smartModel &&
@@ -768,6 +776,24 @@ export class MemoryStore {
       title: next ? '已启用记忆' : '已暂停记忆',
       detailZh: next ? '已恢复记忆注入与自动记录' : '已暂停所有会话的记忆注入与自动记录',
       detailEn: next ? 'Memory enabled across all sessions' : 'Memory paused across all sessions',
+    })
+    return next
+  }
+
+  getReferenceChatHistory(): boolean {
+    return this.cachedReferenceChatHistory
+  }
+
+  setReferenceChatHistory(enabled: boolean): boolean {
+    const next = Boolean(enabled)
+    this.cachedReferenceChatHistory = next
+    this.bumpMutation()
+    this.setSetting('reference_chat_history', next)
+    this.logActivity({
+      kind: 'updated',
+      title: next ? '参考近期会话历史' : '关闭近期会话历史',
+      detailZh: next ? '已开启参考近期会话历史' : '已关闭参考近期会话历史',
+      detailEn: next ? 'Recent session reference enabled' : 'Recent session reference disabled',
     })
     return next
   }
@@ -2762,6 +2788,7 @@ export class MemoryStore {
       memoryPaused: Boolean(row['memory_paused']),
       personaOverride: row['persona_override'] != null ? String(row['persona_override']) : null,
       lastSeenAt: Number(row['last_seen_at']),
+      summary: row['summary'] != null ? String(row['summary']) : null,
     }
   }
 
@@ -2910,6 +2937,82 @@ export class MemoryStore {
       memoryPaused: nextPaused,
       personaOverride: nextPersona,
     }
+  }
+
+  updateSessionSummary(
+    sessionId: string,
+    summary: string,
+    workspaceId?: string,
+    now = Date.now(),
+  ): ChatSessionInfo | null {
+    this.assertOpen()
+    const cleanId = sessionId.trim()
+    if (!cleanId) return null
+    const collapsed = summary.replace(/\s+/g, ' ').trim()
+    if (!collapsed) return null
+    const sanitized = this.privacy.sanitize(collapsed, 'redact').text.trim().slice(0, 90)
+    if (!sanitized) return null
+
+    const existingRow = this.stmtGetSession.get(cleanId) as Record<string, unknown> | undefined
+    if (!existingRow) {
+      this.upsertSession({
+        sessionId: cleanId,
+        workspaceId,
+        title: sanitized.slice(0, 26),
+        isExplicitTitle: false,
+        now,
+      })
+    }
+
+    this.db
+      .prepare('UPDATE sessions SET summary = ?, last_seen_at = MAX(last_seen_at, ?) WHERE session_id = ?')
+      .run(sanitized, now, cleanId)
+    this.bumpMutation()
+    return this.getSession(cleanId)
+  }
+
+  listRecentSessionSummaries(options?: {
+    workspaceId?: string
+    excludeSessionId?: string | null
+    limit?: number
+    maxAgeDays?: number
+    now?: number
+  }): ChatSessionInfo[] {
+    this.assertOpen()
+    const now = options?.now ?? Date.now()
+    const maxAgeDays = options?.maxAgeDays ?? 14
+    const minTs = now - maxAgeDays * 86_400_000
+    const limit = Math.max(1, Math.min(10, Math.floor(options?.limit ?? 5)))
+
+    const where: string[] = [
+      'COALESCE(archived, 0) = 0',
+      'COALESCE(memory_paused, 0) = 0',
+      'summary IS NOT NULL',
+      "TRIM(summary) != ''",
+      'last_seen_at >= ?',
+    ]
+    const params: Array<string | number> = [minTs]
+
+    if (options?.excludeSessionId) {
+      where.push('session_id != ?')
+      params.push(options.excludeSessionId)
+    }
+
+    if (options?.workspaceId && options.workspaceId !== 'global') {
+      where.push("(workspace_id = ? OR workspace_id = 'global')")
+      params.push(options.workspaceId)
+    }
+
+    params.push(limit)
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM sessions
+         WHERE ${where.join(' AND ')}
+         ORDER BY last_seen_at DESC
+         LIMIT ?`,
+      )
+      .all(...params) as Array<Record<string, unknown>>
+    return rows.map(r => this.rowToSession(r))
   }
 
   /** Record human-friendly folder metadata for an internal workspace key. */

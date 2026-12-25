@@ -1257,6 +1257,18 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
           </div>
           <div class="setting-row">
             <div class="setting-info">
+              <div class="setting-title" id="refHistorySettingTitle">${t['refHistorySettingTitle']}</div>
+              <div class="setting-desc" id="refHistorySettingDesc">${t['refHistorySettingDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <label class="switch">
+                <input type="checkbox" id="referenceHistoryToggle" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
               <div class="setting-title" id="healthSettingTitle">${t['healthSettingTitle']}</div>
               <div class="setting-desc" id="healthSettingDesc">${t['healthSettingDesc']}</div>
             </div>
@@ -1670,6 +1682,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         'focusLabel','engineTitle',
         'settingsGeneralTitle','settingsExtractionTitle','settingsPrivacyTitle','settingsDataTitle',
         'masterSettingTitle','masterSettingDesc',
+        'refHistorySettingTitle','refHistorySettingDesc',
         'healthSettingTitle','healthSettingDesc',
         'engineSettingDesc','smartModelTitle','smartModelDesc',
         'usageSettingTitle','usageSettingDesc',
@@ -1901,6 +1914,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
     function renderOverview(ov) {
       const masterOn = ov.masterEnabled !== false;
       $('masterEnabledToggle').checked = masterOn;
+      $('referenceHistoryToggle').checked = ov.referenceChatHistory !== false;
       $('settingsAlertDot').classList.toggle('visible', !masterOn);
       $('masterPausedBanner').classList.toggle('visible', !masterOn);
 
@@ -2562,6 +2576,11 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       let html =
         '<div class="preview-section"><h4>' + escapeHtml(tr('previewAlwaysTitle')) + ' (' + data.pinnedItems.length + ')</h4>' + renderMini(data.pinnedItems) + '</div>' +
         '<div class="preview-section"><h4>' + escapeHtml(tr('previewProjectTitle')) + ' (' + data.workingItems.length + ')</h4>' + renderMini(data.workingItems) + '</div>';
+      if (data.recentSessions && data.recentSessions.length > 0) {
+        html += '<div class="preview-section"><h4>' + escapeHtml(tr('previewRecentSessionsTitle')) + ' (' + data.recentSessions.length + ')</h4>' +
+          data.recentSessions.map(s => '<div class="preview-mini-item"><strong>' + escapeHtml(s.title) + '</strong><div style="color:var(--text-secondary);margin-top:2px;">' + escapeHtml(s.summary) + '</div></div>').join('') +
+        '</div>';
+      }
       if (q) {
         html += '<div class="preview-section"><h4>' + escapeHtml(tr('previewRecallTitle')) + ' (' + data.recalledItems.length + ')</h4>' + (data.recalledItems.length > 0 ? renderMini(data.recalledItems) : '<div style="font-size:12px;color:var(--text-muted);">' + escapeHtml(tr('previewRecallEmpty')) + '</div>') + '</div>';
       }
@@ -2700,6 +2719,17 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
     }
     $('masterEnabledToggle').addEventListener('change', (e) => void toggleMasterMemory(e.target.checked));
     $('masterResumeBannerBtn').addEventListener('click', () => void toggleMasterMemory(true));
+    $('referenceHistoryToggle').addEventListener('change', async (e) => {
+      const next = Boolean(e.target.checked);
+      try {
+        await api('/api/reference-history', { method: 'POST', body: JSON.stringify({ enabled: next }) });
+        showToast(next ? tr('toastRefHistoryOn') : tr('toastRefHistoryOff'));
+        await refreshAll();
+      } catch (err) {
+        e.target.checked = !next;
+        showToast(err.message);
+      }
+    });
 
     // Language switch
     $('langToggle').addEventListener('click', async () => {

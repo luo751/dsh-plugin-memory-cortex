@@ -12,6 +12,94 @@ import type {
 const TRIVIAL_UTTERANCE_RE =
   /^(?:好的|好|谢谢|多谢|收到|明白了|知道了|可以|行|继续|ok|okay|thanks|thank you|got it|sure|yes|no|lgtm|continue)[!！。.\s]*$/i
 
+const CORE_IDENTITY_RE =
+  /(?:(?:请?以后)?(?:请)?(?:叫我|称呼我(?:为)?)|我的名字(?:是|叫)|(?:以后)?我叫(?!什么|啥)|我对[^\n。！？!?]{1,16}过敏|我的忌口(?:是)?|call me\s+|address me as\s+|my name is\s+|i(?:'m| am) allergic to\s+)[^\n。！？!?]{1,140}/i
+
+const FORGET_ZH_RE =
+  /(?:忘掉|忘记|删除|删掉|移除|清除|别再记(?:着|得)?|不要再记(?:着|得)?|以后别再提|别再提)(?:关于|有关)?\s*[「『"“']?([^，。！？!?\n」』"”']{2,40}?)[」』"”']?(?:的?记忆|的?记录|的?信息|的?事情?|这件事|这个|了吧|了|吧)?(?:[，。！？!?\s]|$)/i
+
+const FORGET_EN_RE =
+  /(?:forget(?:\s+about)?|delete\s+(?:the\s+)?memor(?:y|ies)\s+(?:about|of)|remove\s+(?:the\s+)?memor(?:y|ies)\s+(?:about|of)|stop\s+remembering|don'?t\s+remember)\s+["']?([^,.!?\n"']{2,50}?)(?:\s+anymore|\s+from\s+memory)?(?:[,.!?]|$)/i
+
+const GENERIC_FORGET_TARGETS = new Set([
+  '全部',
+  '所有',
+  '一切',
+  '所有记忆',
+  '全部记忆',
+  '所有记录',
+  '所有烦恼',
+  '烦恼',
+  '记忆',
+  '记录',
+  '信息',
+  '事情',
+  '这个',
+  '这件事',
+  'all',
+  'everything',
+  'all memories',
+  'memories',
+  'memory',
+  'anything',
+  'it',
+  'that',
+  'this',
+])
+
+/** Build a concise one-line session summary locally (zero LLM tokens). */
+export function buildLocalSessionSummary(userText: string, assistantText?: string): string | null {
+  const stripAndClean = (raw: string): string =>
+    raw
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+
+  const pickFirstLine = (raw: string): string => {
+    const lines = raw.replace(/```[\s\S]*?```/g, '\n').split(/[\r\n]+/)
+    for (const line of lines) {
+      const cleaned = stripAndClean(line)
+      if (cleaned.length >= 6 && !TRIVIAL_UTTERANCE_RE.test(cleaned)) {
+        return cleaned
+      }
+    }
+    return ''
+  }
+
+  let candidate = pickFirstLine(userText)
+  if (!candidate && assistantText) {
+    const firstSent = stripAndClean(assistantText).split(/[。！？!?；;]/)[0]?.trim() ?? ''
+    if (firstSent.length >= 6 && !TRIVIAL_UTTERANCE_RE.test(firstSent)) {
+      candidate = firstSent
+    }
+  }
+  if (!candidate || candidate.length < 6 || TRIVIAL_UTTERANCE_RE.test(candidate)) {
+    return null
+  }
+  return candidate.length <= 64 ? candidate : `${candidate.slice(0, 61)}…`
+}
+
+/** Extract a specific forget target from natural ZH/EN forget commands, rejecting overly generic words. */
+export function extractForgetQuery(userText: string): string | null {
+  const clean = userText.trim()
+  if (clean.length < 4) return null
+  const zhMatch = clean.match(FORGET_ZH_RE)
+  const enMatch = !zhMatch ? clean.match(FORGET_EN_RE) : null
+  const rawTarget = (zhMatch?.[1] ?? enMatch?.[1] ?? '').trim()
+  if (!rawTarget) return null
+
+  const normalized = rawTarget
+    .replace(/(?:的记忆|的记录|的信息|记忆|记录|信息)$/i, '')
+    .replace(/[的了吧啊呀]+$/i, '')
+    .replace(/^[「『"“'\s]+|[」』"”'\s]+$/g, '')
+    .trim()
+
+  if (normalized.length < 2) return null
+  if (GENERIC_FORGET_TARGETS.has(normalized.toLowerCase())) return null
+  if (/^(?:全部|所有|一切)/.test(normalized) && normalized.length <= 4) return null
+  return normalized
+}
+
 interface HeuristicRule {
   readonly regex: RegExp
   readonly tier: 'L0' | 'L1' | 'L2'
@@ -66,6 +154,7 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 
 const LLM_DISTILL_SYSTEM_PROMPT = `You are a concise long-term memory distiller for an AI coding agent.
 Extract ONLY high-signal, reusable facts (hard rules, architectural decisions, bug root-cause pitfalls, persistent user preferences, or unfinished cross-session todos).
+Place core user identity, preferred form of address, and critical dietary/safety constraints in tier "L0" with scope "global".
 Ignore greetings, transient file dumps, and one-off chatter.
 Never include secrets, API keys, or passwords.
 Return strict JSON array:
@@ -169,12 +258,62 @@ export class AsyncDistiller {
       this.intelligence.observeUserHabits(userText, payload.profile, payload.workspaceId)
     }
 
-    const persisted: UpsertMemoryResult[] = []
-
-    // Check for failure -> recovery Pitfall Vaccine trajectory
+    // Check for explicit natural-language forget command BEFORE minTurnChars or saving
     const effectiveConfig =
       (payload.sessionId ? this.store.getSession(payload.sessionId)?.personaOverride : null) ??
       this.store.getActivePersona()
+
+    if (userText.length >= 4) {
+      const forgetTarget = extractForgetQuery(userText)
+      if (forgetTarget) {
+        const hits = await this.store.search({
+          query: forgetTarget,
+          workspaceId: payload.workspaceId,
+          profile: payload.profile,
+          personaId: effectiveConfig,
+          sessionId: payload.sessionId ?? null,
+          scope: 'all',
+          limit: 5,
+          recordHits: false,
+        })
+        const lowerTarget = forgetTarget.toLowerCase()
+        const toTrash = hits
+          .filter(h => {
+            if (h.score >= 0.08) return true
+            const hay = `${h.record.title}\n${h.record.content}\n${h.record.tags.join(' ')}`.toLowerCase()
+            return hay.includes(lowerTarget)
+          })
+          .slice(0, 3)
+
+        const forgottenIds: string[] = []
+        for (const h of toTrash) {
+          if (this.store.trashMemory(h.record.id, `Natural forget: ${forgetTarget}`)) {
+            forgottenIds.push(h.record.id)
+          }
+        }
+        if (forgottenIds.length > 0) {
+          this.store.logActivity({
+            kind: 'trashed',
+            title: forgetTarget,
+            detailZh: `自然遗忘「${forgetTarget}」：已移入回收站 ${forgottenIds.length} 条`,
+            detailEn: `Forgot "${forgetTarget}": moved ${forgottenIds.length} item(s) to Trash`,
+          })
+        }
+        return { skipped: false, reason: 'natural-forget', persisted: [], forgottenIds }
+      }
+    }
+
+    // Record concise 1-line session summary for cross-session continuity (zero LLM tokens)
+    if (payload.sessionId && this.store.getReferenceChatHistory() && !TRIVIAL_UTTERANCE_RE.test(userText)) {
+      const sessionSummary = buildLocalSessionSummary(userText, assistantText)
+      if (sessionSummary) {
+        this.store.updateSessionSummary(payload.sessionId, sessionSummary, payload.workspaceId)
+      }
+    }
+
+    const persisted: UpsertMemoryResult[] = []
+
+    // Check for failure -> recovery Pitfall Vaccine trajectory
     const reviewMode = this.store.getReviewBeforeSave()
     if (this.intelligence) {
       const pitfall = await this.intelligence.extractPitfallVaccine(payload)
@@ -210,14 +349,29 @@ export class AsyncDistiller {
       }
     }
 
-    if (userText.length < this.config.minTurnChars && assistantText.length < this.config.minTurnChars) {
+    const coreIdentityCandidates = this.extractCoreIdentityCandidates(userText)
+
+    if (
+      userText.length < this.config.minTurnChars &&
+      assistantText.length < this.config.minTurnChars &&
+      coreIdentityCandidates.length === 0
+    ) {
       return { skipped: persisted.length === 0, reason: persisted.length === 0 ? 'below-min-length' : undefined, persisted }
     }
     if (TRIVIAL_UTTERANCE_RE.test(userText) && assistantText.length < 80) {
       return { skipped: persisted.length === 0, reason: persisted.length === 0 ? 'trivial-utterance' : undefined, persisted }
     }
 
-    let candidates: DistilledCandidate[] = this.extractHeuristicCandidates(userText, assistantText)
+    const heuristicCandidates = this.extractHeuristicCandidates(userText, assistantText)
+    let candidates: DistilledCandidate[] = [...coreIdentityCandidates]
+    const seenKeys = new Set(coreIdentityCandidates.map(c => c.content.slice(0, 48).toLowerCase()))
+    for (const hc of heuristicCandidates) {
+      const k = hc.content.slice(0, 48).toLowerCase()
+      if (!seenKeys.has(k)) {
+        candidates.push(hc)
+        seenKeys.add(k)
+      }
+    }
 
     const shouldUseSmartLlm =
       (this.store.getEngineMode() === 'smart' || this.config.useLlm) &&
@@ -272,6 +426,30 @@ export class AsyncDistiller {
     }
 
     return { skipped: persisted.length === 0, persisted }
+  }
+
+  private extractCoreIdentityCandidates(userText: string): DistilledCandidate[] {
+    const clean = userText.trim()
+    if (clean.length < 4) return []
+    const match = clean.match(CORE_IDENTITY_RE)
+    if (!match) return []
+    const extracted = match[0].trim().replace(/[，。！？!?\s]+$/, '')
+    if (extracted.length < 4) return []
+    return [
+      {
+        action: 'add',
+        tier: 'L0',
+        category: 'rule',
+        scope: 'global',
+        topicKey: null,
+        title: deriveTitle('rule', extracted),
+        content: extracted,
+        summary: extracted.length <= 120 ? extracted : `${extracted.slice(0, 117)}…`,
+        tags: ['auto-distilled', 'user-profile'],
+        confidence: 0.95,
+        reason: 'Core identity auto-pinned',
+      },
+    ]
   }
 
   private extractHeuristicCandidates(userText: string, assistantText: string): DistilledCandidate[] {

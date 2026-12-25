@@ -342,7 +342,24 @@ export class MemoryWebUiServer {
     const filterThisChatOnly = Boolean(onlyThisChat && effectiveSessionId)
     const selectedSession = effectiveSessionId ? this.service.getSessionSettings(effectiveSessionId) : null
     const activePersona = selectedSession?.personaOverride ?? this.service.getActivePersona()
-    const sessions = isGlobalOnly ? [] : this.service.listSessions(wsArg)
+    const sessions = isGlobalOnly
+      ? []
+      : this.service.listSessions(wsArg).map(s => ({
+          sessionId: s.sessionId,
+          title: s.title,
+          memoryPaused: s.memoryPaused,
+          personaOverride: s.personaOverride,
+          lastSeenAt: s.lastSeenAt,
+        }))
+    const selectedSessionView = selectedSession
+      ? {
+          sessionId: selectedSession.sessionId,
+          title: selectedSession.title,
+          memoryPaused: selectedSession.memoryPaused,
+          personaOverride: selectedSession.personaOverride,
+          lastSeenAt: selectedSession.lastSeenAt,
+        }
+      : null
     const masterEnabled = this.service.getMasterEnabled()
 
     // Single batched query partitioned in memory (includePaused: true so paused items stay visible in UI)
@@ -477,11 +494,12 @@ export class MemoryWebUiServer {
       currentFolderKey: isGlobalOnly ? 'global' : folderKey,
       folders,
       sessions,
-      selectedSession,
+      selectedSession: selectedSessionView,
       personas,
       activePersona: this.service.getActivePersona(),
       engineMode: this.service.getEngineMode(),
       masterEnabled,
+      referenceChatHistory: this.service.getReferenceChatHistory(),
       pausedCount,
       usage: {
         totalCalls: usageFull.totalCalls,
@@ -598,6 +616,13 @@ export class MemoryWebUiServer {
         const body = await readJsonBody(req)
         const enabled = this.service.setMasterEnabled(Boolean(body['enabled']))
         sendJson(res, 200, { masterEnabled: enabled })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/reference-history') {
+        const body = await readJsonBody(req)
+        const enabled = this.service.setReferenceChatHistory(Boolean(body['enabled']))
+        sendJson(res, 200, { referenceChatHistory: enabled })
         return
       }
 
@@ -837,6 +862,7 @@ export class MemoryWebUiServer {
             pinnedItems: [],
             workingItems: [],
             recalledItems: [],
+            recentSessions: [],
             totalCount: 0,
           })
           return
@@ -851,6 +877,7 @@ export class MemoryWebUiServer {
             pinnedItems: [],
             workingItems: [],
             recalledItems: [],
+            recentSessions: [],
             totalCount: 0,
           })
           return
@@ -905,6 +932,22 @@ export class MemoryWebUiServer {
           }
         }
 
+        const recentSessions = this.service.getReferenceChatHistory()
+          ? this.service
+              .listRecentSessionSummaries({
+                workspaceId: isGlobalOnly ? undefined : folderKey,
+                excludeSessionId: sessionParam,
+                limit: 5,
+                maxAgeDays: 14,
+                now,
+              })
+              .map(s => ({
+                title: humanizeMaskedText(s.title, lang),
+                summary: humanizeMaskedText(s.summary ?? '', lang),
+                lastSeenAt: s.lastSeenAt,
+              }))
+          : []
+
         sendJson(res, 200, {
           activePersonaLabel,
           folderLabel,
@@ -912,6 +955,7 @@ export class MemoryWebUiServer {
           pinnedItems: pinned.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles, activePersona)),
           workingItems: working.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles, activePersona)),
           recalledItems: recalled,
+          recentSessions,
           totalCount: pinned.length + working.length + recalled.length,
         })
         return

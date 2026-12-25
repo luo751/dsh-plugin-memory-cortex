@@ -25,6 +25,7 @@ export interface ChatSessionInfo {
   readonly memoryPaused: boolean
   readonly personaOverride: string | null
   readonly lastSeenAt: number
+  readonly summary?: string | null
 }
 
 /** Lifecycle status supporting supersession chains and soft-delete recycle bin. */
@@ -316,6 +317,7 @@ export interface DistillResult {
   readonly skipped: boolean
   readonly reason?: string
   readonly persisted: readonly UpsertMemoryResult[]
+  readonly forgottenIds?: readonly string[]
 }
 
 /** Purpose of an internal Smart-mode LLM call. */
@@ -654,6 +656,16 @@ export interface MemoryCortexApi {
   setEngineMode(mode: EngineMode): EngineMode
   getMasterEnabled(): boolean
   setMasterEnabled(enabled: boolean): boolean
+  getReferenceChatHistory(): boolean
+  setReferenceChatHistory(enabled: boolean): boolean
+  updateSessionSummary(sessionId: string, summary: string, workspaceId?: string): ChatSessionInfo | null
+  listRecentSessionSummaries(options?: {
+    workspaceId?: string
+    excludeSessionId?: string | null
+    limit?: number
+    maxAgeDays?: number
+    now?: number
+  }): ChatSessionInfo[]
   setMemoryPaused(id: string, paused: boolean): MemoryRecord | null
   listActivity(limit?: number): ActivityLogEntry[]
   logActivity(entry: { kind: ActivityKind; title: string; detailZh: string; detailEn: string }): void

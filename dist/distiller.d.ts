@@ -2,6 +2,10 @@ import type { DistillConfig } from './config.js';
 import type { IntelligenceEngine } from './intelligence.js';
 import type { MemoryStore } from './store.js';
 import type { DistillLlmAdapter, DistillResult, DistillTurnPayload } from './types.js';
+/** Build a concise one-line session summary locally (zero LLM tokens). */
+export declare function buildLocalSessionSummary(userText: string, assistantText?: string): string | null;
+/** Extract a specific forget target from natural ZH/EN forget commands, rejecting overly generic words. */
+export declare function extractForgetQuery(userText: string): string | null;
 /** Infer temporary expiration TTL (in days) from natural short-term time cues. */
 export declare function inferTtlDays(text: string, category?: string): number | null;
 /**
@@ -26,6 +30,7 @@ export declare class AsyncDistiller {
     enqueue(payload: DistillTurnPayload): void;
     /** Synchronously await distillation of one turn (useful for `/memory distill` and tests). */
     distillTurn(payload: DistillTurnPayload, signal?: AbortSignal): Promise<DistillResult>;
+    private extractCoreIdentityCandidates;
     private extractHeuristicCandidates;
     private extractLlmCandidates;
 }

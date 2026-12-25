@@ -14,7 +14,7 @@ export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicode
 export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
 export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
 export { MemoryStore } from './store.js';
-export { AsyncDistiller } from './distiller.js';
+export { AsyncDistiller, buildLocalSessionSummary, extractForgetQuery } from './distiller.js';
 export { PromptInjector } from './injector.js';
 export { IntelligenceEngine } from './intelligence.js';
 export { createMemoryTools } from './tools.js';
@@ -74,6 +74,16 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     setEngineMode(mode: EngineMode): EngineMode;
     getMasterEnabled(): boolean;
     setMasterEnabled(enabled: boolean): boolean;
+    getReferenceChatHistory(): boolean;
+    setReferenceChatHistory(enabled: boolean): boolean;
+    updateSessionSummary(sessionId: string, summary: string, workspaceId?: string): ChatSessionInfo | null;
+    listRecentSessionSummaries(options?: {
+        workspaceId?: string;
+        excludeSessionId?: string | null;
+        limit?: number;
+        maxAgeDays?: number;
+        now?: number;
+    }): ChatSessionInfo[];
     setMemoryPaused(id: string, paused: boolean): MemoryRecord | null;
     listActivity(limit?: number): ActivityLogEntry[];
     logActivity(entry: {
