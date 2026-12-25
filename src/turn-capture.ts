@@ -150,6 +150,8 @@ export class TurnCapture {
           (callId ? buf.pendingTools.get(callId) : undefined) ??
           (typeof data.name === 'string' ? data.name : 'tool')
         if (callId) buf.pendingTools.delete(callId)
+        // Skip internal memory_* tool events so the Pitfall Shield never records its own errors
+        if (toolName.toLowerCase().startsWith('memory_')) return
         const message = data.message as { content?: unknown; isError?: unknown } | undefined
         const isError = Boolean(data.isError ?? message?.isError)
         const rawSummary = contentToText(data.content ?? message?.content)

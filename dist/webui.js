@@ -26,7 +26,12 @@ function formatDisplayFolderName(rawName, lang) {
     return rawName;
 }
 function filterVisibleTags(tags) {
-    return tags.filter(t => t && !t.startsWith('auto-') && !t.startsWith('tpl:') && t !== 'habit-observed');
+    return tags.filter(t => t &&
+        !t.startsWith('auto-') &&
+        !t.startsWith('tpl:') &&
+        t !== 'habit-observed' &&
+        t !== 'pitfall-vaccine' &&
+        t !== 'tool');
 }
 function parseInputTags(raw) {
     if (Array.isArray(raw)) {

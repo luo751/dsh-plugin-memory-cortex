@@ -322,7 +322,7 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
         },
       ],
     },
-    async execute(args) {
+    async execute(args, exec) {
       if (!args || typeof args.targetId !== 'string' || typeof args.reason !== 'string') {
         throw new Error('memory_correct requires targetId and reason')
       }
@@ -339,18 +339,45 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
       if (!args.newContent || args.newContent.trim().length === 0) {
         throw new Error('memory_correct(supersede) requires non-empty newContent')
       }
-      const res = await api.correct({
-        targetId: args.targetId,
-        newContent: args.newContent,
-        newTitle: args.newTitle,
-        reason: args.reason,
-        tags: args.tags,
-      })
-      return {
-        action: 'supersede',
-        activeId: res.record.id,
-        previousId: args.targetId,
-        revision: res.record.revision,
+      try {
+        const res = await api.correct({
+          targetId: args.targetId,
+          newContent: args.newContent,
+          newTitle: args.newTitle,
+          reason: args.reason,
+          tags: args.tags,
+        })
+        return {
+          action: 'supersede',
+          activeId: res.record.id,
+          previousId: args.targetId,
+          revision: res.record.revision,
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : ''
+        if (!/not found/i.test(msg)) throw err
+        // Stale or purged memory ID from an earlier turn: save/merge cleanly instead of failing with red error
+        const sessionId = resolveExecSessionId(exec)
+        const activeConfig =
+          (sessionId ? api.getSessionSettings(sessionId)?.personaOverride : null) ??
+          api.getActivePersona()
+        const cleanContent = args.newContent.trim()
+        const fallbackTitle = args.newTitle?.trim() || (cleanContent.length <= 28 ? cleanContent : `${cleanContent.slice(0, 26)}…`)
+        const saved = await api.save({
+          title: fallbackTitle,
+          content: cleanContent,
+          workspaceId: resolveExecWorkspace(api, exec),
+          personaId: activeConfig,
+          tags: args.tags,
+          sourceSessionId: sessionId,
+          changeReason: args.reason,
+        })
+        return {
+          action: 'supersede',
+          activeId: saved.record.id,
+          previousId: args.targetId,
+          revision: saved.record.revision,
+        }
       }
     },
   }

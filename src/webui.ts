@@ -38,7 +38,15 @@ function formatDisplayFolderName(rawName: string, lang: UiLanguage): string {
 }
 
 function filterVisibleTags(tags: readonly string[]): string[] {
-  return tags.filter(t => t && !t.startsWith('auto-') && !t.startsWith('tpl:') && t !== 'habit-observed')
+  return tags.filter(
+    t =>
+      t &&
+      !t.startsWith('auto-') &&
+      !t.startsWith('tpl:') &&
+      t !== 'habit-observed' &&
+      t !== 'pitfall-vaccine' &&
+      t !== 'tool',
+  )
 }
 
 function parseInputTags(raw: unknown): string[] {

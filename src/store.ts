@@ -2444,6 +2444,37 @@ export class MemoryStore {
     return row ? rowToRecord(row) : null
   }
 
+  /**
+   * Follow `superseded_by` links and `merge` revision records to locate the current
+   * active memory replacing a stale ID (returns null if purged or still trashed with no replacement).
+   */
+  resolveActiveReplacement(id: string): MemoryRecord | null {
+    this.assertOpen()
+    const visited = new Set<string>()
+    let cursor: string | null = id
+    for (let hop = 0; hop < 16 && cursor && !visited.has(cursor); hop += 1) {
+      visited.add(cursor)
+      const row = this.stmtGetById.get(cursor) as RawMemoryRow | undefined
+      if (!row) return null
+      if (row.status === 'active') return rowToRecord(row)
+      if (row.status === 'superseded' && row.superseded_by && !visited.has(row.superseded_by)) {
+        cursor = row.superseded_by
+        continue
+      }
+      const mergeRev = this.db
+        .prepare(
+          "SELECT related_memory_id FROM memory_revisions WHERE memory_id = ? AND action = 'merge' AND related_memory_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+        )
+        .get(cursor) as { related_memory_id: string } | undefined
+      if (mergeRev?.related_memory_id && !visited.has(mergeRev.related_memory_id)) {
+        cursor = mergeRev.related_memory_id
+        continue
+      }
+      return null
+    }
+    return null
+  }
+
   list(filter?: {
     workspaceId?: string
     profile?: string

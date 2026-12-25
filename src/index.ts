@@ -734,7 +734,7 @@ export class MemoryCortexService implements MemoryCortexApi {
     reason: string
     tags?: string[]
   }): Promise<UpsertMemoryResult> {
-    const existing = this.store.getById(params.targetId)
+    const existing = this.store.resolveActiveReplacement(params.targetId) ?? this.store.getById(params.targetId)
     if (!existing) {
       throw new Error(`Cannot correct memory "${params.targetId}": record not found`)
     }
@@ -893,7 +893,9 @@ export class MemoryCortexService implements MemoryCortexApi {
         } else {
           lines.push('', mask(r.content))
         }
-        const visibleTags = r.tags.filter(t => !t.startsWith('auto-') && !t.startsWith('tpl:') && t !== 'habit-observed')
+        const visibleTags = r.tags.filter(
+          t => !t.startsWith('auto-') && !t.startsWith('tpl:') && t !== 'habit-observed' && t !== 'pitfall-vaccine' && t !== 'tool',
+        )
         if (visibleTags.length > 0) {
           lines.push('', `${isEn ? 'Tags' : '标签'}: ${visibleTags.map(t => `\`${t}\``).join(' ')}`)
         }

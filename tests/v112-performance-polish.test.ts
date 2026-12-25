@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { createMemoryTools, MemoryCortexService, PrivacyGuard, resolveConfig } from '../src/index.js'
+import { createMemoryTools, MemoryCortexService, PrivacyGuard, resolveConfig, TurnCapture } from '../src/index.js'
+import { MemoryWebUiServer } from '../src/webui.js'
 import { renderWebUiHtml } from '../src/webui-page.js'
 
 const BANNED_JARGON = [
@@ -142,6 +143,117 @@ describe('v1.12.0 Performance, Caching & Tool Isolation Optimizations', () => {
     }
     for (const emoji of ['📌', '🧹', '🧠', '🛡️', '🙈', '⏪', '👉', '👈', '🎉', '✨']) {
       assert.ok(!zh1.includes(emoji), `Unexpected decorative emoji "${emoji}"`)
+    }
+  })
+
+  it('memory_correct follows stale/merged IDs and gracefully saves when targetId was purged', async () => {
+    const svc = new MemoryCortexService(
+      resolveConfig({ dbPath: ':memory:', metabolism: { maintenanceIntervalMs: 0 } }),
+    )
+    try {
+      const correctTool = createMemoryTools(svc).find(t => t.name === 'memory_correct')!
+      // Create v1 -> supersede with v2 -> call memory_correct on stale v1 ID
+      const v1 = await svc.save({
+        tier: 'L1',
+        category: 'decision',
+        scope: 'global',
+        title: '旧版本记录',
+        content: '最初的内容',
+      })
+      const v2 = await svc.correct({
+        targetId: v1.record.id,
+        newContent: '更新后的内容',
+        reason: 'v2',
+      })
+      const resStale = (await correctTool.execute(
+        { action: 'supersede', targetId: v1.record.id, newContent: '基于旧ID的再次补充', reason: 'stale follow' },
+        { sessionId: 's1' },
+      )) as { activeId: string; revision: number }
+      assert.ok(resStale.activeId && resStale.activeId !== v2.record.id)
+      assert.equal(resStale.revision, 3)
+
+      // Purged / nonexistent ID must gracefully save instead of throwing "record not found"
+      const resMissing = (await correctTool.execute(
+        {
+          action: 'supersede',
+          targetId: 'mem_does_not_exist_1234',
+          newTitle: '用户基本信息',
+          newContent: '测试自动兜底保存，不再报错。',
+          reason: 'fallback save',
+        },
+        { sessionId: 's1' },
+      )) as { activeId: string; revision: number }
+      assert.ok(resMissing.activeId)
+      assert.equal(svc.getById(resMissing.activeId)?.title, '用户基本信息')
+    } finally {
+      await svc.dispose()
+    }
+  })
+
+  it('excludes self memory_* tool errors from Pitfall Vaccine and hides internal tags in Web UI', async () => {
+    const cfg = resolveConfig({ dbPath: ':memory:', metabolism: { maintenanceIntervalMs: 0 } })
+    const svc = new MemoryCortexService(cfg)
+    const webUi = new MemoryWebUiServer(svc, cfg)
+    const capturedSteps: Array<{ toolName: string }> = []
+    const capture = new TurnCapture({
+      onToolStep: step => capturedSteps.push({ toolName: step.toolName }),
+    })
+
+    try {
+      const fakeSession = { id: 's_self', cwd: process.cwd(), header: { origin: 'main' } }
+      capture.onSessionEvent(fakeSession, {
+        type: 'tool/call',
+        data: { callId: 'c1', name: 'memory_correct' },
+      })
+      capture.onSessionEvent(fakeSession, {
+        type: 'tool/result',
+        data: { callId: 'c1', isError: true, content: 'Error: Cannot correct memory "x": record not found' },
+      })
+      assert.equal(capturedSteps.length, 0, 'TurnCapture must skip memory_* tool events')
+
+      // Direct call into intelligence engine must also filter self-errors
+      svc.recordToolStep({
+        sessionId: 's_self',
+        workspaceId: svc.workspaceId,
+        toolName: 'memory_correct',
+        isError: true,
+        summary: 'Cannot correct memory: record not found',
+      })
+      svc.recordToolStep({
+        sessionId: 's_self',
+        workspaceId: svc.workspaceId,
+        toolName: 'memory_search',
+        isError: false,
+        summary: 'Found matching record',
+      })
+      const pit = await svc.intelligence.extractPitfallVaccine({
+        sessionId: 's_self',
+        workspaceId: svc.workspaceId,
+        profile: svc.profile,
+        userText: '帮我更新一下记忆',
+      })
+      assert.equal(pit, null, 'Pitfall Vaccine must ignore memory_* self-referential failures')
+
+      // Internal tags (`pitfall-vaccine`, `tool`) must be hidden from Web UI cards
+      await svc.save({
+        tier: 'L1',
+        category: 'pitfall',
+        scope: 'workspace',
+        workspaceId: svc.workspaceId,
+        title: '路径空格问题',
+        content: '路径加引号即可解决',
+        pitfallTrigger: 'Windows 路径带空格未加引号',
+        pitfallFix: '统一加上双引号',
+        tags: ['pitfall-vaccine', 'tool', 'windows'],
+      })
+      const url = await webUi.start()
+      const res = await fetch(`${url}/api/memories?folder=${encodeURIComponent(svc.workspaceId)}&group=pitfalls`)
+      const data = (await res.json()) as { items: Array<{ tags: string[] }> }
+      assert.equal(data.items.length, 1)
+      assert.deepEqual(data.items[0]!.tags, ['windows'])
+    } finally {
+      await webUi.stop()
+      await svc.dispose()
     }
   })
 })

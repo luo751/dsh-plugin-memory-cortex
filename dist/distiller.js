@@ -265,9 +265,14 @@ export class AsyncDistiller {
             ]
                 .filter(Boolean)
                 .join('\n\n');
+            const isZh = this.store.getUiLanguage() !== 'en';
+            const langRule = isZh
+                ? '\nWrite title, content, and summary in concise Simplified Chinese.'
+                : '\nWrite title, content, and summary in concise English.';
+            const sysPrompt = LLM_DISTILL_SYSTEM_PROMPT + langRule;
             const raw = this.intelligence
-                ? await this.intelligence.invokeBoundedSmartJson(LLM_DISTILL_SYSTEM_PROMPT, prompt, Date.now(), 'distill')
-                : await this.llmAdapter.completeJson(LLM_DISTILL_SYSTEM_PROMPT, prompt, signal, 200);
+                ? await this.intelligence.invokeBoundedSmartJson(sysPrompt, prompt, Date.now(), 'distill')
+                : await this.llmAdapter.completeJson(sysPrompt, prompt, signal, 200);
             if (!raw)
                 return [];
             const jsonMatch = raw.match(/\[[\s\S]*\]/);

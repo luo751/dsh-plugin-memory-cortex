@@ -120,6 +120,11 @@ const POLARITY_DIMENSIONS = [
 ];
 const STRONG_FORBID_RE = /(?:严禁|禁止|绝不|千万不要|不要使用|never|forbid|do not use|must not)/i;
 const STRONG_REQUIRE_RE = /(?:必须使用|一律使用|强制使用|一定要用|务必使用|always use|must use|strictly use|require)/i;
+function isSelfMemoryStep(step) {
+    if (step.toolName.toLowerCase().startsWith('memory_'))
+        return true;
+    return /\bmemory_(?:save|search|correct|forget)\b|Cannot correct memory/i.test(step.summary);
+}
 /**
  * Dual-Gear Hybrid Intelligence Engine powering:
  * - Zero-Token Fast Mode vs. Bounded Smart Hybrid Mode (<= 800 tokens/call + cooldown + silent fallback)
@@ -152,6 +157,8 @@ export class IntelligenceEngine {
     }
     /** Record a tool execution step for closed-loop failure -> fix detection. */
     recordToolStep(step) {
+        if (isSelfMemoryStep(step))
+            return;
         const sid = step.sessionId ?? 'default-session';
         let list = this.sessionTrajectories.get(sid);
         if (!list) {
@@ -238,7 +245,7 @@ export class IntelligenceEngine {
         const steps = [
             ...this.consumeSessionTrajectory(payload.sessionId),
             ...(payload.toolSteps ?? []),
-        ];
+        ].filter(s => !isSelfMemoryStep(s));
         // Find closed loop: an error step followed later by a succeeding step
         let failStep = null;
         let fixStep = null;
@@ -251,14 +258,18 @@ export class IntelligenceEngine {
             }
         }
         if (failStep && fixStep) {
+            const toolTag = failStep.toolName.trim().toLowerCase();
             const localCandidate = {
                 title: `${failStep.toolName} 避坑经验`,
                 trigger: `${failStep.toolName}: ${failStep.summary.trim().slice(0, 140)}`,
                 fix: `${fixStep.toolName}: ${fixStep.summary.trim().slice(0, 160)}`,
-                tags: ['pitfall-vaccine', failStep.toolName.toLowerCase()],
+                tags: toolTag && toolTag !== 'tool' ? ['pitfall-vaccine', toolTag] : ['pitfall-vaccine'],
             };
             if (this.store.getEngineMode() === 'smart') {
-                const smartRaw = await this.invokeBoundedSmartJson('Summarize this tool failure and fix into JSON {"title":"<=20 chars","trigger":"what failed","fix":"what worked"}. Plain language only.', `Failed: ${localCandidate.trigger}\nFixed: ${localCandidate.fix}`, now, 'pitfall');
+                const isZh = this.store.getUiLanguage() !== 'en';
+                const smartRaw = await this.invokeBoundedSmartJson(isZh
+                    ? 'Summarize this tool failure and fix into JSON {"title":"<=20 chars","trigger":"what failed","fix":"what worked"}. Write title, trigger, and fix in concise Simplified Chinese. Plain language only.'
+                    : 'Summarize this tool failure and fix into JSON {"title":"<=20 chars","trigger":"what failed","fix":"what worked"}. Write in concise plain English.', `Failed: ${localCandidate.trigger}\nFixed: ${localCandidate.fix}`, now, 'pitfall');
                 if (smartRaw) {
                     try {
                         const match = smartRaw.match(/\{[\s\S]*\}/);

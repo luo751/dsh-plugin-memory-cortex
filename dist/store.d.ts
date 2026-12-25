@@ -149,6 +149,11 @@ export declare class MemoryStore {
      */
     rollbackMemory(id: string, reason?: string, now?: number): MemoryRecord | null;
     getById(id: string): MemoryRecord | null;
+    /**
+     * Follow `superseded_by` links and `merge` revision records to locate the current
+     * active memory replacing a stale ID (returns null if purged or still trashed with no replacement).
+     */
+    resolveActiveReplacement(id: string): MemoryRecord | null;
     list(filter?: {
         workspaceId?: string;
         profile?: string;

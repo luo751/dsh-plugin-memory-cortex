@@ -167,6 +167,11 @@ export interface SmartCallTelemetry {
   readonly lastCallTokens: number
 }
 
+function isSelfMemoryStep(step: ToolStepRecord): boolean {
+  if (step.toolName.toLowerCase().startsWith('memory_')) return true
+  return /\bmemory_(?:save|search|correct|forget)\b|Cannot correct memory/i.test(step.summary)
+}
+
 /**
  * Dual-Gear Hybrid Intelligence Engine powering:
  * - Zero-Token Fast Mode vs. Bounded Smart Hybrid Mode (<= 800 tokens/call + cooldown + silent fallback)
@@ -202,6 +207,7 @@ export class IntelligenceEngine {
 
   /** Record a tool execution step for closed-loop failure -> fix detection. */
   recordToolStep(step: ToolStepRecord): void {
+    if (isSelfMemoryStep(step)) return
     const sid = step.sessionId ?? 'default-session'
     let list = this.sessionTrajectories.get(sid)
     if (!list) {
@@ -302,7 +308,7 @@ export class IntelligenceEngine {
     const steps: ToolStepRecord[] = [
       ...this.consumeSessionTrajectory(payload.sessionId),
       ...(payload.toolSteps ?? []),
-    ]
+    ].filter(s => !isSelfMemoryStep(s))
 
     // Find closed loop: an error step followed later by a succeeding step
     let failStep: ToolStepRecord | null = null
@@ -316,16 +322,20 @@ export class IntelligenceEngine {
     }
 
     if (failStep && fixStep) {
+      const toolTag = failStep.toolName.trim().toLowerCase()
       const localCandidate: ExtractedPitfall = {
         title: `${failStep.toolName} 避坑经验`,
         trigger: `${failStep.toolName}: ${failStep.summary.trim().slice(0, 140)}`,
         fix: `${fixStep.toolName}: ${fixStep.summary.trim().slice(0, 160)}`,
-        tags: ['pitfall-vaccine', failStep.toolName.toLowerCase()],
+        tags: toolTag && toolTag !== 'tool' ? ['pitfall-vaccine', toolTag] : ['pitfall-vaccine'],
       }
 
       if (this.store.getEngineMode() === 'smart') {
+        const isZh = this.store.getUiLanguage() !== 'en'
         const smartRaw = await this.invokeBoundedSmartJson(
-          'Summarize this tool failure and fix into JSON {"title":"<=20 chars","trigger":"what failed","fix":"what worked"}. Plain language only.',
+          isZh
+            ? 'Summarize this tool failure and fix into JSON {"title":"<=20 chars","trigger":"what failed","fix":"what worked"}. Write title, trigger, and fix in concise Simplified Chinese. Plain language only.'
+            : 'Summarize this tool failure and fix into JSON {"title":"<=20 chars","trigger":"what failed","fix":"what worked"}. Write in concise plain English.',
           `Failed: ${localCandidate.trigger}\nFixed: ${localCandidate.fix}`,
           now,
           'pitfall',
