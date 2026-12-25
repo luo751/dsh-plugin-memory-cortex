@@ -144,7 +144,13 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       display: flex;
       align-items: center;
       gap: 12px;
+      flex: 1;
       min-width: 0;
+    }
+    .brand-text {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
     }
     .brand-icon {
       width: 44px;
@@ -168,10 +174,10 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
     .brand p {
       margin: 2px 0 0;
       font-size: 12.5px;
+      line-height: 1.4;
       color: var(--text-muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      white-space: normal;
+      word-break: break-word;
     }
 
     .top-actions {
@@ -967,7 +973,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
     <header class="topbar">
       <div class="brand">
         <div class="brand-icon">🧠</div>
-        <div>
+        <div class="brand-text">
           <h1 id="brandTitle">${t['brandTitle']}</h1>
           <p id="brandSub">${t['brandSub']}</p>
         </div>
