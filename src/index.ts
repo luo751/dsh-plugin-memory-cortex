@@ -733,6 +733,7 @@ export class MemoryCortexService implements MemoryCortexApi {
     workspaceId?: string
     reason: string
     tags?: string[]
+    newExpiresAt?: number | null
   }): Promise<UpsertMemoryResult> {
     const existing = this.store.resolveActiveReplacement(params.targetId) ?? this.store.getById(params.targetId)
     if (!existing) {
@@ -766,6 +767,7 @@ export class MemoryCortexService implements MemoryCortexApi {
       sourceSessionId: params.newSourceSessionId !== undefined ? params.newSourceSessionId : existing.sourceSessionId,
       sessionOnly: params.newSessionOnly !== undefined ? params.newSessionOnly : existing.sessionOnly,
       paused: existing.paused,
+      expiresAt: nextTier === 'L0' ? null : (params.newExpiresAt !== undefined ? params.newExpiresAt : existing.expiresAt),
     })
   }
 
@@ -787,6 +789,23 @@ export class MemoryCortexService implements MemoryCortexApi {
 
   getById(id: string): MemoryRecord | null {
     return this.store.getById(id)
+  }
+
+  getByIds(ids: readonly string[]): MemoryRecord[] {
+    return this.store.getByIds(ids)
+  }
+
+  getRelatedMemories(
+    memoryId: string,
+    options?: {
+      workspaceId?: string
+      personaId?: string
+      sessionId?: string | null
+      limit?: number
+      now?: number
+    },
+  ): MemoryRecord[] {
+    return this.store.getRelatedMemories(memoryId, options)
   }
 
   getVersionChain(id: string): MemoryRecord[] {
@@ -1427,6 +1446,28 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
         })
       } catch {
         // Never disturb host event loop
+      }
+    },
+    onCompaction: (info) => {
+      if (service.disposed || !config.distill.enabled || !service.getMasterEnabled()) return
+      try {
+        if (service.getSessionSettings(info.sessionId)?.memoryPaused) return
+        const workspaceId = service.resolveWorkspaceId(info.cwd)
+        service.enqueueDistill({
+          sessionId: info.sessionId,
+          workspaceId,
+          profile: service.profile,
+          userText: info.userText,
+          assistantText: info.assistantText,
+        })
+        service.logActivity({
+          kind: 'saved',
+          title: '压缩前自动保存',
+          detailZh: '长会话压缩前已自动提取关键记忆',
+          detailEn: 'Auto-saved key memories before compaction',
+        })
+      } catch {
+        // Never disturb host compaction lifecycle
       }
     },
   })

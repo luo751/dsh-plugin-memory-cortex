@@ -269,6 +269,16 @@ export class MemoryWebUiServer {
             scopeLabel: folderLabel,
             vitalityKind: vitality.kind,
             vitalityLabel: vitality.label,
+            expiresAt: record.expiresAt,
+            expiryLabel: (() => {
+                if (!record.expiresAt || record.expiresAt <= now)
+                    return null;
+                const remMs = record.expiresAt - now;
+                if (remMs < 86_400_000)
+                    return lang === 'en' ? 'Expires today' : '今天到期';
+                const days = Math.ceil(remMs / 86_400_000);
+                return lang === 'en' ? `Expires in ${days}d` : `剩余 ${days} 天`;
+            })(),
             updateCount: Math.max(0, record.revision - 1),
             relevanceHigh: rel?.high ?? false,
             relevanceLabel: rel?.label ?? null,
@@ -906,6 +916,8 @@ export class MemoryWebUiServer {
                 const sessionIdBody = typeof body['sessionId'] === 'string' && body['sessionId'].trim() ? body['sessionId'].trim() : null;
                 const sessionOnly = body['scope'] === 'chat' || (body['sessionOnly'] === true && Boolean(sessionIdBody));
                 const tags = parseInputTags(body['tags']);
+                const rawTtl = Number(body['ttlDays']);
+                const ttlDays = Number.isFinite(rawTtl) && rawTtl > 0 ? Math.round(rawTtl) : null;
                 const result = await this.service.save({
                     title,
                     content,
@@ -919,6 +931,7 @@ export class MemoryWebUiServer {
                     tags,
                     sourceSessionId: sessionIdBody,
                     sessionOnly: sessionOnly && Boolean(sessionIdBody),
+                    ttlDays: tier === 'L0' ? null : ttlDays,
                     confidence: tier === 'L0' ? 1.0 : 0.85,
                     importance: tier === 'L0' ? 2.0 : 1.0,
                 });
@@ -1012,6 +1025,13 @@ export class MemoryWebUiServer {
                         : body['scope'] === 'global' || body['scope'] === 'folder'
                             ? false
                             : existing.sessionOnly;
+                    const hasTtlField = body['ttlDays'] !== undefined;
+                    const rawTtl = hasTtlField ? Number(body['ttlDays']) : NaN;
+                    const newExpiresAt = !hasTtlField
+                        ? undefined
+                        : newTier === 'L0' || !Number.isFinite(rawTtl) || rawTtl <= 0
+                            ? null
+                            : Date.now() + Math.round(rawTtl) * 86_400_000;
                     const resUpdate = await this.service.correct({
                         targetId: id,
                         newTitle,
@@ -1024,6 +1044,7 @@ export class MemoryWebUiServer {
                         newPitfallTrigger: typeof body['pitfallTrigger'] === 'string' ? body['pitfallTrigger'] : undefined,
                         newPitfallFix: typeof body['pitfallFix'] === 'string' ? body['pitfallFix'] : undefined,
                         tags: body['tags'] !== undefined ? parseInputTags(body['tags']) : undefined,
+                        newExpiresAt,
                         workspaceId: newScope === 'global'
                             ? 'global'
                             : existing.workspaceId !== 'global'

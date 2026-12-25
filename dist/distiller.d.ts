@@ -2,6 +2,8 @@ import type { DistillConfig } from './config.js';
 import type { IntelligenceEngine } from './intelligence.js';
 import type { MemoryStore } from './store.js';
 import type { DistillLlmAdapter, DistillResult, DistillTurnPayload } from './types.js';
+/** Infer temporary expiration TTL (in days) from natural short-term time cues. */
+export declare function inferTtlDays(text: string, category?: string): number | null;
 /**
  * Dual-mode non-blocking asynchronous distiller:
  * - Stage A: zero-LLM deterministic bilingual high-signal extractor

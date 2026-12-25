@@ -10,6 +10,25 @@ interface SessionDedupEntry {
   readonly revision: number
 }
 
+const MS_PER_DAY = 86_400_000
+
+function formatRelativeRecency(ts: number, now: number): string {
+  const diffMs = Math.max(0, now - ts)
+  const days = Math.floor(diffMs / MS_PER_DAY)
+  if (days === 0) return 'today'
+  if (days === 1) return 'yesterday'
+  if (days < 7) return `${days}d ago`
+  if (days < 30) return `${Math.floor(days / 7)}w ago`
+  return `${Math.floor(days / 30)}mo ago`
+}
+
+function formatExpiryHint(expiresAt: number | null, now: number): string {
+  if (expiresAt == null || expiresAt <= now) return ''
+  const remMs = expiresAt - now
+  if (remMs < MS_PER_DAY) return ', expires today'
+  return `, expires in ${Math.ceil(remMs / MS_PER_DAY)}d`
+}
+
 /**
  * KV-Cache-aware three-tier Prompt Dynamic Injector.
  * - L0 (`pinned`): Stable system prompt section (never mutates on routine L2 writes -> preserves KV-Cache).
@@ -174,6 +193,7 @@ export class PromptInjector {
       return { text: null, injectedIds: [], estimatedTokens: 0 }
     }
 
+    const now = params.now ?? Date.now()
     const turn = params.turn ?? 1
     const cooldown = this.config.retrieval.dedupCooldownTurns
     const sess = params.sessionId ? this.store.getSession(params.sessionId) : null
@@ -192,42 +212,106 @@ export class PromptInjector {
       tiers: ['L2', 'L1'],
       minConfidence: this.config.retrieval.minRecallConfidence,
       limit: this.config.budgets.maxRecallItems * 2,
-      now: params.now,
+      now,
       recordHits: true,
     })
 
+    const isFresh = (rec: MemoryRecord): boolean => {
+      const prev = seenMap.get(rec.id)
+      return !(prev && prev.revision === rec.revision && cooldown > 0 && turn - prev.lastTurn < cooldown)
+    }
+
     const freshCandidates: BudgetedCandidate<MemoryRecord>[] = []
+    const addedIds = new Set<string>()
+    let hasIndexLine = false
+
     for (const hit of hits) {
-      const prev = seenMap.get(hit.record.id)
-      if (
-        prev &&
-        prev.revision === hit.record.revision &&
-        cooldown > 0 &&
-        turn - prev.lastTurn < cooldown
-      ) {
-        continue
+      if (!isFresh(hit.record)) continue
+      const rec = hit.record
+      const recency = `${formatRelativeRecency(rec.updatedAt, now)}${formatExpiryHint(rec.expiresAt, now)}`
+      const expandFull = freshCandidates.length < 2 || rec.category === 'pitfall'
+      let line: string
+      if (rec.category === 'pitfall' && rec.pitfallTrigger && rec.pitfallFix) {
+        line = `- [${rec.id}|Pitfall Warning|${recency}] Avoid: ${this.safeLine(rec.pitfallTrigger)} -> Do instead: ${this.safeLine(rec.pitfallFix)}`
+      } else if (expandFull) {
+        line = `- [${rec.id}|${rec.category}|${recency}] ${this.safeLine(rec.title)}: ${this.safeLine(rec.summary)}`
+      } else {
+        // Progressive Disclosure: compact index line saves ~60% tokens on lower-ranked hits
+        line = `- [${rec.id}|index|${recency}] ${this.safeLine(rec.title)}`
+        hasIndexLine = true
       }
-      const line =
-        hit.record.category === 'pitfall' && hit.record.pitfallTrigger && hit.record.pitfallFix
-          ? `- [${hit.record.id}|Pitfall Warning] Avoid: ${this.safeLine(hit.record.pitfallTrigger)} -> Do instead: ${this.safeLine(hit.record.pitfallFix)}`
-          : `- [${hit.record.id}|${hit.record.tier}:${hit.record.category}] ${this.safeLine(hit.record.title)}: ${this.safeLine(hit.record.summary)}`
 
       freshCandidates.push({
-        item: hit.record,
-        score: hit.record.category === 'pitfall' ? hit.score * 1.15 : hit.score,
+        item: rec,
+        score: rec.category === 'pitfall' ? hit.score * 1.15 : hit.score,
         line,
       })
+      addedIds.add(rec.id)
       if (freshCandidates.length >= this.config.budgets.maxRecallItems) break
+    }
+
+    // Associative Recall: pull up to 2 strongly linked memories from top-1 hit (zero LLM cost)
+    if (hits.length > 0 && freshCandidates.length < this.config.budgets.maxRecallItems) {
+      const related = this.store.getRelatedMemories(hits[0]!.record.id, {
+        workspaceId: params.workspaceId,
+        personaId: effectivePersona,
+        sessionId: params.sessionId,
+        limit: 2,
+        now,
+      })
+      for (const rel of related) {
+        if (addedIds.has(rel.id) || !isFresh(rel)) continue
+        const recency = formatRelativeRecency(rel.updatedAt, now)
+        freshCandidates.push({
+          item: rel,
+          score: 0.25,
+          line: `- [${rel.id}|related|${recency}] ${this.safeLine(rel.title)}`,
+        })
+        addedIds.add(rel.id)
+        hasIndexLine = true
+        if (freshCandidates.length >= this.config.budgets.maxRecallItems) break
+      }
+    }
+
+    // Open-Loop Continuity: on turn 1 of a session, gently surface 1 recent unfinished todo
+    if (turn === 1) {
+      const sevenDaysAgo = now - 7 * MS_PER_DAY
+      const openTodos = this.store
+        .list({
+          workspaceId: params.workspaceId,
+          profile: this.config.profile,
+          personaId: effectivePersona,
+          sessionId: params.sessionId,
+          category: 'todo',
+          status: 'active',
+          now,
+          limit: 5,
+        })
+        .filter(t => t.updatedAt >= sevenDaysAgo && !addedIds.has(t.id) && isFresh(t))
+      if (openTodos.length > 0) {
+        const topTodo = openTodos[0]!
+        const recency = `${formatRelativeRecency(topTodo.updatedAt, now)}${formatExpiryHint(topTodo.expiresAt, now)}`
+        freshCandidates.push({
+          item: topTodo,
+          score: 0.5,
+          line: `- [${topTodo.id}|open-todo|${recency}] ${this.safeLine(topTodo.title)}: ${this.safeLine(topTodo.summary)}`,
+        })
+        addedIds.add(topTodo.id)
+      }
     }
 
     if (freshCandidates.length === 0) {
       return { text: null, injectedIds: [], estimatedTokens: 0 }
     }
 
+    const header = hasIndexLine
+      ? '<system-reminder name="memory-cortex-recall">\nRelevant memories (call memory_search with ids=[...] to expand any index/related item):'
+      : '<system-reminder name="memory-cortex-recall">\nRelevant long-term memories recalled for this turn:'
+
     const packed = packWithinBudget(
       freshCandidates,
       this.config.budgets.recallTokens,
-      '<system-reminder name="memory-cortex-recall">\nRelevant long-term memories recalled for this turn:',
+      header,
       '</system-reminder>',
     )
 

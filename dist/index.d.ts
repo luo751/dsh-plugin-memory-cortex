@@ -143,12 +143,21 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         workspaceId?: string;
         reason: string;
         tags?: string[];
+        newExpiresAt?: number | null;
     }): Promise<UpsertMemoryResult>;
     forget(id: string, reason?: string): boolean;
     restore(id: string): MemoryRecord | null;
     purgeTrash(id?: string): number;
     rollback(id: string, reason?: string): MemoryRecord | null;
     getById(id: string): MemoryRecord | null;
+    getByIds(ids: readonly string[]): MemoryRecord[];
+    getRelatedMemories(memoryId: string, options?: {
+        workspaceId?: string;
+        personaId?: string;
+        sessionId?: string | null;
+        limit?: number;
+        now?: number;
+    }): MemoryRecord[];
     getVersionChain(id: string): MemoryRecord[];
     list(filter?: {
         workspaceId?: string;

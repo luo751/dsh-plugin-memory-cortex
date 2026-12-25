@@ -68,6 +68,24 @@ function inferTopicKey(text) {
         return 'build:test-runner';
     return null;
 }
+/** Infer temporary expiration TTL (in days) from natural short-term time cues. */
+export function inferTtlDays(text, category) {
+    if (category === 'rule')
+        return null;
+    if (/(?:今天|今晚|本日|今日|\btoday\b|\btonight\b)/i.test(text))
+        return 1;
+    if (/(?:明天|明日|\btomorrow\b)/i.test(text))
+        return 2;
+    if (/(?:后天|两三天|2天内|3天内|2\s*days|3\s*days)/i.test(text))
+        return 3;
+    if (/(?:这周|本周|近期|临时|暂时|\bthis\s+week\b|\btemporarily\b|\bfor\s+now\b)/i.test(text))
+        return 7;
+    if (/(?:下周|两周内|\bnext\s+week\b|2\s*weeks)/i.test(text))
+        return 14;
+    if (category === 'todo' && /(?:这个月|本月|\bthis\s+month\b)/i.test(text))
+        return 30;
+    return null;
+}
 /**
  * Dual-mode non-blocking asynchronous distiller:
  * - Stage A: zero-LLM deterministic bilingual high-signal extractor
@@ -187,6 +205,7 @@ export class AsyncDistiller {
             if (cand.action === 'skip' || this.disposed || this.store.isClosed)
                 continue;
             try {
+                const ttlDays = cand.tier === 'L0' ? null : inferTtlDays(`${cand.title}\n${cand.content}`, cand.category);
                 const candInput = {
                     tier: cand.tier,
                     category: cand.category,
@@ -200,6 +219,7 @@ export class AsyncDistiller {
                     summary: cand.summary,
                     tags: cand.tags,
                     confidence: cand.confidence,
+                    ttlDays,
                     changeReason: cand.reason ?? 'Async turn distillation',
                     sourceSessionId: payload.sessionId ?? null,
                 };

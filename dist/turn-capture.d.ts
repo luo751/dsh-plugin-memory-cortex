@@ -21,6 +21,12 @@ export interface TurnCaptureOptions {
         title?: string;
         isExplicitTitle?: boolean;
     }) => void;
+    readonly onCompaction?: (info: {
+        sessionId: string;
+        cwd?: string;
+        userText: string;
+        assistantText: string;
+    }) => void;
 }
 /** Flatten a DSH message `content` (string or content-block array) into plain text. */
 export declare function contentToText(content: unknown): string;
@@ -28,6 +34,7 @@ export declare class TurnCapture {
     private readonly buffers;
     private readonly onToolStep?;
     private readonly onSessionActivity?;
+    private readonly onCompaction?;
     constructor(options?: TurnCaptureOptions);
     private bufferOf;
     /** Feed one committed durable session event. Never throws. */

@@ -609,6 +609,7 @@ export class MemoryCortexService {
             sourceSessionId: params.newSourceSessionId !== undefined ? params.newSourceSessionId : existing.sourceSessionId,
             sessionOnly: params.newSessionOnly !== undefined ? params.newSessionOnly : existing.sessionOnly,
             paused: existing.paused,
+            expiresAt: nextTier === 'L0' ? null : (params.newExpiresAt !== undefined ? params.newExpiresAt : existing.expiresAt),
         });
     }
     forget(id, reason) {
@@ -625,6 +626,12 @@ export class MemoryCortexService {
     }
     getById(id) {
         return this.store.getById(id);
+    }
+    getByIds(ids) {
+        return this.store.getByIds(ids);
+    }
+    getRelatedMemories(memoryId, options) {
+        return this.store.getRelatedMemories(memoryId, options);
     }
     getVersionChain(id) {
         return this.store.getVersionChain(id);
@@ -1222,6 +1229,31 @@ export async function apply(ctx, rawConfig) {
             }
             catch {
                 // Never disturb host event loop
+            }
+        },
+        onCompaction: (info) => {
+            if (service.disposed || !config.distill.enabled || !service.getMasterEnabled())
+                return;
+            try {
+                if (service.getSessionSettings(info.sessionId)?.memoryPaused)
+                    return;
+                const workspaceId = service.resolveWorkspaceId(info.cwd);
+                service.enqueueDistill({
+                    sessionId: info.sessionId,
+                    workspaceId,
+                    profile: service.profile,
+                    userText: info.userText,
+                    assistantText: info.assistantText,
+                });
+                service.logActivity({
+                    kind: 'saved',
+                    title: '压缩前自动保存',
+                    detailZh: '长会话压缩前已自动提取关键记忆',
+                    detailEn: 'Auto-saved key memories before compaction',
+                });
+            }
+            catch {
+                // Never disturb host compaction lifecycle
             }
         },
     });

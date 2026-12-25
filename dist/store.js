@@ -54,6 +54,7 @@ function rowToRecord(row) {
         updatedAt: row.updated_at,
         lastAccessedAt: row.last_accessed_at,
         trashedAt: row.trashed_at,
+        expiresAt: row.expires_at != null ? Number(row.expires_at) : null,
     };
 }
 function rowToRevision(row) {
@@ -125,6 +126,9 @@ export class MemoryStore {
     stmtSearchUnicode;
     stmtSearchTrigram;
     stmtSearchCjk;
+    stmtUpsertLink;
+    stmtGetRelatedIds;
+    stmtDeleteLinksForMemory;
     constructor(config, privacy, embedder) {
         this.config = config;
         this.privacy = privacy;
@@ -178,6 +182,16 @@ export class MemoryStore {
        WHERE fts_cjk_gram MATCH ?
        ORDER BY rank_score ASC
        LIMIT ?`);
+        this.stmtUpsertLink = this.db.prepare(`INSERT INTO memory_links (source_id, target_id, weight, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(source_id, target_id) DO UPDATE SET
+         weight = MIN(10.0, memory_links.weight + excluded.weight),
+         updated_at = excluded.updated_at`);
+        this.stmtGetRelatedIds = this.db.prepare(`SELECT target_id FROM memory_links
+       WHERE source_id = ?
+       ORDER BY weight DESC, updated_at DESC
+       LIMIT ?`);
+        this.stmtDeleteLinksForMemory = this.db.prepare('DELETE FROM memory_links WHERE source_id = ? OR target_id = ?');
     }
     getTotalRedactions() {
         this.assertOpen();
@@ -434,11 +448,25 @@ export class MemoryStore {
         if (!colSet.has('prevented_count')) {
             this.db.exec('ALTER TABLE memories ADD COLUMN prevented_count INTEGER NOT NULL DEFAULT 0;');
         }
+        if (!colSet.has('expires_at')) {
+            this.db.exec('ALTER TABLE memories ADD COLUMN expires_at INTEGER;');
+        }
         this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_memories_persona
         ON memories (profile, status, persona_id, tier);
       CREATE INDEX IF NOT EXISTS idx_memories_dedup
         ON memories (profile, status, persona_id, session_only, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_memories_expires
+        ON memories (status, expires_at);
+      CREATE TABLE IF NOT EXISTS memory_links (
+        source_id TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        weight REAL NOT NULL DEFAULT 1.0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (source_id, target_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_links_source
+        ON memory_links (source_id, weight DESC);
     `);
         // Seed the single default memory configuration idempotently
         const now = Date.now();
@@ -1221,6 +1249,13 @@ export class MemoryStore {
         const topicKey = input.topicKey?.trim() ? input.topicKey.trim().toLowerCase() : null;
         const confidence = Math.max(0.1, Math.min(1.0, input.confidence ?? (tier === 'L0' ? 1.0 : 0.8)));
         const importance = Math.max(0.1, Math.min(3.0, input.importance ?? (tier === 'L0' ? 2.0 : 1.0)));
+        const resolvedExpiresAt = tier === 'L0'
+            ? null
+            : input.expiresAt !== undefined
+                ? input.expiresAt
+                : typeof input.ttlDays === 'number' && input.ttlDays > 0
+                    ? now + Math.round(input.ttlDays * 86_400_000)
+                    : null;
         const combinedText = [
             titleSan.text,
             summarySan.text,
@@ -1351,15 +1386,25 @@ export class MemoryStore {
                         ? (pitfallFixSan?.text ?? mergeTarget.pitfall_fix)
                         : (mergeTarget.pitfall_fix ?? pitfallFixSan?.text ?? null);
                     const richerGrams = buildCjkGrams(`${richerTitle}\n${richerSummary}\n${richerContent}\n${richerTrigger ?? ''}\n${richerFix ?? ''}\n${mergedTags.join(' ')}`);
+                    const nextExpiresAt = nextTier === 'L0'
+                        ? null
+                        : input.expiresAt !== undefined
+                            ? input.expiresAt
+                            : resolvedExpiresAt !== null && mergeTarget.expires_at != null
+                                ? Math.max(mergeTarget.expires_at, resolvedExpiresAt)
+                                : mergeTarget.expires_at == null || resolvedExpiresAt === null
+                                    ? null
+                                    : resolvedExpiresAt;
                     this.db
                         .prepare(`UPDATE memories
                SET tier = ?, scope = ?, workspace_id = ?, importance = ?,
                    title = ?, content = ?, summary = ?, pitfall_trigger = ?, pitfall_fix = ?,
                    tags_json = ?, cjk_grams = ?,
                    confidence = ?, hit_count = hit_count + 1,
-                   updated_at = ?, last_accessed_at = ?, redaction_count = redaction_count + ?
+                   updated_at = ?, last_accessed_at = ?, redaction_count = redaction_count + ?,
+                   expires_at = ?
                WHERE id = ?`)
-                        .run(nextTier, nextScope, nextWorkspaceId, nextImportance, richerTitle, richerContent, richerSummary, richerTrigger, richerFix, JSON.stringify(mergedTags), richerGrams, newConf, now, now, totalRedactions, mergeTarget.id);
+                        .run(nextTier, nextScope, nextWorkspaceId, nextImportance, richerTitle, richerContent, richerSummary, richerTrigger, richerFix, JSON.stringify(mergedTags), richerGrams, newConf, now, now, totalRedactions, nextExpiresAt, mergeTarget.id);
                     this.indexFts({
                         id: mergeTarget.id,
                         title: richerTitle,
@@ -1407,9 +1452,11 @@ export class MemoryStore {
              tags_json, cjk_grams, fingerprint, embedding,
              confidence, importance, hit_count, revision, status,
              supersedes_id, superseded_by, change_reason, source_session_id, session_only, paused,
-             redaction_count, created_at, updated_at, last_accessed_at, trashed_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`)
-                .run(newId, tier, category, scope, workspaceId, profile, personaId, topicKey, titleSan.text, contentSan.text, summarySan.text, pitfallTriggerSan?.text ?? null, pitfallFixSan?.text ?? null, JSON.stringify(cleanTags), cjkGrams, fingerprint, embeddingBlob, confidence, importance, nextRevision, supersedesId, changeReason, input.sourceSessionId ?? null, input.sessionOnly ? 1 : 0, input.paused ? 1 : 0, totalRedactions, now, now, now);
+             redaction_count, created_at, updated_at, last_accessed_at, trashed_at, expires_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`)
+                .run(newId, tier, category, scope, workspaceId, profile, personaId, topicKey, titleSan.text, contentSan.text, summarySan.text, pitfallTriggerSan?.text ?? null, pitfallFixSan?.text ?? null, JSON.stringify(cleanTags), cjkGrams, fingerprint, embeddingBlob, confidence, importance, nextRevision, supersedesId, changeReason, input.sourceSessionId ?? null, input.sessionOnly ? 1 : 0, input.paused ? 1 : 0, totalRedactions, now, now, now, resolvedExpiresAt);
+            // Auto-link with up to 3 recent active memories in the same session or sharing a visible tag
+            this.autoLinkNewMemory(newId, profile, personaId, input.sourceSessionId ?? null, cleanTags, now);
             this.indexFts({
                 id: newId,
                 title: titleSan.text,
@@ -1588,6 +1635,8 @@ export class MemoryStore {
                 continue;
             if (!options.includePaused && row.status === 'active' && Boolean(row.paused))
                 continue;
+            if (!options.includeExpired && row.status === 'active' && row.expires_at != null && Number(row.expires_at) <= now)
+                continue;
             // Scope, Persona & Per-Chat isolation
             if (row.scope === 'workspace' && row.workspace_id !== workspaceId)
                 continue;
@@ -1661,6 +1710,10 @@ export class MemoryStore {
             this.runInTransaction(() => {
                 for (const item of topResults) {
                     this.stmtRecordHit.run(now, item.record.id);
+                }
+                // Strengthen associative co-recall link between top-2 results
+                if (topResults.length >= 2) {
+                    this.linkMemories(topResults[0].record.id, topResults[1].record.id, 0.4, now);
                 }
             });
         }
@@ -1900,6 +1953,84 @@ export class MemoryStore {
         }
         return null;
     }
+    getByIds(ids) {
+        this.assertOpen();
+        const clean = [...new Set(ids.filter(id => typeof id === 'string' && id.trim().length > 0))].slice(0, 20);
+        if (clean.length === 0)
+            return [];
+        const placeholders = clean.map(() => '?').join(',');
+        const rows = this.db
+            .prepare(`SELECT * FROM memories WHERE id IN (${placeholders})`)
+            .all(...clean);
+        const byId = new Map(rows.map(r => [r.id, rowToRecord(r)]));
+        return clean.map(id => byId.get(id)).filter((r) => Boolean(r));
+    }
+    /** Strengthen bidirectional associative link between two memories (weight capped at 10.0). */
+    linkMemories(idA, idB, weightDelta = 1.0, now = Date.now()) {
+        if (!idA || !idB || idA === idB)
+            return;
+        this.stmtUpsertLink.run(idA, idB, weightDelta, now);
+        this.stmtUpsertLink.run(idB, idA, weightDelta, now);
+    }
+    autoLinkNewMemory(newId, profile, personaId, sourceSessionId, cleanTags, now) {
+        const visibleTags = new Set(cleanTags.filter(t => t && !t.startsWith('auto-') && !t.startsWith('tpl:') && t !== 'habit-observed' && t !== 'pitfall-vaccine' && t !== 'tool'));
+        if (!sourceSessionId && visibleTags.size === 0)
+            return;
+        const candidates = this.db
+            .prepare(`SELECT id, source_session_id, tags_json FROM memories
+         WHERE id != ? AND profile = ? AND status = 'active' AND COALESCE(persona_id, 'all') = ?
+         ORDER BY updated_at DESC LIMIT 30`)
+            .all(newId, profile, personaId);
+        let linked = 0;
+        for (const c of candidates) {
+            if (linked >= 3)
+                break;
+            const sameSession = Boolean(sourceSessionId && c.source_session_id === sourceSessionId);
+            let sharedTag = false;
+            if (!sameSession && visibleTags.size > 0) {
+                try {
+                    const tags = JSON.parse(c.tags_json);
+                    if (Array.isArray(tags)) {
+                        sharedTag = tags.some(t => typeof t === 'string' && visibleTags.has(t));
+                    }
+                }
+                catch {
+                    sharedTag = false;
+                }
+            }
+            if (sameSession || sharedTag) {
+                this.linkMemories(newId, c.id, sameSession ? 0.9 : 0.6, now);
+                linked += 1;
+            }
+        }
+    }
+    /** Retrieve strongly associated memories linked via co-occurrence, same session, or shared tags. */
+    getRelatedMemories(memoryId, options) {
+        this.assertOpen();
+        const limit = Math.max(1, Math.min(8, options?.limit ?? 2));
+        const now = options?.now ?? Date.now();
+        const linkRows = this.stmtGetRelatedIds.all(memoryId, limit * 4);
+        if (linkRows.length === 0)
+            return [];
+        const results = [];
+        for (const lr of linkRows) {
+            const rec = this.getById(lr.target_id);
+            if (!rec || rec.status !== 'active' || rec.paused)
+                continue;
+            if (rec.expiresAt != null && rec.expiresAt <= now)
+                continue;
+            if (options?.workspaceId && rec.scope === 'workspace' && rec.workspaceId !== options.workspaceId)
+                continue;
+            if (options?.personaId && options.personaId !== 'all' && rec.personaId !== 'all' && rec.personaId !== options.personaId)
+                continue;
+            if (rec.sessionOnly && rec.sourceSessionId !== (options?.sessionId ?? null))
+                continue;
+            results.push(rec);
+            if (results.length >= limit)
+                break;
+        }
+        return results;
+    }
     list(filter) {
         this.assertOpen();
         const profile = filter?.profile ?? this.config.profile;
@@ -1909,6 +2040,10 @@ export class MemoryStore {
         const params = [profile, status];
         if (!filter?.includePaused && status === 'active') {
             where.push('COALESCE(paused, 0) = 0');
+        }
+        if (!filter?.includeExpired && status === 'active') {
+            where.push('(expires_at IS NULL OR expires_at > ?)');
+            params.push(filter?.now ?? Date.now());
         }
         if (filter?.tier) {
             where.push('tier = ?');
@@ -2173,6 +2308,7 @@ export class MemoryStore {
                     return 0;
                 this.db.prepare('DELETE FROM memories WHERE id = ?').run(id);
                 this.removeFts(id);
+                this.stmtDeleteLinksForMemory.run(id, id);
                 this.bumpMutation();
                 return 1;
             }
@@ -2182,6 +2318,7 @@ export class MemoryStore {
             for (const r of rows) {
                 this.db.prepare('DELETE FROM memories WHERE id = ?').run(r.id);
                 this.removeFts(r.id);
+                this.stmtDeleteLinksForMemory.run(r.id, r.id);
             }
             if (rows.length > 0)
                 this.bumpMutation();
@@ -2329,17 +2466,19 @@ export class MemoryStore {
             evaluated = activeRows.length;
             for (const row of activeRows) {
                 const record = rowToRecord(row);
-                if (shouldAutoArchive(record, this.config.metabolism, now)) {
+                const isExpired = record.expiresAt != null && record.expiresAt <= now;
+                if (isExpired || shouldAutoArchive(record, this.config.metabolism, now)) {
+                    const reason = isExpired ? 'Expired temporary memory' : 'Auto-archived due to confidence decay';
                     this.db
                         .prepare("UPDATE memories SET status = 'trashed', trashed_at = ?, updated_at = ?, change_reason = ? WHERE id = ?")
-                        .run(now, now, 'Auto-archived due to confidence decay', record.id);
+                        .run(now, now, reason, record.id);
                     this.removeFts(record.id);
                     this.logRevision({
                         memoryId: record.id,
                         action: 'archive',
                         prevStatus: 'active',
                         nextStatus: 'trashed',
-                        reason: 'Auto-archived due to confidence decay',
+                        reason,
                         now,
                     });
                     archived += 1;

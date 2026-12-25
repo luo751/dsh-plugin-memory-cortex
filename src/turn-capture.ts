@@ -12,6 +12,9 @@
 import type { ToolStepRecord } from './types.js'
 
 const MAX_SIDE_CHARS = 4000
+const MAX_ROLLING_CHARS = 6000
+const MAX_ROLLING_ENTRIES = 8
+const COMPACTION_COOLDOWN_MS = 5000
 const MAX_TOOL_SUMMARY_CHARS = 240
 
 interface SessionLike {
@@ -23,6 +26,9 @@ interface SessionLike {
 interface TurnBuffer {
   users: string[]
   assistants: string[]
+  rollingUsers: string[]
+  rollingAssistants: string[]
+  lastCompactionFlushAt: number
   pendingTools: Map<string, string>
 }
 
@@ -38,6 +44,12 @@ export interface TurnCaptureOptions {
     cwd?: string
     title?: string
     isExplicitTitle?: boolean
+  }) => void
+  readonly onCompaction?: (info: {
+    sessionId: string
+    cwd?: string
+    userText: string
+    assistantText: string
   }) => void
 }
 
@@ -68,16 +80,25 @@ export class TurnCapture {
   private readonly buffers = new WeakMap<object, TurnBuffer>()
   private readonly onToolStep?: (step: ToolStepRecord, sessionCwd?: string) => void
   private readonly onSessionActivity?: TurnCaptureOptions['onSessionActivity']
+  private readonly onCompaction?: TurnCaptureOptions['onCompaction']
 
   constructor(options?: TurnCaptureOptions) {
     this.onToolStep = options?.onToolStep
     this.onSessionActivity = options?.onSessionActivity
+    this.onCompaction = options?.onCompaction
   }
 
   private bufferOf(session: object): TurnBuffer {
     let buf = this.buffers.get(session)
     if (!buf) {
-      buf = { users: [], assistants: [], pendingTools: new Map() }
+      buf = {
+        users: [],
+        assistants: [],
+        rollingUsers: [],
+        rollingAssistants: [],
+        lastCompactionFlushAt: 0,
+        pendingTools: new Map(),
+      }
       this.buffers.set(session, buf)
     }
     return buf
@@ -90,6 +111,29 @@ export class TurnCapture {
       const s = session as SessionLike
       if (s.header?.origin === 'subagent' || s.header?.origin === 'side') return
       const ev = event as { type?: string; data?: Record<string, unknown> }
+
+      // Pre-Compaction Flush: rescue rolling turns right when DSH starts compacting context
+      if (typeof ev.type === 'string' && ev.type.startsWith('compaction/')) {
+        if (!this.onCompaction || !s.id) return
+        const buf = this.buffers.get(session)
+        if (!buf) return
+        const now = Date.now()
+        if (buf.lastCompactionFlushAt > 0 && now - buf.lastCompactionFlushAt < COMPACTION_COOLDOWN_MS) return
+        const userText = clip(buf.rollingUsers.join('\n'), MAX_ROLLING_CHARS)
+        const assistantText = clip(buf.rollingAssistants.join('\n'), MAX_ROLLING_CHARS)
+        if (!userText && !assistantText) return
+        buf.lastCompactionFlushAt = now
+        buf.rollingUsers = []
+        buf.rollingAssistants = []
+        this.onCompaction({
+          sessionId: s.id,
+          cwd: s.cwd ?? s.header?.cwd,
+          userText,
+          assistantText,
+        })
+        return
+      }
+
       const data = ev.data
       if (!data) return
 
@@ -111,7 +155,10 @@ export class TurnCapture {
         if (source?.kind !== 'user') return
         const text = contentToText(data.content).trim()
         if (text) {
-          this.bufferOf(session).users.push(text)
+          const buf = this.bufferOf(session)
+          buf.users.push(text)
+          buf.rollingUsers.push(text)
+          if (buf.rollingUsers.length > MAX_ROLLING_ENTRIES) buf.rollingUsers.shift()
           if (s.id && this.onSessionActivity) {
             const firstLine = text.split(/[\r\n]/)[0]?.trim() ?? text
             const snippet = firstLine.length > 26 ? `${firstLine.slice(0, 24)}…` : firstLine
@@ -130,7 +177,12 @@ export class TurnCapture {
         if (data.interrupted === true) return
         const message = data.message as { content?: unknown } | undefined
         const text = contentToText(message?.content).trim()
-        if (text) this.bufferOf(session).assistants.push(text)
+        if (text) {
+          const buf = this.bufferOf(session)
+          buf.assistants.push(text)
+          buf.rollingAssistants.push(text)
+          if (buf.rollingAssistants.length > MAX_ROLLING_ENTRIES) buf.rollingAssistants.shift()
+        }
         return
       }
 
@@ -176,9 +228,10 @@ export class TurnCapture {
     if (!session || typeof session !== 'object') return null
     const buf = this.buffers.get(session)
     if (!buf) return null
-    this.buffers.delete(session)
     const userText = clip(buf.users.join('\n'))
     const assistantText = clip(buf.assistants.join('\n'))
+    buf.users = []
+    buf.assistants = []
     if (!userText && !assistantText) return null
     return { userText, assistantText }
   }

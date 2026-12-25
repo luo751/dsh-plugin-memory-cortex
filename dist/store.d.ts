@@ -31,6 +31,9 @@ export declare class MemoryStore {
     private stmtSearchUnicode;
     private stmtSearchTrigram;
     private stmtSearchCjk;
+    private stmtUpsertLink;
+    private stmtGetRelatedIds;
+    private stmtDeleteLinksForMemory;
     constructor(config: Config, privacy: PrivacyGuard, embedder: EmbeddingProvider);
     get mutationVersion(): number;
     private bumpMutation;
@@ -154,6 +157,18 @@ export declare class MemoryStore {
      * active memory replacing a stale ID (returns null if purged or still trashed with no replacement).
      */
     resolveActiveReplacement(id: string): MemoryRecord | null;
+    getByIds(ids: readonly string[]): MemoryRecord[];
+    /** Strengthen bidirectional associative link between two memories (weight capped at 10.0). */
+    linkMemories(idA: string, idB: string, weightDelta?: number, now?: number): void;
+    private autoLinkNewMemory;
+    /** Retrieve strongly associated memories linked via co-occurrence, same session, or shared tags. */
+    getRelatedMemories(memoryId: string, options?: {
+        workspaceId?: string;
+        personaId?: string;
+        sessionId?: string | null;
+        limit?: number;
+        now?: number;
+    }): MemoryRecord[];
     list(filter?: {
         workspaceId?: string;
         profile?: string;
@@ -165,6 +180,8 @@ export declare class MemoryStore {
         sessionId?: string | null;
         onlySessionMemories?: boolean;
         includePaused?: boolean;
+        includeExpired?: boolean;
+        now?: number;
         limit?: number;
     }): MemoryRecord[];
     getRevisions(memoryId: string): MemoryRevision[];

@@ -1405,7 +1405,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         </div>
       </div>
 
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;">
         <div class="form-group">
           <label class="form-label" id="fieldScopeLabel">${t['fieldScopeLabel']}</label>
           <select id="scopeSelect" class="form-input"></select>
@@ -1413,6 +1413,15 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         <div class="form-group">
           <label class="form-label" id="fieldPersonaLabel">${t['fieldPersonaLabel']}</label>
           <select id="personaSelect" class="form-input"></select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" id="fieldExpiryLabel">${t['fieldExpiryLabel']}</label>
+          <select id="expirySelect" class="form-input">
+            <option value="0">${t['expiryPermanent']}</option>
+            <option value="1">${t['expiry1d']}</option>
+            <option value="7">${t['expiry7d']}</option>
+            <option value="30">${t['expiry30d']}</option>
+          </select>
         </div>
       </div>
 
@@ -1673,7 +1682,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         'tabPermanent','tabProject','tabExperience','tabPitfalls','tabTrash',
         'fieldGroupLabel','choicePermanent','choicePermanentSub','choiceProject','choiceProjectSub',
         'choiceExperience','choiceExperienceSub','choicePitfall','choicePitfallSub',
-        'fieldScopeLabel','fieldPersonaLabel','fieldTitleLabel','fieldTitleHint',
+        'fieldScopeLabel','fieldPersonaLabel','fieldExpiryLabel','fieldTitleLabel','fieldTitleHint',
         'fieldTriggerLabel','fieldFixLabel','fieldContentLabel','quickExamplesLabel',
         'historyModalTitle','historyModalDesc','clashModalTitle','clashModalDesc',
         'personaModalTitle','personaNameLabel',
@@ -1746,6 +1755,16 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       $('inputTrigger').placeholder = tr('fieldTriggerPlaceholder');
       $('inputFix').placeholder = tr('fieldFixPlaceholder');
       $('inputPersonaName').placeholder = tr('personaNamePlaceholder');
+      const expSel = $('expirySelect');
+      const expVal = expSel.value || '0';
+      setSelectOptionsIfChanged(
+        expSel,
+        '<option value="0">' + escapeHtml(tr('expiryPermanent')) + '</option>' +
+        '<option value="1">' + escapeHtml(tr('expiry1d')) + '</option>' +
+        '<option value="7">' + escapeHtml(tr('expiry7d')) + '</option>' +
+        '<option value="30">' + escapeHtml(tr('expiry30d')) + '</option>',
+        expVal
+      );
 
       $('tabPermanent').parentElement.title = tr('tabPermanentDesc');
       $('tabProject').parentElement.title = tr('tabProjectDesc');
@@ -2122,6 +2141,9 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       const pausedHtml = item.paused && state.activeGroup !== 'trash'
         ? '<span class="badge badge-amber">' + escapeHtml(tr('pausedBadge')) + '</span>'
         : '';
+      const expiryHtml = item.expiryLabel && state.activeGroup !== 'trash'
+        ? '<span class="badge badge-amber">' + escapeHtml(item.expiryLabel) + '</span>'
+        : '';
       const tagsHtml = (item.tags && item.tags.length > 0)
         ? '<div class="card-tags">' + item.tags.map(tg => '<button type="button" class="card-tag-pill" data-action="filter-tag" data-tag="' + escapeAttr(tg) + '">' + escapeHtml(tg) + '</button>').join('') + '</div>'
         : '';
@@ -2159,6 +2181,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
             '<div class="card-title-row">' +
               '<h3 class="card-title">' + highlightText(item.title, state.query) + '</h3>' +
               pausedHtml +
+              expiryHtml +
               relevanceHtml +
               preventedHtml +
               personaBadge +
@@ -2269,6 +2292,11 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       const isPitfall = val === 'pitfalls';
       $('pitfallFieldsWrap').style.display = isPitfall ? 'block' : 'none';
       $('contentFieldWrap').style.display = isPitfall ? 'none' : 'block';
+      const expEl = $('expirySelect');
+      if (expEl) {
+        expEl.disabled = val === 'permanent';
+        if (val === 'permanent') expEl.value = '0';
+      }
       const hasFolderOpt = Array.from($('scopeSelect').options).some(o => o.value === 'folder');
       if (!state.editingId) {
         if ((val === 'project' || val === 'pitfalls') && hasFolderOpt) {
@@ -2297,6 +2325,8 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       $('inputContent').value = (prefill && prefill.content) || '';
       $('inputTrigger').value = '';
       $('inputFix').value = '';
+      $('expirySelect').value = '0';
+      $('expirySelect').disabled = defaultGroup === 'permanent';
       $('editorModal').classList.add('open');
     }
 
@@ -2317,6 +2347,9 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       $('inputContent').value = item.content;
       $('inputTrigger').value = item.pitfallTrigger || '';
       $('inputFix').value = item.pitfallFix || '';
+      const remDays = item.expiresAt ? Math.ceil((item.expiresAt - Date.now()) / 86400000) : 0;
+      $('expirySelect').value = item.group === 'permanent' || remDays <= 0 ? '0' : (remDays <= 2 ? '1' : (remDays <= 10 ? '7' : '30'));
+      $('expirySelect').disabled = item.group === 'permanent';
       $('editorModal').classList.add('open');
     }
 
@@ -2345,6 +2378,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
         sessionId: state.activeSession || undefined,
         sessionOnly: $('scopeSelect').value === 'chat',
         tags: $('inputTags').value.trim(),
+        ttlDays: Number($('expirySelect').value) || 0,
         pitfallTrigger: isPitfall ? pitfallTrigger : null,
         pitfallFix: isPitfall ? pitfallFix : null
       };

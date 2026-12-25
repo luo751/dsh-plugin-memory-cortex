@@ -131,6 +131,7 @@ export interface MemoryRecord {
     readonly updatedAt: number;
     readonly lastAccessedAt: number;
     readonly trashedAt: number | null;
+    readonly expiresAt: number | null;
 }
 /** Audit trail entry for memory mutations. */
 export interface MemoryRevision {
@@ -167,6 +168,8 @@ export interface UpsertMemoryInput {
     paused?: boolean;
     privacyModeOverride?: 'redact' | 'reject';
     skipConflictCheck?: boolean;
+    expiresAt?: number | null;
+    ttlDays?: number | null;
 }
 /** Structured outcome of an upsert operation. */
 export interface UpsertMemoryResult {
@@ -194,6 +197,7 @@ export interface SearchOptions {
     readonly onlySessionMemories?: boolean;
     readonly includeHistory?: boolean;
     readonly includePaused?: boolean;
+    readonly includeExpired?: boolean;
     readonly limit?: number;
     readonly minConfidence?: number;
     readonly now?: number;
@@ -687,12 +691,21 @@ export interface MemoryCortexApi {
         workspaceId?: string;
         reason: string;
         tags?: string[];
+        newExpiresAt?: number | null;
     }): Promise<UpsertMemoryResult>;
     forget(id: string, reason?: string): boolean;
     restore(id: string): MemoryRecord | null;
     purgeTrash(id?: string): number;
     rollback(id: string, reason?: string): MemoryRecord | null;
     getById(id: string): MemoryRecord | null;
+    getByIds(ids: readonly string[]): MemoryRecord[];
+    getRelatedMemories(memoryId: string, options?: {
+        workspaceId?: string;
+        personaId?: string;
+        sessionId?: string | null;
+        limit?: number;
+        now?: number;
+    }): MemoryRecord[];
     getVersionChain(id: string): MemoryRecord[];
     list(filter?: {
         workspaceId?: string;
@@ -705,6 +718,8 @@ export interface MemoryCortexApi {
         sessionId?: string | null;
         onlySessionMemories?: boolean;
         includePaused?: boolean;
+        includeExpired?: boolean;
+        now?: number;
         limit?: number;
     }): MemoryRecord[];
     getRevisions(memoryId: string): MemoryRevision[];

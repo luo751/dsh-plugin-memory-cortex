@@ -50,6 +50,10 @@ export function createMemoryTools(api) {
                     type: 'number',
                     description: 'Initial confidence in [0.1, 1.0]',
                 },
+                ttlDays: {
+                    type: 'number',
+                    description: 'Optional expiration in days for temporary notes or short-term todos',
+                },
             },
             required: ['title', 'content'],
         },
@@ -93,6 +97,7 @@ export function createMemoryTools(api) {
                 topicKey: args.topicKey ?? null,
                 tags: args.tags,
                 confidence: args.confidence,
+                ttlDays: args.ttlDays,
                 sourceSessionId: sessionId,
             });
             return {
@@ -109,19 +114,24 @@ export function createMemoryTools(api) {
     const memorySearch = {
         name: 'memory_search',
         host: 'independent',
-        description: 'Hybrid CJK + lexical + semantic search across long-term memories. Supports short 1-2 char Chinese terms, phrases, code identifiers, and cross-language queries.',
+        description: 'Hybrid CJK + lexical + semantic search across long-term memories. Provide `query` to search, or `ids` to expand full content for index/related items from progressive recall.',
         isConcurrencySafe: () => true,
         parameters: {
             type: 'object',
             additionalProperties: false,
             properties: {
                 query: { type: 'string', description: 'Search query in Chinese, English, or code tokens' },
+                ids: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: 'Optional memory IDs to expand full content directly',
+                },
                 tier: { type: 'string', enum: ['L0', 'L1', 'L2'], description: 'Optional tier filter' },
                 scope: { type: 'string', enum: ['all', 'workspace', 'global'], description: 'Scope filter (default all)' },
                 includeHistory: { type: 'boolean', description: 'Include superseded historical versions (default false)' },
                 limit: { type: 'integer', description: 'Max results (default 6)' },
             },
-            required: ['query'],
+            required: [],
         },
         output: {
             schema: {
@@ -142,6 +152,7 @@ export function createMemoryTools(api) {
                                 status: { type: 'string' },
                                 title: { type: 'string' },
                                 summary: { type: 'string' },
+                                content: { type: 'string' },
                                 score: { type: 'number' },
                                 revision: { type: 'integer' },
                             },
@@ -157,15 +168,12 @@ export function createMemoryTools(api) {
                     text: val.count === 0
                         ? 'No matching memories found.'
                         : val.items
-                            .map(i => `- [${i.id}|${i.tier}:${i.category}|${i.status}|score=${i.score.toFixed(3)}] ${i.title}: ${i.summary}`)
+                            .map(i => `- [${i.id}|${i.tier}:${i.category}|${i.status}|score=${i.score.toFixed(3)}] ${i.title}: ${i.content ?? i.summary}`)
                             .join('\n'),
                 },
             ],
         },
         async execute(args, exec) {
-            if (!args || typeof args.query !== 'string') {
-                throw new Error('memory_search requires a string query');
-            }
             if (!api.getMasterEnabled()) {
                 return { count: 0, items: [] };
             }
@@ -175,9 +183,45 @@ export function createMemoryTools(api) {
                 return { count: 0, items: [] };
             }
             const activeConfig = sessionSettings?.personaOverride ?? api.getActivePersona();
+            const workspaceId = resolveExecWorkspace(api, exec);
+            // Progressive disclosure detail fetch by IDs
+            if (args && Array.isArray(args.ids) && args.ids.length > 0) {
+                const now = Date.now();
+                const records = api.getByIds(args.ids).filter(r => {
+                    if (r.status !== 'active' || r.paused)
+                        return false;
+                    if (r.expiresAt != null && r.expiresAt <= now)
+                        return false;
+                    if (r.scope === 'workspace' && r.workspaceId !== workspaceId)
+                        return false;
+                    if (activeConfig !== 'all' && r.personaId !== 'all' && r.personaId !== activeConfig)
+                        return false;
+                    if (r.sessionOnly && r.sourceSessionId !== sessionId)
+                        return false;
+                    return true;
+                });
+                return {
+                    count: records.length,
+                    items: records.map(r => ({
+                        id: r.id,
+                        tier: r.tier,
+                        category: r.category,
+                        scope: r.scope,
+                        status: r.status,
+                        title: r.title,
+                        summary: r.summary,
+                        content: r.content,
+                        score: 1.0,
+                        revision: r.revision,
+                    })),
+                };
+            }
+            if (!args || typeof args.query !== 'string' || !args.query.trim()) {
+                throw new Error('memory_search requires a non-empty query or ids array');
+            }
             const results = await api.search({
                 query: args.query,
-                workspaceId: resolveExecWorkspace(api, exec),
+                workspaceId,
                 personaId: activeConfig,
                 sessionId,
                 tiers: args.tier ? [args.tier] : undefined,
