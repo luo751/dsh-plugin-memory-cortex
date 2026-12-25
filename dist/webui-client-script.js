@@ -161,6 +161,7 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
       $('previewQueryInput').placeholder = tr('previewTestPlaceholder');
       $('closeBackupBtn').textContent = tr('closeBtn');
       $('exportJsonBtn').textContent = tr('exportJsonBtn');
+      $('exportFullJsonBtn').textContent = tr('exportFullJsonBtn');
       $('exportMdBtn').textContent = tr('exportMdBtn');
       $('importJsonBtn').textContent = tr('importJsonBtn');
       $('viewCardsBtn').textContent = tr('viewCards');
@@ -1500,7 +1501,16 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
     $('exportJsonBtn').addEventListener('click', () => {
       const a = document.createElement('a');
       a.href = API_BASE + '/api/export?format=json&folder=' + encodeURIComponent(state.activeFolder || 'global') + '&lang=' + state.lang;
-      a.download = 'memory-cortex-backup.json';
+      a.download = 'memory-cortex-workspace-backup.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast(tr('toastExported'));
+    });
+    $('exportFullJsonBtn').addEventListener('click', () => {
+      const a = document.createElement('a');
+      a.href = API_BASE + '/api/export?format=json&scope=all&lang=' + state.lang;
+      a.download = 'memory-cortex-full-backup.json';
       document.body.appendChild(a);
       a.click();
       a.remove();

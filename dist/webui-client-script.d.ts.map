@@ -1,1 +1,1 @@
-{"version":3,"file":"webui-client-script.d.ts","sourceRoot":"","sources":["../src/webui-client-script.ts"],"names":[],"mappings":"AAAA,OAAO,KAAK,EAAE,UAAU,EAAE,MAAM,YAAY,CAAA;AAE5C;;GAEG;AACH,wBAAgB,sBAAsB,CAAC,QAAQ,EAAE,MAAM,EAAE,WAAW,EAAE,UAAU,GAAG,MAAM,CA6lDxF"}
+{"version":3,"file":"webui-client-script.d.ts","sourceRoot":"","sources":["../src/webui-client-script.ts"],"names":[],"mappings":"AAAA,OAAO,KAAK,EAAE,UAAU,EAAE,MAAM,YAAY,CAAA;AAE5C;;GAEG;AACH,wBAAgB,sBAAsB,CAAC,QAAQ,EAAE,MAAM,EAAE,WAAW,EAAE,UAAU,GAAG,MAAM,CAumDxF"}

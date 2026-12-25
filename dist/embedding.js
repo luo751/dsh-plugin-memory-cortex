@@ -173,14 +173,24 @@ export class OpenAICompatibleEmbedder {
     apiKeyEnv;
     model;
     fallback;
-    constructor(config) {
+    privacy;
+    constructor(config, privacy) {
         this.dimensions = config.dimensions;
         this.endpoint = config.endpoint ?? 'http://127.0.0.1:11434/v1/embeddings';
         this.apiKeyEnv = config.apiKeyEnv;
         this.model = config.model ?? 'bge-m3';
         this.fallback = new LocalFeatureEmbedder(config.dimensions);
+        this.privacy = privacy;
     }
     async embed(text, signal) {
+        let outboundText = text;
+        if (this.privacy) {
+            const sanitized = this.privacy.sanitize(text, 'redact');
+            if (this.privacy.getPolicy().mode === 'reject' && sanitized.totalRedactions > 0) {
+                return this.fallback.embedSync(sanitized.text);
+            }
+            outboundText = sanitized.text;
+        }
         try {
             const apiKey = this.apiKeyEnv ? process.env[this.apiKeyEnv] : undefined;
             const headers = { 'Content-Type': 'application/json' };
@@ -189,15 +199,15 @@ export class OpenAICompatibleEmbedder {
             const res = await fetch(this.endpoint, {
                 method: 'POST',
                 headers,
-                body: JSON.stringify({ model: this.model, input: text }),
+                body: JSON.stringify({ model: this.model, input: outboundText }),
                 signal,
             });
             if (!res.ok)
-                return this.fallback.embedSync(text);
+                return this.fallback.embedSync(outboundText);
             const data = (await res.json());
             const raw = data.data?.[0]?.embedding;
             if (!Array.isArray(raw) || raw.length === 0)
-                return this.fallback.embedSync(text);
+                return this.fallback.embedSync(outboundText);
             const vec = new Float32Array(raw);
             let normSq = 0;
             for (let i = 0; i < vec.length; i += 1)
@@ -210,13 +220,13 @@ export class OpenAICompatibleEmbedder {
             return vec;
         }
         catch {
-            return this.fallback.embedSync(text);
+            return this.fallback.embedSync(outboundText);
         }
     }
 }
-export function createEmbeddingProvider(config) {
+export function createEmbeddingProvider(config, privacy) {
     if (config.provider === 'openai-compatible' && config.endpoint) {
-        return new OpenAICompatibleEmbedder(config);
+        return new OpenAICompatibleEmbedder(config, privacy);
     }
     return new LocalFeatureEmbedder(config.dimensions);
 }

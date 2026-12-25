@@ -1,5 +1,6 @@
 import type { SmartEngineConfig } from './config.js'
 import { computeDuplicateSimilarity } from './metabolism.js'
+import type { PrivacyGuard } from './privacy.js'
 import type { MemoryStore } from './store.js'
 import { computeJaccardSimilarity, estimateTokens, truncateToTokenBudget } from './tokenizer.js'
 import type {
@@ -183,6 +184,7 @@ export class IntelligenceEngine {
   private readonly config: SmartEngineConfig
   private readonly store: MemoryStore
   private readonly llmAdapter?: DistillLlmAdapter
+  private readonly privacy?: PrivacyGuard
   private readonly sessionTrajectories = new Map<string, ToolStepRecord[]>()
   private lastSmartCallAt = 0
   private smartCalls = 0
@@ -190,10 +192,11 @@ export class IntelligenceEngine {
   private fallbackCount = 0
   private lastCallTokens = 0
 
-  constructor(config: SmartEngineConfig, store: MemoryStore, llmAdapter?: DistillLlmAdapter) {
+  constructor(config: SmartEngineConfig, store: MemoryStore, llmAdapter?: DistillLlmAdapter, privacy?: PrivacyGuard) {
     this.config = config
     this.store = store
     this.llmAdapter = llmAdapter
+    this.privacy = privacy
   }
 
   getTelemetry(): SmartCallTelemetry {
@@ -256,10 +259,23 @@ export class IntelligenceEngine {
       return null
     }
 
+    let safeSys = systemPrompt
+    let safeUser = userSnippet
+    if (this.privacy) {
+      const sysSan = this.privacy.sanitize(systemPrompt, 'redact')
+      const userSan = this.privacy.sanitize(userSnippet, 'redact')
+      if (this.privacy.getPolicy().mode === 'reject' && (sysSan.totalRedactions > 0 || userSan.totalRedactions > 0)) {
+        this.fallbackCount += 1
+        return null
+      }
+      safeSys = sysSan.text
+      safeUser = userSan.text
+    }
+
     const outputBudget = Math.min(200, Math.floor(this.config.maxCallTokens * 0.25))
-    const sysTokens = estimateTokens(systemPrompt)
+    const sysTokens = estimateTokens(safeSys)
     const maxInputTokens = Math.max(80, this.config.maxCallTokens - outputBudget - sysTokens)
-    const boundedUser = truncateToTokenBudget(userSnippet, maxInputTokens)
+    const boundedUser = truncateToTokenBudget(safeUser, maxInputTokens)
     const totalEstimated = sysTokens + estimateTokens(boundedUser) + outputBudget
 
     this.lastSmartCallAt = now
@@ -271,7 +287,7 @@ export class IntelligenceEngine {
     timer.unref?.()
 
     try {
-      const raw = await this.llmAdapter.completeJson(systemPrompt, boundedUser, controller.signal, outputBudget)
+      const raw = await this.llmAdapter.completeJson(safeSys, boundedUser, controller.signal, outputBudget)
       const recordedUsage = this.llmAdapter.getLastCallUsage?.()
       if (recordedUsage) {
         this.store.recordLlmUsage({ purpose, ...recordedUsage }, now)

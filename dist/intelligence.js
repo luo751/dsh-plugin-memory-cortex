@@ -136,16 +136,18 @@ export class IntelligenceEngine {
     config;
     store;
     llmAdapter;
+    privacy;
     sessionTrajectories = new Map();
     lastSmartCallAt = 0;
     smartCalls = 0;
     throttledCalls = 0;
     fallbackCount = 0;
     lastCallTokens = 0;
-    constructor(config, store, llmAdapter) {
+    constructor(config, store, llmAdapter, privacy) {
         this.config = config;
         this.store = store;
         this.llmAdapter = llmAdapter;
+        this.privacy = privacy;
     }
     getTelemetry() {
         return {
@@ -200,10 +202,22 @@ export class IntelligenceEngine {
             this.throttledCalls += 1;
             return null;
         }
+        let safeSys = systemPrompt;
+        let safeUser = userSnippet;
+        if (this.privacy) {
+            const sysSan = this.privacy.sanitize(systemPrompt, 'redact');
+            const userSan = this.privacy.sanitize(userSnippet, 'redact');
+            if (this.privacy.getPolicy().mode === 'reject' && (sysSan.totalRedactions > 0 || userSan.totalRedactions > 0)) {
+                this.fallbackCount += 1;
+                return null;
+            }
+            safeSys = sysSan.text;
+            safeUser = userSan.text;
+        }
         const outputBudget = Math.min(200, Math.floor(this.config.maxCallTokens * 0.25));
-        const sysTokens = estimateTokens(systemPrompt);
+        const sysTokens = estimateTokens(safeSys);
         const maxInputTokens = Math.max(80, this.config.maxCallTokens - outputBudget - sysTokens);
-        const boundedUser = truncateToTokenBudget(userSnippet, maxInputTokens);
+        const boundedUser = truncateToTokenBudget(safeUser, maxInputTokens);
         const totalEstimated = sysTokens + estimateTokens(boundedUser) + outputBudget;
         this.lastSmartCallAt = now;
         this.smartCalls += 1;
@@ -212,7 +226,7 @@ export class IntelligenceEngine {
         const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
         timer.unref?.();
         try {
-            const raw = await this.llmAdapter.completeJson(systemPrompt, boundedUser, controller.signal, outputBudget);
+            const raw = await this.llmAdapter.completeJson(safeSys, boundedUser, controller.signal, outputBudget);
             const recordedUsage = this.llmAdapter.getLastCallUsage?.();
             if (recordedUsage) {
                 this.store.recordLlmUsage({ purpose, ...recordedUsage }, now);

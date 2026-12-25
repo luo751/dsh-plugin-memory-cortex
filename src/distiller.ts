@@ -1,5 +1,6 @@
 import type { DistillConfig } from './config.js'
 import type { IntelligenceEngine } from './intelligence.js'
+import type { PrivacyGuard } from './privacy.js'
 import type { MemoryStore } from './store.js'
 import type {
   DistilledCandidate,
@@ -254,6 +255,7 @@ export class AsyncDistiller {
   private readonly store: MemoryStore
   private readonly llmAdapter?: DistillLlmAdapter
   private readonly intelligence?: IntelligenceEngine
+  private readonly privacy?: PrivacyGuard
   private readonly activeTasks = new Set<Promise<void>>()
   private disposed = false
 
@@ -262,11 +264,13 @@ export class AsyncDistiller {
     store: MemoryStore,
     llmAdapter?: DistillLlmAdapter,
     intelligence?: IntelligenceEngine,
+    privacy?: PrivacyGuard,
   ) {
     this.config = config
     this.store = store
     this.llmAdapter = llmAdapter
     this.intelligence = intelligence
+    this.privacy = privacy
   }
 
   get pendingCount(): number {
@@ -571,9 +575,18 @@ export class AsyncDistiller {
         : '\nWrite title, content, and summary in concise English.'
       const sysPrompt = LLM_DISTILL_SYSTEM_PROMPT + langRule
 
+      let safePrompt = prompt
+      if (this.privacy) {
+        const san = this.privacy.sanitize(prompt, 'redact')
+        if (this.privacy.getPolicy().mode === 'reject' && san.totalRedactions > 0) {
+          return []
+        }
+        safePrompt = san.text
+      }
+
       const raw = this.intelligence
-        ? await this.intelligence.invokeBoundedSmartJson(sysPrompt, prompt, Date.now(), 'distill')
-        : await this.llmAdapter.completeJson(sysPrompt, prompt, signal, 200)
+        ? await this.intelligence.invokeBoundedSmartJson(sysPrompt, safePrompt, Date.now(), 'distill')
+        : await this.llmAdapter.completeJson(sysPrompt, safePrompt, signal, 200)
       if (!raw) return []
       const jsonMatch = raw.match(/\[[\s\S]*\]/)
       if (!jsonMatch) return []

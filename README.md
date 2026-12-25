@@ -8,7 +8,8 @@
 ### 首次安装
 在 DeepSeek Harness 中打开 **插件 → 添加插件**，输入以下任一地址（仓库已包含预编译 `dist/`，开箱即用）：
 
-- `github:luo751/dsh-plugin-memory-cortex`
+- `github:luo751/dsh-plugin-memory-cortex`（始终跟随最新 `main`）
+- `github:luo751/dsh-plugin-memory-cortex#v1.18.0`（推荐：锁定稳定 Release 版本）
 - `https://github.com/luo751/dsh-plugin-memory-cortex`
 
 启用后打开 **插件 → 我的 → `dsh-memory-cortex` → 设置** 即可使用。
@@ -60,6 +61,12 @@
 | `0.1.x ~ 0.2.2` | 兼容 `connection.requestRejection`、`ctx.llm.complete` 与 `ctx.sessions` |
 | `0.2.3 ~ 0.3.x` | 适配 `auth: 'required'` 路由鉴权、`ctx.llm.stream()` |
 | `0.4.0+` | 适配 `host: 'independent'`、`ctx.sessionQuery` 会话同步、`plugins.bundle.config` 内嵌面板、主题变量同步与 `compaction/*` 压缩前抢救 |
+
+## 安全与隐私边界
+
+- **默认完全本地**：提取方式默认为「本地规则」（`smart.defaultMode: 'fast'`、`distill.useLlm: false`），向量默认为本地哈希（`embedding.provider: 'local-hash'`），Web UI 默认内嵌在 DSH 内部（`webUi.standalone: false`），零额外网络请求与开放端口。
+- **远程出站前强制脱敏/拦截**：即使你手动开启「模型辅助」模式或配置外部 `openai-compatible` 向量模型，所有发往远程模型的提示词与向量文本也会**先经过 `PrivacyGuard`**。默认 `redact` 模式自动把密钥、令牌、密码脱敏为 `[REDACTED:...]` 后再发送；开启 `reject` 严格模式时，检测到敏感信息直接跳过远程调用并回退本地。
+- **导出隔离**：备份弹窗提供两个独立按钮——**导出当前工作区 (.json)** 仅包含当前工作区与跨工作区记忆（不泄露其他工作区内容），**导出全库备份 (.json)** 用于换电脑完整迁移。
 
 ## 开发与测试
 

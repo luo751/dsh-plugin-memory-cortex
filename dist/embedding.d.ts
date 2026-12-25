@@ -1,4 +1,5 @@
 import type { EmbeddingConfig } from './config.js';
+import type { PrivacyGuard } from './privacy.js';
 /** Pluggable semantic embedding interface. */
 export interface EmbeddingProvider {
     readonly dimensions: number;
@@ -26,10 +27,11 @@ export declare class OpenAICompatibleEmbedder implements EmbeddingProvider {
     private readonly apiKeyEnv?;
     private readonly model;
     private readonly fallback;
-    constructor(config: EmbeddingConfig);
+    private readonly privacy?;
+    constructor(config: EmbeddingConfig, privacy?: PrivacyGuard);
     embed(text: string, signal?: AbortSignal): Promise<Float32Array>;
 }
-export declare function createEmbeddingProvider(config: EmbeddingConfig): EmbeddingProvider;
+export declare function createEmbeddingProvider(config: EmbeddingConfig, privacy?: PrivacyGuard): EmbeddingProvider;
 export declare function serializeEmbedding(vec: Float32Array): Uint8Array;
 export declare function deserializeEmbedding(blob: Uint8Array | null | undefined): Float32Array | null;
 export declare function cosineSimilarity(a: Float32Array | null, b: Float32Array | null): number;

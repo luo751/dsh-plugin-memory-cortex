@@ -1,4 +1,5 @@
 import type { SmartEngineConfig } from './config.js';
+import type { PrivacyGuard } from './privacy.js';
 import type { MemoryStore } from './store.js';
 import type { DistillLlmAdapter, DistillTurnPayload, HabitSuggestion, LlmUsagePurpose, MemoryRecord, RuleConflict, ToolStepRecord } from './types.js';
 export interface ExtractedPitfall {
@@ -24,13 +25,14 @@ export declare class IntelligenceEngine {
     private readonly config;
     private readonly store;
     private readonly llmAdapter?;
+    private readonly privacy?;
     private readonly sessionTrajectories;
     private lastSmartCallAt;
     private smartCalls;
     private throttledCalls;
     private fallbackCount;
     private lastCallTokens;
-    constructor(config: SmartEngineConfig, store: MemoryStore, llmAdapter?: DistillLlmAdapter);
+    constructor(config: SmartEngineConfig, store: MemoryStore, llmAdapter?: DistillLlmAdapter, privacy?: PrivacyGuard);
     getTelemetry(): SmartCallTelemetry;
     /** Record a tool execution step for closed-loop failure -> fix detection. */
     recordToolStep(step: ToolStepRecord): void;

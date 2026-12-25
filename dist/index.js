@@ -283,7 +283,22 @@ export class MemoryCortexService {
                     .toLowerCase()
                     .startsWith(`${process.env['DSH_HOME'].trim().replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')}/profiles/`));
         this.privacy = new PrivacyGuard(config.privacy);
-        const embedder = createEmbeddingProvider(config.embedding);
+        const safeLlmAdapter = llmAdapter
+            ? {
+                getActiveRoute: llmAdapter.getActiveRoute ? () => llmAdapter.getActiveRoute() : undefined,
+                getLastCallUsage: llmAdapter.getLastCallUsage ? () => llmAdapter.getLastCallUsage() : undefined,
+                completeJson: async (systemPrompt, userPrompt, signal, maxTokens) => {
+                    const sysSan = this.privacy.sanitize(systemPrompt, 'redact');
+                    const userSan = this.privacy.sanitize(userPrompt, 'redact');
+                    if (this.privacy.getPolicy().mode === 'reject' &&
+                        (sysSan.totalRedactions > 0 || userSan.totalRedactions > 0)) {
+                        return '';
+                    }
+                    return llmAdapter.completeJson(sysSan.text, userSan.text, signal, maxTokens);
+                },
+            }
+            : undefined;
+        const embedder = createEmbeddingProvider(config.embedding, this.privacy);
         this.store = new MemoryStore(config, this.privacy, embedder);
         if (config.workspaceRoot || !isInternal) {
             this.workspaceId = computeWorkspaceId(initialDir);
@@ -293,9 +308,9 @@ export class MemoryCortexService {
             const existing = this.store.listWorkspaces();
             this.workspaceId = existing[0]?.workspaceId ?? computeWorkspaceId(initialDir);
         }
-        this.intelligence = new IntelligenceEngine(config.smart, this.store, llmAdapter);
+        this.intelligence = new IntelligenceEngine(config.smart, this.store, safeLlmAdapter, this.privacy);
         this.injector = new PromptInjector(config, this.store, this.privacy, this.intelligence);
-        this.distiller = new AsyncDistiller(config.distill, this.store, llmAdapter, this.intelligence);
+        this.distiller = new AsyncDistiller(config.distill, this.store, safeLlmAdapter, this.intelligence, this.privacy);
     }
     get disposed() {
         return this._disposed;

@@ -496,6 +496,7 @@ ${WEBUI_STYLES}
       <p id="backupModalDesc" style="margin:0 0 10px;font-size:12.5px;color:var(--text-muted);">${t['backupModalDesc']}</p>
       <div class="backup-grid">
         <button type="button" class="btn btn-primary" id="exportJsonBtn">${t['exportJsonBtn']}</button>
+        <button type="button" class="btn" id="exportFullJsonBtn">${t['exportFullJsonBtn']}</button>
         <button type="button" class="btn" id="exportMdBtn">${t['exportMdBtn']}</button>
         <button type="button" class="btn" id="importJsonBtn">${t['importJsonBtn']}</button>
         <input id="importFileInput" type="file" accept=".json,application/json" style="display:none;" />

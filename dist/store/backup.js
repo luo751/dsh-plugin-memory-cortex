@@ -3,17 +3,25 @@ import { mergeTags } from '../metabolism.js';
 import { buildAutoSummary, isInternalDshDir, rowToRecord } from './schema.js';
 /** Export lossless `dsh-memory-cortex/v2` JSON backup (active + paused + workspaces + personas + links). */
 export function executeExportJson(ctx, workspaceId) {
-    const rawRows = workspaceId && workspaceId !== 'all'
+    const isGlobalOnly = workspaceId === 'global';
+    const isSpecificWs = Boolean(workspaceId && workspaceId !== 'all' && workspaceId !== 'global');
+    const rawRows = isGlobalOnly
         ? ctx.db
             .prepare(`SELECT * FROM memories
+           WHERE profile = ? AND status = 'active' AND scope = 'global'
+           ORDER BY updated_at DESC`)
+            .all(ctx.config.profile)
+        : isSpecificWs
+            ? ctx.db
+                .prepare(`SELECT * FROM memories
              WHERE profile = ? AND status = 'active' AND (scope = 'global' OR workspace_id = ?)
              ORDER BY updated_at DESC`)
-            .all(ctx.config.profile, workspaceId)
-        : ctx.db
-            .prepare(`SELECT * FROM memories
+                .all(ctx.config.profile, workspaceId)
+            : ctx.db
+                .prepare(`SELECT * FROM memories
              WHERE profile = ? AND status = 'active'
              ORDER BY updated_at DESC`)
-            .all(ctx.config.profile);
+                .all(ctx.config.profile);
     const rows = rawRows.map(rowToRecord);
     const idSet = new Set(rows.map(r => r.id));
     const personaRows = ctx.db

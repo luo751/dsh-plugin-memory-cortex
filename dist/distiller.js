@@ -229,13 +229,15 @@ export class AsyncDistiller {
     store;
     llmAdapter;
     intelligence;
+    privacy;
     activeTasks = new Set();
     disposed = false;
-    constructor(config, store, llmAdapter, intelligence) {
+    constructor(config, store, llmAdapter, intelligence, privacy) {
         this.config = config;
         this.store = store;
         this.llmAdapter = llmAdapter;
         this.intelligence = intelligence;
+        this.privacy = privacy;
     }
     get pendingCount() {
         return this.activeTasks.size;
@@ -521,9 +523,17 @@ export class AsyncDistiller {
                 ? '\nWrite title, content, and summary in concise Simplified Chinese.'
                 : '\nWrite title, content, and summary in concise English.';
             const sysPrompt = LLM_DISTILL_SYSTEM_PROMPT + langRule;
+            let safePrompt = prompt;
+            if (this.privacy) {
+                const san = this.privacy.sanitize(prompt, 'redact');
+                if (this.privacy.getPolicy().mode === 'reject' && san.totalRedactions > 0) {
+                    return [];
+                }
+                safePrompt = san.text;
+            }
             const raw = this.intelligence
-                ? await this.intelligence.invokeBoundedSmartJson(sysPrompt, prompt, Date.now(), 'distill')
-                : await this.llmAdapter.completeJson(sysPrompt, prompt, signal, 200);
+                ? await this.intelligence.invokeBoundedSmartJson(sysPrompt, safePrompt, Date.now(), 'distill')
+                : await this.llmAdapter.completeJson(sysPrompt, safePrompt, signal, 200);
             if (!raw)
                 return [];
             const jsonMatch = raw.match(/\[[\s\S]*\]/);

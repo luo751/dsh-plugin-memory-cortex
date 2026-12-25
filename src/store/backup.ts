@@ -21,15 +21,24 @@ export interface StoreBackupContext {
 
 /** Export lossless `dsh-memory-cortex/v2` JSON backup (active + paused + workspaces + personas + links). */
 export function executeExportJson(ctx: StoreBackupContext, workspaceId?: string): string {
-  const rawRows =
-    workspaceId && workspaceId !== 'all'
+  const isGlobalOnly = workspaceId === 'global'
+  const isSpecificWs = Boolean(workspaceId && workspaceId !== 'all' && workspaceId !== 'global')
+  const rawRows = isGlobalOnly
+    ? (ctx.db
+        .prepare(
+          `SELECT * FROM memories
+           WHERE profile = ? AND status = 'active' AND scope = 'global'
+           ORDER BY updated_at DESC`,
+        )
+        .all(ctx.config.profile) as unknown as RawMemoryRow[])
+    : isSpecificWs
       ? (ctx.db
           .prepare(
             `SELECT * FROM memories
              WHERE profile = ? AND status = 'active' AND (scope = 'global' OR workspace_id = ?)
              ORDER BY updated_at DESC`,
           )
-          .all(ctx.config.profile, workspaceId) as unknown as RawMemoryRow[])
+          .all(ctx.config.profile, workspaceId!) as unknown as RawMemoryRow[])
       : (ctx.db
           .prepare(
             `SELECT * FROM memories

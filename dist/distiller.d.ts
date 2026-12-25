@@ -1,5 +1,6 @@
 import type { DistillConfig } from './config.js';
 import type { IntelligenceEngine } from './intelligence.js';
+import type { PrivacyGuard } from './privacy.js';
 import type { MemoryStore } from './store.js';
 import type { DistillLlmAdapter, DistillResult, DistillTurnPayload } from './types.js';
 /** Build a concise one-line session summary locally (zero LLM tokens). */
@@ -21,9 +22,10 @@ export declare class AsyncDistiller {
     private readonly store;
     private readonly llmAdapter?;
     private readonly intelligence?;
+    private readonly privacy?;
     private readonly activeTasks;
     private disposed;
-    constructor(config: DistillConfig, store: MemoryStore, llmAdapter?: DistillLlmAdapter, intelligence?: IntelligenceEngine);
+    constructor(config: DistillConfig, store: MemoryStore, llmAdapter?: DistillLlmAdapter, intelligence?: IntelligenceEngine, privacy?: PrivacyGuard);
     get pendingCount(): number;
     markDisposed(): void;
     /** Wait for all in-flight background distillation jobs to settle. */

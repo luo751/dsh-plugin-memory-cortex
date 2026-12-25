@@ -1175,7 +1175,9 @@ export class MemoryWebUiServer {
 
       if (method === 'GET' && pathname === '/api/export') {
         const format = parsedUrl.searchParams.get('format') === 'md' ? 'md' : 'json'
-        const folderKey = this.resolveFolderKey(parsedUrl.searchParams.get('folder'))
+        const rawScope = (parsedUrl.searchParams.get('scope') ?? '').trim()
+        const rawFolder = (parsedUrl.searchParams.get('folder') ?? '').trim()
+        const folderKey = this.resolveFolderKey(rawFolder || undefined)
         const wsArg = folderKey === 'global' ? 'global' : folderKey
         if (format === 'md') {
           const md = this.service.exportMarkdown(wsArg, lang)
@@ -1187,10 +1189,17 @@ export class MemoryWebUiServer {
           res.end(md)
           return
         }
-        const json = this.service.exportJson()
+        const isFullExport =
+          rawScope === 'all' || rawFolder === 'all' || (!rawFolder && rawScope !== 'current')
+        const json = isFullExport
+          ? this.service.exportJson()
+          : this.service.exportJson(rawFolder === 'global' ? 'global' : wsArg)
+        const filename = isFullExport
+          ? 'memory-cortex-full-backup.json'
+          : 'memory-cortex-workspace-backup.json'
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
-          'Content-Disposition': 'attachment; filename="memory-cortex-backup.json"',
+          'Content-Disposition': `attachment; filename="${filename}"`,
           'Cache-Control': 'no-store',
         })
         res.end(json)
