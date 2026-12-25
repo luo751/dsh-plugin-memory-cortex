@@ -209,7 +209,7 @@ export class OpenAICompatibleEmbedder implements EmbeddingProvider {
   async embed(text: string, signal?: AbortSignal): Promise<Float32Array> {
     let outboundText = text
     if (this.privacy) {
-      const sanitized = this.privacy.sanitize(text, 'redact')
+      const sanitized = this.privacy.sanitizeForEgress(text)
       if (this.privacy.getPolicy().mode === 'reject' && sanitized.totalRedactions > 0) {
         return this.fallback.embedSync(sanitized.text)
       }

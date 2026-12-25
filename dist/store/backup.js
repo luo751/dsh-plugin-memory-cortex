@@ -21,12 +21,21 @@ export function executeExportJson(ctx, workspaceId) {
              WHERE profile = ? AND status = 'active'
              ORDER BY updated_at DESC`)
                 .all(ctx.config.profile);
-    const rows = rawRows.map(rowToRecord);
+    const rows = rawRows.map(rowToRecord).map(record => {
+        const title = ctx.privacy.sanitizeForEgress(record.title).text;
+        const content = ctx.privacy.sanitizeForEgress(record.content).text;
+        const summary = ctx.privacy.sanitizeForEgress(record.summary).text;
+        const pitfallTrigger = record.pitfallTrigger ? ctx.privacy.sanitizeForEgress(record.pitfallTrigger).text : null;
+        const pitfallFix = record.pitfallFix ? ctx.privacy.sanitizeForEgress(record.pitfallFix).text : null;
+        const tags = record.tags.map(tag => ctx.privacy.sanitizeForEgress(tag).text);
+        return { ...record, title, content, summary, pitfallTrigger, pitfallFix, tags };
+    });
     const idSet = new Set(rows.map(r => r.id));
     const personaRows = ctx.db
         .prepare('SELECT id, icon, name_zh, name_en, builtin, sort_order, created_at FROM personas WHERE builtin = 0 ORDER BY sort_order ASC, created_at ASC')
         .all();
-    const personas = personaRows.map(p => ({
+    const personaIds = new Set(rows.map(r => r.personaId));
+    const personas = personaRows.filter(p => personaIds.has(p.id)).map(p => ({
         id: p.id,
         icon: p.icon,
         nameZh: p.name_zh,

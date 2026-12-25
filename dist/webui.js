@@ -144,6 +144,10 @@ export class MemoryWebUiServer {
         if (this.server)
             return this.boundUrl;
         const host = this.config.webUi.host || '127.0.0.1';
+        const normalizedHost = host.toLowerCase().trim();
+        if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(normalizedHost)) {
+            throw new Error('Standalone Web UI must bind to a loopback host for local-only access.');
+        }
         const requestedPort = this.config.webUi.port;
         const server = createServer((req, res) => {
             void this.handleRequest(req, res);

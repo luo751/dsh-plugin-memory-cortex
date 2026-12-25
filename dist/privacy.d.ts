@@ -37,6 +37,8 @@ export declare class PrivacyGuard {
     inspect(text: string): readonly RedactionFinding[];
     /** Sanitize text according to configured policy ('redact' or 'reject'). */
     sanitize(text: string, modeOverride?: 'redact' | 'reject'): SanitizeResult;
+    /** Sanitize data leaving the process, even when local persistence protection is disabled. */
+    sanitizeForEgress(text: string): SanitizeResult;
     private runScan;
 }
 //# sourceMappingURL=privacy.d.ts.map

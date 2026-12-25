@@ -185,7 +185,7 @@ export class OpenAICompatibleEmbedder {
     async embed(text, signal) {
         let outboundText = text;
         if (this.privacy) {
-            const sanitized = this.privacy.sanitize(text, 'redact');
+            const sanitized = this.privacy.sanitizeForEgress(text);
             if (this.privacy.getPolicy().mode === 'reject' && sanitized.totalRedactions > 0) {
                 return this.fallback.embedSync(sanitized.text);
             }

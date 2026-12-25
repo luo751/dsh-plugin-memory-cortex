@@ -375,8 +375,8 @@ export class MemoryCortexService implements MemoryCortexApi {
           getActiveRoute: llmAdapter.getActiveRoute ? () => llmAdapter.getActiveRoute!() : undefined,
           getLastCallUsage: llmAdapter.getLastCallUsage ? () => llmAdapter.getLastCallUsage!() : undefined,
           completeJson: async (systemPrompt, userPrompt, signal, maxTokens) => {
-            const sysSan = this.privacy.sanitize(systemPrompt, 'redact')
-            const userSan = this.privacy.sanitize(userPrompt, 'redact')
+            const sysSan = this.privacy.sanitizeForEgress(systemPrompt)
+            const userSan = this.privacy.sanitizeForEgress(userPrompt)
             if (
               this.privacy.getPolicy().mode === 'reject' &&
               (sysSan.totalRedactions > 0 || userSan.totalRedactions > 0)

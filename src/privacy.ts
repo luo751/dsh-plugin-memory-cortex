@@ -183,6 +183,11 @@ export class PrivacyGuard {
     return result
   }
 
+  /** Sanitize data leaving the process, even when local persistence protection is disabled. */
+  sanitizeForEgress(text: string): SanitizeResult {
+    return this.runScan(text)
+  }
+
   private runScan(input: string): SanitizeResult {
     if (!input) {
       return { text: input, findings: [], totalRedactions: 0 }

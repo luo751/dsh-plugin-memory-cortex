@@ -205,8 +205,8 @@ export class IntelligenceEngine {
         let safeSys = systemPrompt;
         let safeUser = userSnippet;
         if (this.privacy) {
-            const sysSan = this.privacy.sanitize(systemPrompt, 'redact');
-            const userSan = this.privacy.sanitize(userSnippet, 'redact');
+            const sysSan = this.privacy.sanitizeForEgress(systemPrompt);
+            const userSan = this.privacy.sanitizeForEgress(userSnippet);
             if (this.privacy.getPolicy().mode === 'reject' && (sysSan.totalRedactions > 0 || userSan.totalRedactions > 0)) {
                 this.fallbackCount += 1;
                 return null;

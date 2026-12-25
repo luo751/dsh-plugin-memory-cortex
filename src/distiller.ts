@@ -577,7 +577,7 @@ export class AsyncDistiller {
 
       let safePrompt = prompt
       if (this.privacy) {
-        const san = this.privacy.sanitize(prompt, 'redact')
+        const san = this.privacy.sanitizeForEgress(prompt)
         if (this.privacy.getPolicy().mode === 'reject' && san.totalRedactions > 0) {
           return []
         }

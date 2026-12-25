@@ -53,7 +53,15 @@ export function executeExportJson(ctx: StoreBackupContext, workspaceId?: string)
           )
           .all(ctx.config.profile) as unknown as RawMemoryRow[])
 
-  const rows = rawRows.map(rowToRecord)
+  const rows = rawRows.map(rowToRecord).map(record => {
+    const title = ctx.privacy.sanitizeForEgress(record.title).text
+    const content = ctx.privacy.sanitizeForEgress(record.content).text
+    const summary = ctx.privacy.sanitizeForEgress(record.summary).text
+    const pitfallTrigger = record.pitfallTrigger ? ctx.privacy.sanitizeForEgress(record.pitfallTrigger).text : null
+    const pitfallFix = record.pitfallFix ? ctx.privacy.sanitizeForEgress(record.pitfallFix).text : null
+    const tags = record.tags.map(tag => ctx.privacy.sanitizeForEgress(tag).text)
+    return { ...record, title, content, summary, pitfallTrigger, pitfallFix, tags }
+  })
   const idSet = new Set(rows.map(r => r.id))
 
   const personaRows = ctx.db
@@ -69,7 +77,8 @@ export function executeExportJson(ctx: StoreBackupContext, workspaceId?: string)
     sort_order: number
     created_at: number
   }>
-  const personas = personaRows.map(p => ({
+  const personaIds = new Set(rows.map(r => r.personaId))
+  const personas = personaRows.filter(p => personaIds.has(p.id)).map(p => ({
     id: p.id,
     icon: p.icon,
     nameZh: p.name_zh,
