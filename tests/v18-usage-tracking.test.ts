@@ -6,16 +6,27 @@ import { describe, it } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import memoryCortex, { resolveConfig } from '../src/index.js'
 
-describe('v1.8.0 LLM Token & Model Usage Tracking', () => {
-  it('tracks exact streaming usage, falls back to estimates when omitted, and exposes /api/usage + reset', async () => {
+describe('v1.8.0 - v1.9.0 LLM Token Usage & Selectable Model Routing', () => {
+  it('tracks exact streaming usage, discovers models across DSH APIs, routes to selected model, and resets cleanly', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cortex-v18-usage-'))
     const ctx = new Context()
     let emitUsage = true
+    const seenStreamRoutes: Array<{ provider: string; model: string }> = []
     let fork: ReturnType<Context['plugin']> | null = null
 
     try {
       ctx.provide('llm', {
-        async *stream() {
+        async listProviders() {
+          return [{ id: 'deepseek' }, { id: 'openai' }, { id: 'broken-provider' }]
+        },
+        async listModels(provider?: string) {
+          if (provider === 'broken-provider') throw new Error('provider offline')
+          if (provider === 'deepseek') return [{ id: 'deepseek-chat', label: 'DeepSeek Chat' }, 'deepseek-reasoner']
+          if (provider === 'openai') return [{ id: 'gpt-4o-mini', name: 'GPT-4o mini' }]
+          return []
+        },
+        async *stream(opts: { provider: string; model: string }) {
+          seenStreamRoutes.push({ provider: opts.provider, model: opts.model })
           yield {
             type: 'text-delta',
             text: JSON.stringify([
@@ -38,7 +49,7 @@ describe('v1.8.0 LLM Token & Model Usage Tracking', () => {
         },
       })
       ctx.provide('agentDefaultModel', {
-        current: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+        currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
       } as never)
 
       fork = ctx.plugin(
@@ -64,7 +75,19 @@ describe('v1.8.0 LLM Token & Model Usage Tracking', () => {
       assert.equal(svc.getLlmUsage().totalCalls, 0)
       assert.equal(svc.getLlmUsage().totalTokens, 0)
 
-      // 2. Smart mode with exact streaming usage metadata
+      // 2. Discover models cleanly even when one provider throws
+      const modelsRes = (await (await fetch(`${base}/api/models?refresh=1`)).json()) as {
+        models: Array<{ provider: string; model: string }>
+        selectedModel: unknown
+        activeModel: { provider: string; model: string }
+      }
+      assert.ok(modelsRes.models.some(m => m.provider === 'deepseek' && m.model === 'deepseek-chat'))
+      assert.ok(modelsRes.models.some(m => m.provider === 'deepseek' && m.model === 'deepseek-reasoner'))
+      assert.ok(modelsRes.models.some(m => m.provider === 'openai' && m.model === 'gpt-4o-mini'))
+      assert.equal(modelsRes.selectedModel, null)
+      assert.equal(modelsRes.activeModel.model, 'deepseek-chat')
+
+      // 3. Smart mode with exact streaming usage metadata (follows default deepseek-chat)
       svc.setEngineMode('smart')
       await svc.distillTurn({
         workspaceId: svc.workspaceId,
@@ -83,7 +106,16 @@ describe('v1.8.0 LLM Token & Model Usage Tracking', () => {
       assert.equal(exactUsage.recent[0]?.model, 'deepseek-chat')
       assert.equal(exactUsage.byModel.length, 1)
 
-      // 3. Smart mode when stream omits usage -> calibrated estimate fallback
+      // 4. Select a specific model via POST /api/smart-model -> routes next smart call to gpt-4o-mini
+      const pickRes = await fetch(`${base}/api/smart-model`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'openai', model: 'gpt-4o-mini' }),
+      })
+      assert.equal(pickRes.status, 200)
+      assert.deepEqual(svc.getSmartModel(), { provider: 'openai', model: 'gpt-4o-mini' })
+
+      // 5. Smart mode when stream omits usage -> calibrated estimate fallback on chosen model
       emitUsage = false
       await svc.distillTurn({
         workspaceId: svc.workspaceId,
@@ -92,17 +124,30 @@ describe('v1.8.0 LLM Token & Model Usage Tracking', () => {
         assistantText: '好的，已记下日志保留策略。',
       })
 
+      assert.deepEqual(seenStreamRoutes[1], { provider: 'openai', model: 'gpt-4o-mini' })
       const afterEst = svc.getLlmUsage()
       assert.equal(afterEst.totalCalls, 2)
       assert.ok(afterEst.totalTokens > 165)
       assert.equal(afterEst.recent[0]?.estimated, true)
+      assert.equal(afterEst.recent[0]?.model, 'gpt-4o-mini')
+      assert.equal(afterEst.byModel.length, 2)
 
-      // 4. Verify Web UI overview summary + /api/usage + /api/usage/reset
+      // Reset model selection back to follow active chat
+      await fetch(`${base}/api/smart-model`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: '', model: '' }),
+      })
+      assert.equal(svc.getSmartModel(), null)
+
+      // 6. Verify Web UI overview summary + /api/usage + /api/usage/reset
       const ov = (await (await fetch(`${base}/api/overview`)).json()) as {
         usage: { totalCalls: number; totalTokens: number; lastModel: string }
+        availableModels: Array<{ provider: string; model: string }>
       }
       assert.equal(ov.usage.totalCalls, 2)
-      assert.equal(ov.usage.lastModel, 'deepseek-chat')
+      assert.equal(ov.usage.lastModel, 'gpt-4o-mini')
+      assert.ok(ov.availableModels.length >= 3)
 
       const usageApi = (await (await fetch(`${base}/api/usage`)).json()) as {
         totalCalls: number

@@ -470,6 +470,7 @@ export class MemoryWebUiServer {
                 totalInputTokens: usageFull.totalInputTokens,
                 totalOutputTokens: usageFull.totalOutputTokens,
                 lastModel,
+                selectedModel: usageFull.selectedModel,
                 currentModel: usageFull.currentModel,
             },
             uiLanguage: this.service.getUiLanguage(),
@@ -514,11 +515,15 @@ export class MemoryWebUiServer {
                 return;
             }
             if (method === 'GET' && pathname === '/api/overview') {
-                await this.service.syncHostSessions();
+                const [, models] = await Promise.all([
+                    this.service.syncHostSessions(),
+                    this.service.listAvailableModels(false),
+                ]);
                 const folderKey = this.resolveFolderKey(parsedUrl.searchParams.get('folder'));
                 const sessionParam = (parsedUrl.searchParams.get('session') ?? '').trim() || null;
                 const onlyThisChat = parsedUrl.searchParams.get('onlyThisChat') === '1';
-                sendJson(res, 200, this.buildOverview(folderKey, lang, sessionParam, onlyThisChat));
+                const ov = this.buildOverview(folderKey, lang, sessionParam, onlyThisChat);
+                sendJson(res, 200, { ...ov, availableModels: models });
                 return;
             }
             const sessionMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
@@ -564,6 +569,7 @@ export class MemoryWebUiServer {
             }
             if (method === 'GET' && pathname === '/api/templates') {
                 const allActive = this.service.list({ status: 'active', includePaused: true, scope: 'all', limit: 500 });
+                const ruleCandidates = allActive.filter(r => r.tier === 'L0' || r.category === 'rule' || r.category === 'preference');
                 const appliedTags = new Set();
                 for (const rec of allActive) {
                     for (const tag of rec.tags) {
@@ -574,7 +580,7 @@ export class MemoryWebUiServer {
                 sendJson(res, 200, {
                     templates: RULE_TEMPLATES.map(tpl => {
                         const isApplied = appliedTags.has(tpl.id) ||
-                            allActive.some(rec => computeDuplicateSimilarity(`${rec.title}\n${rec.content}`, `${tpl.titleZh}\n${tpl.contentZh}`, null, null) >= 0.75 ||
+                            ruleCandidates.some(rec => computeDuplicateSimilarity(`${rec.title}\n${rec.content}`, `${tpl.titleZh}\n${tpl.contentZh}`, null, null) >= 0.75 ||
                                 computeDuplicateSimilarity(`${rec.title}\n${rec.content}`, `${tpl.titleEn}\n${tpl.contentEn}`, null, null) >= 0.75);
                         return {
                             id: tpl.id,
@@ -597,11 +603,11 @@ export class MemoryWebUiServer {
                     return;
                 }
                 const tplTag = `tpl:${tpl.id}`;
-                const existing = this.service
-                    .list({ status: 'active', includePaused: true, scope: 'all', limit: 500 })
-                    .find(r => r.tags.includes(tplTag) ||
-                    computeDuplicateSimilarity(`${r.title}\n${r.content}`, `${tpl.titleZh}\n${tpl.contentZh}`, null, null) >= 0.75 ||
-                    computeDuplicateSimilarity(`${r.title}\n${r.content}`, `${tpl.titleEn}\n${tpl.contentEn}`, null, null) >= 0.75);
+                const allActive = this.service.list({ status: 'active', includePaused: true, scope: 'all', limit: 500 });
+                const existing = allActive.find(r => r.tags.includes(tplTag) ||
+                    ((r.tier === 'L0' || r.category === 'rule' || r.category === 'preference') &&
+                        (computeDuplicateSimilarity(`${r.title}\n${r.content}`, `${tpl.titleZh}\n${tpl.contentZh}`, null, null) >= 0.75 ||
+                            computeDuplicateSimilarity(`${r.title}\n${r.content}`, `${tpl.titleEn}\n${tpl.contentEn}`, null, null) >= 0.75)));
                 if (existing) {
                     sendJson(res, 200, {
                         alreadyApplied: true,
@@ -643,7 +649,39 @@ export class MemoryWebUiServer {
                 return;
             }
             if (method === 'GET' && pathname === '/api/usage') {
-                sendJson(res, 200, this.service.getLlmUsage(40));
+                const [models, usage] = await Promise.all([
+                    this.service.listAvailableModels(false),
+                    Promise.resolve(this.service.getLlmUsage(40)),
+                ]);
+                sendJson(res, 200, { ...usage, availableModels: models });
+                return;
+            }
+            if (method === 'GET' && pathname === '/api/models') {
+                const force = parsedUrl.searchParams.get('refresh') === '1';
+                const models = await this.service.listAvailableModels(force);
+                const usage = this.service.getLlmUsage(1);
+                sendJson(res, 200, {
+                    models,
+                    selectedModel: usage.selectedModel,
+                    activeModel: usage.currentModel,
+                });
+                return;
+            }
+            if (method === 'POST' && pathname === '/api/smart-model') {
+                const body = await readJsonBody(req);
+                const provider = typeof body['provider'] === 'string' ? body['provider'].trim() : '';
+                const model = typeof body['model'] === 'string' ? body['model'].trim() : '';
+                const next = provider && model ? this.service.setSmartModel({ provider, model }) : this.service.setSmartModel(null);
+                sendJson(res, 200, {
+                    selectedModel: next,
+                    message: next
+                        ? lang === 'en'
+                            ? `Model set to: ${next.model}`
+                            : `已切换整理模型：${next.model}`
+                        : lang === 'en'
+                            ? 'Set to follow active chat model.'
+                            : '已设为跟随当前对话模型。',
+                });
                 return;
             }
             if (method === 'POST' && pathname === '/api/usage/reset') {

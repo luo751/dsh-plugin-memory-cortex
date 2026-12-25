@@ -14,6 +14,7 @@ import { createMemoryTools } from './tools.js'
 import type {
   ActivityKind,
   ActivityLogEntry,
+  AvailableModelInfo,
   ChatSessionInfo,
   DistillLlmAdapter,
   DistillResult,
@@ -91,9 +92,128 @@ interface ObservedModelRoute {
   readonly model: string
 }
 
+function readDefaultModelRoute(ctx: Context): ObservedModelRoute | null {
+  try {
+    const dm = (ctx as unknown as { get?(k: string): unknown }).get?.('agentDefaultModel') as
+      | {
+          currentSelection?(): { provider?: string; model?: string } | undefined
+          current?(): { provider?: string; model?: string } | undefined
+          provider?: string
+          model?: string
+        }
+      | undefined
+    const cur =
+      typeof dm?.currentSelection === 'function'
+        ? dm.currentSelection()
+        : typeof dm?.current === 'function'
+          ? dm.current()
+          : dm
+    if (cur?.provider && cur?.model) {
+      return { provider: String(cur.provider).trim(), model: String(cur.model).trim() }
+    }
+  } catch {
+    // Ignore incompatible host service shapes
+  }
+  return null
+}
+
+async function discoverHostModels(
+  ctx: Context,
+  observedRoutes: ReadonlyMap<string, ObservedModelRoute>,
+  selectedModel: ObservedModelRoute | null,
+  usedModels: readonly ObservedModelRoute[],
+): Promise<AvailableModelInfo[]> {
+  const map = new Map<string, AvailableModelInfo>()
+  const add = (provider: unknown, model: unknown, label?: unknown): void => {
+    const p = typeof provider === 'string' ? provider.trim() : ''
+    const m = typeof model === 'string' ? model.trim() : ''
+    if (!p || !m) return
+    const key = `${p}::${m}`
+    if (!map.has(key)) {
+      const lbl = typeof label === 'string' && label.trim() ? label.trim() : undefined
+      map.set(key, { provider: p, model: m, ...(lbl ? { label: lbl } : {}) })
+    }
+  }
+
+  if (selectedModel) add(selectedModel.provider, selectedModel.model)
+  const dm = readDefaultModelRoute(ctx)
+  if (dm) add(dm.provider, dm.model)
+  for (const r of observedRoutes.values()) add(r.provider, r.model)
+  for (const u of usedModels) add(u.provider, u.model)
+
+  const llm = ctx.get('llm')
+  if (llm) {
+    const providerIds = new Set<string>()
+    const collectProviders = async (fn: (() => unknown) | undefined): Promise<void> => {
+      if (typeof fn !== 'function') return
+      try {
+        const res = await Promise.resolve(fn.call(llm))
+        if (!Array.isArray(res)) return
+        for (const item of res) {
+          if (typeof item === 'string' && item.trim()) {
+            providerIds.add(item.trim())
+          } else if (item && typeof item === 'object') {
+            const obj = item as { id?: unknown; name?: unknown; provider?: unknown; models?: unknown }
+            const pid =
+              typeof obj.id === 'string'
+                ? obj.id.trim()
+                : typeof obj.provider === 'string'
+                  ? obj.provider.trim()
+                  : typeof obj.name === 'string'
+                    ? obj.name.trim()
+                    : ''
+            if (pid) {
+              providerIds.add(pid)
+              if (Array.isArray(obj.models)) {
+                for (const mod of obj.models) {
+                  if (typeof mod === 'string') add(pid, mod)
+                  else if (mod && typeof mod === 'object') {
+                    const mo = mod as { id?: unknown; model?: unknown; name?: unknown; label?: unknown }
+                    add(pid, mo.id ?? mo.model, mo.label ?? mo.name)
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Provider enumeration failure must never break UI
+      }
+    }
+
+    await collectProviders(llm.listProviders)
+    await collectProviders(llm.listConfigurableProviders)
+
+    if (typeof llm.listModels === 'function') {
+      const targets = providerIds.size > 0 ? [...providerIds].slice(0, 12) : [undefined]
+      await Promise.all(
+        targets.map(async (pid) => {
+          try {
+            const res = await Promise.resolve(llm.listModels!(pid))
+            if (!Array.isArray(res)) return
+            for (const item of res) {
+              if (typeof item === 'string') {
+                if (pid) add(pid, item)
+              } else if (item && typeof item === 'object') {
+                const mo = item as { provider?: unknown; id?: unknown; model?: unknown; name?: unknown; label?: unknown }
+                add(mo.provider ?? pid ?? 'host', mo.id ?? mo.model, mo.label ?? mo.name)
+              }
+            }
+          } catch {
+            // Isolate individual provider listModels failures
+          }
+        }),
+      )
+    }
+  }
+
+  return [...map.values()].slice(0, 80)
+}
+
 function createLlmDistillAdapter(
   ctx: Context,
   getRoute: () => ObservedModelRoute | null,
+  getSelectedModel: () => ObservedModelRoute | null,
 ): DistillLlmAdapter {
   let lastUsage: {
     provider: string
@@ -104,16 +224,11 @@ function createLlmDistillAdapter(
   } | null = null
 
   const resolveRoute = (): ObservedModelRoute | null => {
+    const selected = getSelectedModel()
+    if (selected) return selected
     const observed = getRoute()
     if (observed) return observed
-    const defaultModel = (ctx as unknown as { get?(k: string): unknown }).get?.('agentDefaultModel') as
-      | { current?(): { provider?: string; model?: string } | undefined; provider?: string; model?: string }
-      | undefined
-    const cur = typeof defaultModel?.current === 'function' ? defaultModel.current() : defaultModel
-    if (cur?.provider && cur?.model) {
-      return { provider: cur.provider, model: cur.model }
-    }
-    return null
+    return readDefaultModelRoute(ctx)
   }
 
   return {
@@ -235,6 +350,9 @@ export class MemoryCortexService implements MemoryCortexApi {
   private _webUiUrl: string | null = null
   private hostSessionSyncer: (() => Promise<number>) | null = null
   private lastSessionSyncAt = 0
+  private hostModelDiscoverer: (() => Promise<AvailableModelInfo[]>) | null = null
+  private cachedModels: AvailableModelInfo[] = []
+  private lastModelSyncAt = 0
 
   constructor(config: Config, llmAdapter?: DistillLlmAdapter) {
     this.config = config
@@ -375,6 +493,47 @@ export class MemoryCortexService implements MemoryCortexApi {
 
   resetLlmUsage(): void {
     this.store.resetLlmUsage()
+  }
+
+  getSmartModel(): { provider: string; model: string } | null {
+    return this.store.getSmartModel()
+  }
+
+  setSmartModel(
+    model: { provider: string; model: string } | null,
+  ): { provider: string; model: string } | null {
+    this.lastModelSyncAt = 0
+    return this.store.setSmartModel(model)
+  }
+
+  setHostModelDiscoverer(discoverer: (() => Promise<AvailableModelInfo[]>) | null): void {
+    this.hostModelDiscoverer = discoverer
+  }
+
+  async listAvailableModels(force = false): Promise<AvailableModelInfo[]> {
+    const now = Date.now()
+    if (!force && this.cachedModels.length > 0 && now - this.lastModelSyncAt < 15000) {
+      return this.cachedModels
+    }
+    if (!this.hostModelDiscoverer) {
+      const selected = this.getSmartModel()
+      const active = this.llmAdapter?.getActiveRoute?.() ?? null
+      const fallback: AvailableModelInfo[] = []
+      if (selected) fallback.push(selected)
+      if (active && (!selected || selected.provider !== active.provider || selected.model !== active.model)) {
+        fallback.push(active)
+      }
+      return fallback
+    }
+    try {
+      const timeoutPromise = new Promise<AvailableModelInfo[]>(resolve => setTimeout(() => resolve(this.cachedModels), 800))
+      const found = await Promise.race([this.hostModelDiscoverer(), timeoutPromise])
+      this.cachedModels = found
+      this.lastModelSyncAt = now
+      return found
+    } catch {
+      return this.cachedModels
+    }
   }
 
   getUiLanguage(): UiLanguage {
@@ -754,22 +913,52 @@ export class MemoryCortexService implements MemoryCortexApi {
 export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<void> {
   const config = resolveConfig(rawConfig)
   let lastModelRoute: ObservedModelRoute | null = null
+  const observedRoutes = new Map<string, ObservedModelRoute>()
   const captureModelRoute = (agent: unknown): void => {
     try {
       if (!agent || typeof agent !== 'object') return
       const a = agent as {
-        model?: { current?(): { provider?: string; model?: string } | undefined }
+        model?: {
+          currentSelection?(): { provider?: string; model?: string } | undefined
+          current?(): { provider?: string; model?: string } | undefined
+        }
         options?: { provider?: string; model?: string }
       }
-      const sel = typeof a.model?.current === 'function' ? a.model.current() : a.options
+      const sel =
+        typeof a.model?.currentSelection === 'function'
+          ? a.model.currentSelection()
+          : typeof a.model?.current === 'function'
+            ? a.model.current()
+            : a.options
       if (sel?.provider && sel?.model) {
-        lastModelRoute = { provider: sel.provider, model: sel.model }
+        const route = { provider: String(sel.provider).trim(), model: String(sel.model).trim() }
+        lastModelRoute = route
+        observedRoutes.set(`${route.provider}::${route.model}`, route)
+        if (observedRoutes.size > 30) {
+          const oldest = observedRoutes.keys().next().value
+          if (oldest) observedRoutes.delete(oldest)
+        }
       }
     } catch {
       // ignore
     }
   }
-  const service = new MemoryCortexService(config, createLlmDistillAdapter(ctx, () => lastModelRoute))
+  const service: MemoryCortexService = new MemoryCortexService(
+    config,
+    createLlmDistillAdapter(
+      ctx,
+      () => lastModelRoute,
+      (): ObservedModelRoute | null => service.getSmartModel(),
+    ),
+  )
+  service.setHostModelDiscoverer(() =>
+    discoverHostModels(
+      ctx,
+      observedRoutes,
+      service.getSmartModel(),
+      service.getLlmUsage(1).byModel.map(m => ({ provider: m.provider, model: m.model })),
+    ),
+  )
 
   // 1. Provide `ctx.memoryCortex` service (Cordis reverses on dispose)
   ctx.provide('memoryCortex', service)

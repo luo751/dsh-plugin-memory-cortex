@@ -32,18 +32,126 @@ function extractMessageText(message) {
         .map(block => block.text)
         .join('\n');
 }
-function createLlmDistillAdapter(ctx, getRoute) {
+function readDefaultModelRoute(ctx) {
+    try {
+        const dm = ctx.get?.('agentDefaultModel');
+        const cur = typeof dm?.currentSelection === 'function'
+            ? dm.currentSelection()
+            : typeof dm?.current === 'function'
+                ? dm.current()
+                : dm;
+        if (cur?.provider && cur?.model) {
+            return { provider: String(cur.provider).trim(), model: String(cur.model).trim() };
+        }
+    }
+    catch {
+        // Ignore incompatible host service shapes
+    }
+    return null;
+}
+async function discoverHostModels(ctx, observedRoutes, selectedModel, usedModels) {
+    const map = new Map();
+    const add = (provider, model, label) => {
+        const p = typeof provider === 'string' ? provider.trim() : '';
+        const m = typeof model === 'string' ? model.trim() : '';
+        if (!p || !m)
+            return;
+        const key = `${p}::${m}`;
+        if (!map.has(key)) {
+            const lbl = typeof label === 'string' && label.trim() ? label.trim() : undefined;
+            map.set(key, { provider: p, model: m, ...(lbl ? { label: lbl } : {}) });
+        }
+    };
+    if (selectedModel)
+        add(selectedModel.provider, selectedModel.model);
+    const dm = readDefaultModelRoute(ctx);
+    if (dm)
+        add(dm.provider, dm.model);
+    for (const r of observedRoutes.values())
+        add(r.provider, r.model);
+    for (const u of usedModels)
+        add(u.provider, u.model);
+    const llm = ctx.get('llm');
+    if (llm) {
+        const providerIds = new Set();
+        const collectProviders = async (fn) => {
+            if (typeof fn !== 'function')
+                return;
+            try {
+                const res = await Promise.resolve(fn.call(llm));
+                if (!Array.isArray(res))
+                    return;
+                for (const item of res) {
+                    if (typeof item === 'string' && item.trim()) {
+                        providerIds.add(item.trim());
+                    }
+                    else if (item && typeof item === 'object') {
+                        const obj = item;
+                        const pid = typeof obj.id === 'string'
+                            ? obj.id.trim()
+                            : typeof obj.provider === 'string'
+                                ? obj.provider.trim()
+                                : typeof obj.name === 'string'
+                                    ? obj.name.trim()
+                                    : '';
+                        if (pid) {
+                            providerIds.add(pid);
+                            if (Array.isArray(obj.models)) {
+                                for (const mod of obj.models) {
+                                    if (typeof mod === 'string')
+                                        add(pid, mod);
+                                    else if (mod && typeof mod === 'object') {
+                                        const mo = mod;
+                                        add(pid, mo.id ?? mo.model, mo.label ?? mo.name);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch {
+                // Provider enumeration failure must never break UI
+            }
+        };
+        await collectProviders(llm.listProviders);
+        await collectProviders(llm.listConfigurableProviders);
+        if (typeof llm.listModels === 'function') {
+            const targets = providerIds.size > 0 ? [...providerIds].slice(0, 12) : [undefined];
+            await Promise.all(targets.map(async (pid) => {
+                try {
+                    const res = await Promise.resolve(llm.listModels(pid));
+                    if (!Array.isArray(res))
+                        return;
+                    for (const item of res) {
+                        if (typeof item === 'string') {
+                            if (pid)
+                                add(pid, item);
+                        }
+                        else if (item && typeof item === 'object') {
+                            const mo = item;
+                            add(mo.provider ?? pid ?? 'host', mo.id ?? mo.model, mo.label ?? mo.name);
+                        }
+                    }
+                }
+                catch {
+                    // Isolate individual provider listModels failures
+                }
+            }));
+        }
+    }
+    return [...map.values()].slice(0, 80);
+}
+function createLlmDistillAdapter(ctx, getRoute, getSelectedModel) {
     let lastUsage = null;
     const resolveRoute = () => {
+        const selected = getSelectedModel();
+        if (selected)
+            return selected;
         const observed = getRoute();
         if (observed)
             return observed;
-        const defaultModel = ctx.get?.('agentDefaultModel');
-        const cur = typeof defaultModel?.current === 'function' ? defaultModel.current() : defaultModel;
-        if (cur?.provider && cur?.model) {
-            return { provider: cur.provider, model: cur.model };
-        }
-        return null;
+        return readDefaultModelRoute(ctx);
     };
     return {
         getActiveRoute() {
@@ -157,6 +265,9 @@ export class MemoryCortexService {
     _webUiUrl = null;
     hostSessionSyncer = null;
     lastSessionSyncAt = 0;
+    hostModelDiscoverer = null;
+    cachedModels = [];
+    lastModelSyncAt = 0;
     constructor(config, llmAdapter) {
         this.config = config;
         this.profile = config.profile;
@@ -270,6 +381,43 @@ export class MemoryCortexService {
     }
     resetLlmUsage() {
         this.store.resetLlmUsage();
+    }
+    getSmartModel() {
+        return this.store.getSmartModel();
+    }
+    setSmartModel(model) {
+        this.lastModelSyncAt = 0;
+        return this.store.setSmartModel(model);
+    }
+    setHostModelDiscoverer(discoverer) {
+        this.hostModelDiscoverer = discoverer;
+    }
+    async listAvailableModels(force = false) {
+        const now = Date.now();
+        if (!force && this.cachedModels.length > 0 && now - this.lastModelSyncAt < 15000) {
+            return this.cachedModels;
+        }
+        if (!this.hostModelDiscoverer) {
+            const selected = this.getSmartModel();
+            const active = this.llmAdapter?.getActiveRoute?.() ?? null;
+            const fallback = [];
+            if (selected)
+                fallback.push(selected);
+            if (active && (!selected || selected.provider !== active.provider || selected.model !== active.model)) {
+                fallback.push(active);
+            }
+            return fallback;
+        }
+        try {
+            const timeoutPromise = new Promise(resolve => setTimeout(() => resolve(this.cachedModels), 800));
+            const found = await Promise.race([this.hostModelDiscoverer(), timeoutPromise]);
+            this.cachedModels = found;
+            this.lastModelSyncAt = now;
+            return found;
+        }
+        catch {
+            return this.cachedModels;
+        }
     }
     getUiLanguage() {
         return this.store.getUiLanguage();
@@ -561,21 +709,34 @@ export class MemoryCortexService {
 export async function apply(ctx, rawConfig) {
     const config = resolveConfig(rawConfig);
     let lastModelRoute = null;
+    const observedRoutes = new Map();
     const captureModelRoute = (agent) => {
         try {
             if (!agent || typeof agent !== 'object')
                 return;
             const a = agent;
-            const sel = typeof a.model?.current === 'function' ? a.model.current() : a.options;
+            const sel = typeof a.model?.currentSelection === 'function'
+                ? a.model.currentSelection()
+                : typeof a.model?.current === 'function'
+                    ? a.model.current()
+                    : a.options;
             if (sel?.provider && sel?.model) {
-                lastModelRoute = { provider: sel.provider, model: sel.model };
+                const route = { provider: String(sel.provider).trim(), model: String(sel.model).trim() };
+                lastModelRoute = route;
+                observedRoutes.set(`${route.provider}::${route.model}`, route);
+                if (observedRoutes.size > 30) {
+                    const oldest = observedRoutes.keys().next().value;
+                    if (oldest)
+                        observedRoutes.delete(oldest);
+                }
             }
         }
         catch {
             // ignore
         }
     };
-    const service = new MemoryCortexService(config, createLlmDistillAdapter(ctx, () => lastModelRoute));
+    const service = new MemoryCortexService(config, createLlmDistillAdapter(ctx, () => lastModelRoute, () => service.getSmartModel()));
+    service.setHostModelDiscoverer(() => discoverHostModels(ctx, observedRoutes, service.getSmartModel(), service.getLlmUsage(1).byModel.map(m => ({ provider: m.provider, model: m.model }))));
     // 1. Provide `ctx.memoryCortex` service (Cordis reverses on dispose)
     ctx.provide('memoryCortex', service);
     // 2. Register reversible service lifecycle cleanup (LIFO teardown: stop timer -> drain async tasks -> close SQLite)

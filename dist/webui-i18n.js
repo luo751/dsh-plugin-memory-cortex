@@ -263,6 +263,11 @@ export const WEBUI_I18N = {
         usageEstimatedTag: '估算',
         usageExactTag: '实测',
         toastUsageReset: '已清空用量记录',
+        smartModelLabel: '整理模型',
+        smartModelFollow: '跟随当前对话',
+        smartModelSelectTitle: '选择智能整理使用的模型',
+        toastSmartModelUpdated: '已更新整理模型',
+        toastSmartModelFollow: '已设为跟随当前对话模型',
     },
     en: {
         pageTitle: 'Memory',
@@ -524,6 +529,11 @@ export const WEBUI_I18N = {
         usageEstimatedTag: 'Est.',
         usageExactTag: 'Exact',
         toastUsageReset: 'Usage history cleared',
+        smartModelLabel: 'Model',
+        smartModelFollow: 'Follow active chat',
+        smartModelSelectTitle: 'Choose model for Smart mode',
+        toastSmartModelUpdated: 'Model updated',
+        toastSmartModelFollow: 'Set to follow active chat model',
     },
 };
 //# sourceMappingURL=webui-i18n.js.map

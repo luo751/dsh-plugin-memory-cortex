@@ -108,6 +108,7 @@ export class MemoryStore {
     cachedUiLanguage;
     cachedReviewBeforeSave;
     cachedMasterEnabled;
+    cachedSmartModel = null;
     constructor(config, privacy, embedder) {
         this.config = config;
         this.privacy = privacy;
@@ -366,6 +367,8 @@ export class MemoryStore {
         this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_memories_persona
         ON memories (profile, status, persona_id, tier);
+      CREATE INDEX IF NOT EXISTS idx_memories_dedup
+        ON memories (profile, status, persona_id, session_only, updated_at DESC);
     `);
         // Seed built-in Focus Modes idempotently
         const now = Date.now();
@@ -418,6 +421,34 @@ export class MemoryStore {
         if (typeof master === 'boolean') {
             this.cachedMasterEnabled = master;
         }
+        const smartModel = this.getSetting('smart_model');
+        if (smartModel &&
+            typeof smartModel.provider === 'string' &&
+            smartModel.provider.trim() &&
+            typeof smartModel.model === 'string' &&
+            smartModel.model.trim()) {
+            this.cachedSmartModel = {
+                provider: smartModel.provider.trim(),
+                model: smartModel.model.trim(),
+            };
+        }
+    }
+    getSmartModel() {
+        return this.cachedSmartModel ? { ...this.cachedSmartModel } : null;
+    }
+    setSmartModel(selection) {
+        const clean = selection && selection.provider.trim() && selection.model.trim()
+            ? { provider: selection.provider.trim(), model: selection.model.trim() }
+            : null;
+        this.cachedSmartModel = clean;
+        this.setSetting('smart_model', clean);
+        this.logActivity({
+            kind: 'updated',
+            title: clean ? clean.model : '跟随当前对话',
+            detailZh: clean ? `切换整理模型：${clean.model}` : '整理模型已设为跟随当前对话',
+            detailEn: clean ? `Model set to: ${clean.model}` : 'Model set to follow active chat',
+        });
+        return clean ? { ...clean } : null;
     }
     getMasterEnabled() {
         return this.cachedMasterEnabled;
@@ -552,6 +583,7 @@ export class MemoryStore {
             totalInputTokens: Number(totals.totalInputTokens ?? 0),
             totalOutputTokens: Number(totals.totalOutputTokens ?? 0),
             totalTokens: Number(totals.totalTokens ?? 0),
+            selectedModel: this.getSmartModel(),
             currentModel: currentModel ? { provider: currentModel.provider, model: currentModel.model } : null,
             byModel,
             recent,
@@ -1420,12 +1452,13 @@ export class MemoryStore {
                 rowsById.set(row.id, row);
         }
         // Add bounded scoped pool so pure cross-language semantic queries (Arm 4) can still recall
+        const semanticLimit = candidateIds.size >= limit * 2 ? 80 : 300;
         const statusClause = includeHistory ? "status != 'trashed'" : "status = 'active'";
         const semanticPool = this.db
             .prepare(`SELECT * FROM memories
          WHERE profile = ? AND ${statusClause} AND (scope = 'global' OR workspace_id = ?)
-         ORDER BY updated_at DESC LIMIT 300`)
-            .all(profile, workspaceId);
+         ORDER BY updated_at DESC LIMIT ?`)
+            .all(profile, workspaceId, semanticLimit);
         for (const row of semanticPool) {
             if (!rowsById.has(row.id))
                 rowsById.set(row.id, row);

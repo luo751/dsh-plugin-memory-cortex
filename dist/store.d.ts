@@ -14,6 +14,7 @@ export declare class MemoryStore {
     private cachedUiLanguage;
     private cachedReviewBeforeSave;
     private cachedMasterEnabled;
+    private cachedSmartModel;
     constructor(config: Config, privacy: PrivacyGuard, embedder: EmbeddingProvider);
     get isClosed(): boolean;
     private assertOpen;
@@ -21,6 +22,17 @@ export declare class MemoryStore {
     /** Idempotently migrate legacy v1 databases without data loss. */
     private migrateSchema;
     private loadCachedSettings;
+    getSmartModel(): {
+        provider: string;
+        model: string;
+    } | null;
+    setSmartModel(selection: {
+        provider: string;
+        model: string;
+    } | null): {
+        provider: string;
+        model: string;
+    } | null;
     getMasterEnabled(): boolean;
     setMasterEnabled(enabled: boolean): boolean;
     logActivity(entry: {

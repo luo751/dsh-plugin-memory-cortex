@@ -100,6 +100,18 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
     }
 
     * { box-sizing: border-box; }
+    html {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(128, 128, 128, 0.35) transparent;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(128, 128, 128, 0.32);
+      border-radius: 999px;
+    }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.5); }
+    ::-webkit-scrollbar-button { display: none; }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
@@ -993,6 +1005,26 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       transition: background 120ms ease, color 120ms ease;
     }
     .usage-link:hover { background: var(--surface-soft); color: var(--text); }
+    .mini-select {
+      height: 24px;
+      max-width: 170px;
+      padding: 0 7px;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .usage-model-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
 
     .toast {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(12px);
@@ -1083,6 +1115,7 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
             <button type="button" id="gearFastBtn" class="seg-btn active" title="${t['engineFastDesc']}">${t['engineFastBtn']}</button>
             <button type="button" id="gearSmartBtn" class="seg-btn" title="${t['engineSmartDesc']}">${t['engineSmartBtn']}</button>
           </div>
+          <select id="smartModelSelect" class="mini-select" style="display:none;" title="${t['smartModelSelectTitle']}"></select>
           <button type="button" id="usageSummaryBtn" class="usage-link" title="${t['usageBtnTitle']}">${t['usageBtnZero']}</button>
         </div>
         <span class="control-sep"></span>
@@ -1381,7 +1414,11 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
           <button class="btn btn-ghost btn-sm" id="closeUsageBtn" type="button">${t['closeBtn']}</button>
         </div>
       </div>
-      <p id="usageModalDesc" style="margin:0 0 12px;font-size:12.5px;color:var(--text-muted);">${t['usageModalDesc']}</p>
+      <p id="usageModalDesc" style="margin:0 0 10px;font-size:12.5px;color:var(--text-muted);">${t['usageModalDesc']}</p>
+      <div class="usage-model-bar">
+        <span id="smartModelLabel" class="control-label">${t['smartModelLabel']}</span>
+        <select id="usageModelSelect" class="folder-select" style="height:28px;max-width:280px;" title="${t['smartModelSelectTitle']}"></select>
+      </div>
       <div id="usageContent"></div>
     </div>
   </div>
@@ -1476,6 +1513,9 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       $('usageResetBtn').textContent = tr('usageResetBtn');
       $('closeUsageBtn').textContent = tr('closeBtn');
       $('usageSummaryBtn').title = tr('usageBtnTitle');
+      $('smartModelLabel').textContent = tr('smartModelLabel');
+      $('smartModelSelect').title = tr('smartModelSelectTitle');
+      $('usageModelSelect').title = tr('smartModelSelectTitle');
       $('openAddText').textContent = tr('addBtn');
       $('templatesBtnText').textContent = tr('templatesBtn');
       $('templatesBtn').title = tr('templatesBtnTitle');
@@ -1575,6 +1615,27 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       const folderParam = encodeURIComponent(state.activeFolder || '');
       const sessionParam = state.activeSession ? '&session=' + encodeURIComponent(state.activeSession) : '';
       const onlyParam = state.activeSession && state.onlyThisChat ? '&onlyThisChat=1' : '';
+      if (state.activeFolder) {
+        const listParams = new URLSearchParams();
+        listParams.set('folder', state.activeFolder);
+        listParams.set('group', state.activeGroup);
+        if (state.activeSession) listParams.set('session', state.activeSession);
+        if (state.activeSession && state.onlyThisChat) listParams.set('onlyThisChat', '1');
+        if (state.query.trim()) listParams.set('q', state.query.trim());
+        if (state.activeTag.trim()) listParams.set('tag', state.activeTag.trim());
+        const seq = ++listReqSeq;
+        const [ov, listData] = await Promise.all([
+          api('/api/overview?folder=' + folderParam + sessionParam + onlyParam),
+          api('/api/memories?' + listParams.toString()),
+        ]);
+        state.overview = ov;
+        renderOverview(ov);
+        if (seq === listReqSeq) {
+          state.items = listData.items || [];
+          renderCards();
+        }
+        return;
+      }
       const ov = await api('/api/overview?folder=' + folderParam + sessionParam + onlyParam);
       state.overview = ov;
       if (!state.activeFolder && ov.currentFolderKey) {
@@ -1582,6 +1643,25 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       }
       renderOverview(ov);
       await refreshList();
+    }
+
+    function populateModelSelect(selectEl, models, selected) {
+      if (!selectEl) return;
+      const opts = ['<option value="">' + escapeHtml(tr('smartModelFollow')) + '</option>'];
+      const seen = new Set();
+      for (const m of models || []) {
+        const val = m.provider + '::' + m.model;
+        if (seen.has(val)) continue;
+        seen.add(val);
+        const text = m.label ? (m.label + ' (' + m.provider + ')') : (m.model + ' (' + m.provider + ')');
+        opts.push('<option value="' + escapeAttr(val) + '">' + escapeHtml(text) + '</option>');
+      }
+      const selVal = selected && selected.provider && selected.model ? (selected.provider + '::' + selected.model) : '';
+      if (selVal && !seen.has(selVal)) {
+        opts.push('<option value="' + escapeAttr(selVal) + '">' + escapeHtml(selected.model + ' (' + selected.provider + ')') + '</option>');
+      }
+      selectEl.innerHTML = opts.join('');
+      selectEl.value = selVal;
     }
 
     function renderOverview(ov) {
@@ -1687,12 +1767,16 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       $('gearFastBtn').classList.toggle('active', !isSmart);
       $('gearSmartBtn').classList.toggle('active', isSmart);
 
-      const u = ov.usage || { totalCalls: 0, totalTokens: 0, lastModel: null, currentModel: null };
-      const shownModel = u.lastModel || (u.currentModel && u.currentModel.model) || null;
+      const u = ov.usage || { totalCalls: 0, totalTokens: 0, lastModel: null, selectedModel: null, currentModel: null };
+      const shownModel = (u.selectedModel && u.selectedModel.model) || u.lastModel || (u.currentModel && u.currentModel.model) || null;
       const tokenStr = Number(u.totalTokens || 0).toLocaleString() + (state.lang === 'en' ? ' tokens' : ' Token');
       $('usageSummaryBtn').textContent = shownModel && (isSmart || u.totalCalls > 0)
         ? tokenStr + ' · ' + shownModel
         : tokenStr;
+
+      const smSel = $('smartModelSelect');
+      populateModelSelect(smSel, ov.availableModels || [], u.selectedModel || null);
+      smSel.style.display = isSmart ? 'inline-block' : 'none';
 
       $('privacyEnabledToggle').checked = ov.privacy.enabled;
       $('privacyStrictToggle').checked = ov.privacy.strictBlock;
@@ -2150,7 +2234,10 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
 
     async function loadUsage() {
       const data = await api('/api/usage');
-      const activeModel = data.currentModel ? data.currentModel.model : (data.byModel && data.byModel[0] ? data.byModel[0].model : (state.overview && state.overview.engineMode === 'smart' ? tr('usageFollowChat') : tr('usageLocalOnly')));
+      populateModelSelect($('usageModelSelect'), data.availableModels || [], data.selectedModel || null);
+      const activeModel = (data.selectedModel && data.selectedModel.model)
+        ? data.selectedModel.model
+        : (data.currentModel ? data.currentModel.model : (data.byModel && data.byModel[0] ? data.byModel[0].model : (state.overview && state.overview.engineMode === 'smart' ? tr('usageFollowChat') : tr('usageLocalOnly'))));
       const pLabel = (p) => p === 'pitfall' ? tr('usagePurposePitfall') : (p === 'conflict' ? tr('usagePurposeConflict') : tr('usagePurposeDistill'));
 
       let html =
@@ -2424,6 +2511,25 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       loadActivity().catch(err => showToast(err.message));
     });
     $('closeActivityBtn').addEventListener('click', () => $('activityModal').classList.remove('open'));
+
+    async function updateSmartModel(rawVal) {
+      const parts = String(rawVal || '').split('::');
+      const body = parts.length === 2 && parts[0] && parts[1]
+        ? { provider: parts[0], model: parts[1] }
+        : { provider: '', model: '' };
+      try {
+        const res = await api('/api/smart-model', { method: 'POST', body: JSON.stringify(body) });
+        showToast(res.message || (body.model ? tr('toastSmartModelUpdated') : tr('toastSmartModelFollow')));
+        await refreshAll();
+        if ($('usageModal').classList.contains('open')) {
+          await loadUsage();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+    $('smartModelSelect').addEventListener('change', (e) => void updateSmartModel(e.target.value));
+    $('usageModelSelect').addEventListener('change', (e) => void updateSmartModel(e.target.value));
 
     $('usageSummaryBtn').addEventListener('click', () => {
       $('usageModal').classList.add('open');

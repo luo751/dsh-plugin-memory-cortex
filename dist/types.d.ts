@@ -286,12 +286,22 @@ export interface LlmModelUsageSummary {
     readonly totalTokens: number;
     readonly lastUsedAt: number;
 }
+/** Available model discovered from DSH host or observed session routes. */
+export interface AvailableModelInfo {
+    readonly provider: string;
+    readonly model: string;
+    readonly label?: string;
+}
 /** Overall LLM token & model usage summary exposed to the UI. */
 export interface LlmUsageSummary {
     readonly totalCalls: number;
     readonly totalInputTokens: number;
     readonly totalOutputTokens: number;
     readonly totalTokens: number;
+    readonly selectedModel: {
+        readonly provider: string;
+        readonly model: string;
+    } | null;
     readonly currentModel: {
         readonly provider: string;
         readonly model: string;
@@ -518,6 +528,9 @@ export interface DshTurnStoppingPayload {
     readonly assistantText?: string;
 }
 export interface DshLlmService {
+    listProviders?(): unknown;
+    listConfigurableProviders?(): unknown;
+    listModels?(provider?: string): unknown;
     complete?(request: {
         system?: string;
         prompt: string;
@@ -602,6 +615,18 @@ export interface MemoryCortexApi {
     }): void;
     getLlmUsage(limit?: number): LlmUsageSummary;
     resetLlmUsage(): void;
+    getSmartModel(): {
+        provider: string;
+        model: string;
+    } | null;
+    setSmartModel(model: {
+        provider: string;
+        model: string;
+    } | null): {
+        provider: string;
+        model: string;
+    } | null;
+    listAvailableModels(force?: boolean): Promise<AvailableModelInfo[]>;
     getUiLanguage(): UiLanguage;
     setUiLanguage(lang: UiLanguage): UiLanguage;
     getActivePersona(): string;

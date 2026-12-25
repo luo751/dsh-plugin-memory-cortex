@@ -99,12 +99,13 @@ window.__ModuleLoader__.load({
       var containerStyle = {
         position: 'relative',
         width: '100%',
-        height: 'clamp(600px, calc(100vh - 180px), 900px)',
-        minHeight: '580px',
-        marginTop: '6px',
+        height: 'calc(100vh - 150px)',
+        minHeight: '420px',
+        maxHeight: '920px',
+        marginTop: '0',
         overflow: 'hidden',
-        borderRadius: '10px',
-        border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.16))',
+        borderRadius: '0',
+        border: 'none',
         background: 'transparent',
         boxSizing: 'border-box',
       }
