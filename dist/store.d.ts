@@ -33,7 +33,7 @@ export declare class MemoryStore {
     setMemoryPaused(id: string, paused: boolean, now?: number): MemoryRecord | null;
     getReviewBeforeSave(): boolean;
     setReviewBeforeSave(enabled: boolean): boolean;
-    addPendingReview(input: UpsertMemoryInput): PendingMemoryReview;
+    addPendingReview(input: UpsertMemoryInput): PendingMemoryReview | null;
     private rowToPendingReview;
     listPendingReviews(profile?: string): PendingMemoryReview[];
     getPendingReviewById(id: string): PendingMemoryReview | null;

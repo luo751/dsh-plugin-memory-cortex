@@ -1,3 +1,4 @@
+import { computeDuplicateSimilarity } from './metabolism.js';
 import { computeJaccardSimilarity, estimateTokens, truncateToTokenBudget } from './tokenizer.js';
 /** Built-in bilingual user style/preference signals for zero-prompt habit induction. */
 const OBSERVABLE_HABITS = [
@@ -279,21 +280,21 @@ export class IntelligenceEngine {
         const clean = userText.trim();
         if (clean.length < 3)
             return [];
-        const activePermanent = this.store.list({
+        const activeMemories = this.store.list({
             workspaceId,
             profile,
-            tier: 'L0',
             status: 'active',
-            limit: 50,
+            includePaused: true,
+            limit: 100,
         });
         const newlyPending = [];
         for (const pattern of OBSERVABLE_HABITS) {
             if (!pattern.regex.test(clean))
                 continue;
-            // Skip if user already has an active permanent rule covering this habit
-            const alreadyCovered = activePermanent.some(rec => rec.tags.includes(pattern.key) ||
-                computeJaccardSimilarity(`${rec.title}\n${rec.content}`, `${pattern.titleZh}\n${pattern.ruleZh}`) >= 0.65 ||
-                computeJaccardSimilarity(`${rec.title}\n${rec.content}`, `${pattern.titleEn}\n${pattern.ruleEn}`) >= 0.65);
+            // Skip if user already has an active memory (any tier) covering this habit
+            const alreadyCovered = activeMemories.some(rec => rec.tags.includes(pattern.key) ||
+                computeDuplicateSimilarity(`${rec.title}\n${rec.content}`, `${pattern.titleZh}\n${pattern.ruleZh}`, null, null) >= 0.72 ||
+                computeDuplicateSimilarity(`${rec.title}\n${rec.content}`, `${pattern.titleEn}\n${pattern.ruleEn}`, null, null) >= 0.72);
             if (alreadyCovered)
                 continue;
             const updated = this.store.recordHabitSignal({

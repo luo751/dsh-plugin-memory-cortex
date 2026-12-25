@@ -174,6 +174,12 @@ function buildAutoSummary(title: string, content: string): string {
   return `${clean.slice(0, 157)}…`
 }
 
+function tierRank(tier: MemoryTier): number {
+  if (tier === 'L0') return 3
+  if (tier === 'L1') return 2
+  return 1
+}
+
 /**
  * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
  */
@@ -617,7 +623,7 @@ export class MemoryStore {
     return this.cachedReviewBeforeSave
   }
 
-  addPendingReview(input: UpsertMemoryInput): PendingMemoryReview {
+  addPendingReview(input: UpsertMemoryInput): PendingMemoryReview | null {
     this.assertOpen()
     const profile = input.profile ?? this.config.profile
     const scope: MemoryScope = input.scope ?? 'workspace'
@@ -631,13 +637,33 @@ export class MemoryStore {
     const contentSanitized = this.privacy.sanitize(input.content.trim(), 'redact').text
     const triggerSanitized = input.pitfallTrigger ? this.privacy.sanitize(input.pitfallTrigger.trim(), 'redact').text : null
     const fixSanitized = input.pitfallFix ? this.privacy.sanitize(input.pitfallFix.trim(), 'redact').text : null
+    const incomingText = `${titleSanitized}\n${triggerSanitized ?? ''}\n${fixSanitized ?? ''}\n${contentSanitized}`
 
-    const dup = this.db
-      .prepare('SELECT id FROM pending_reviews WHERE profile = ? AND title = ? AND content = ? LIMIT 1')
-      .get(profile, titleSanitized, contentSanitized) as { id: string } | undefined
-    if (dup) {
-      const existing = this.getPendingReviewById(dup.id)
-      if (existing) return existing
+    // Dedup against existing pending reviews (semantic/paraphrase similarity, not just exact match)
+    const pendingRows = this.db
+      .prepare('SELECT * FROM pending_reviews WHERE profile = ? ORDER BY created_at DESC LIMIT 100')
+      .all(profile) as Array<Record<string, unknown>>
+    for (const row of pendingRows) {
+      const existing = this.rowToPendingReview(row)
+      const existingText = `${existing.title}\n${existing.pitfallTrigger ?? ''}\n${existing.pitfallFix ?? ''}\n${existing.content}`
+      if (computeDuplicateSimilarity(incomingText, existingText, null, null) >= 0.72) {
+        return existing
+      }
+    }
+
+    // Skip queueing if already covered by an active memory in the same scope/global pool
+    const activeRows = this.db
+      .prepare(
+        `SELECT * FROM memories
+         WHERE profile = ? AND status = 'active' AND (scope = 'global' OR workspace_id = ?)
+         ORDER BY updated_at DESC LIMIT 120`,
+      )
+      .all(profile, workspaceId) as unknown as RawMemoryRow[]
+    for (const row of activeRows) {
+      const activeText = `${row.title}\n${row.pitfall_trigger ?? ''}\n${row.pitfall_fix ?? ''}\n${row.content}`
+      if (computeDuplicateSimilarity(incomingText, activeText, null, null) >= 0.75) {
+        return null
+      }
     }
 
     const id = `rev_${randomBytes(6).toString('hex')}`
@@ -1381,24 +1407,33 @@ export class MemoryStore {
           const candidates = this.db
             .prepare(
               `SELECT * FROM memories
-               WHERE profile = ? AND status = 'active' AND scope = ? AND workspace_id = ? AND tier = ?
-               ORDER BY updated_at DESC LIMIT 100`,
+               WHERE profile = ? AND status = 'active'
+                 AND COALESCE(persona_id, 'all') = ?
+                 AND COALESCE(session_only, 0) = ?
+                 AND ((scope = ? AND workspace_id = ?) OR scope = 'global')
+               ORDER BY updated_at DESC LIMIT 120`,
             )
-            .all(profile, scope, workspaceId, tier) as unknown as RawMemoryRow[]
+            .all(profile, personaId, input.sessionOnly ? 1 : 0, scope, workspaceId) as unknown as RawMemoryRow[]
 
+          const incomingCompare = `${titleSan.text}\n${pitfallTriggerSan?.text ?? ''}\n${pitfallFixSan?.text ?? ''}\n${contentSan.text}`
           let bestSim = 0
           for (const cand of candidates) {
-            // Never merge across explicitly distinct topic keys
-            if (topicKey && cand.topic_key && cand.topic_key !== topicKey) continue
-            const candText = `${cand.title}\n${cand.content}`
+            if (input.sessionOnly && cand.source_session_id !== (input.sourceSessionId ?? null)) continue
+            const candText = `${cand.title}\n${cand.pitfall_trigger ?? ''}\n${cand.pitfall_fix ?? ''}\n${cand.content}`
             const candVec = deserializeEmbedding(cand.embedding)
-            const sim = computeDuplicateSimilarity(
-              `${titleSan.text}\n${contentSan.text}`,
-              candText,
-              embeddingVec,
-              candVec,
-            )
-            if (sim >= this.config.metabolism.nearDuplicateThreshold && sim > bestSim) {
+            const sim = computeDuplicateSimilarity(incomingCompare, candText, embeddingVec, candVec)
+
+            // Distinct explicit topicKeys require stronger similarity (>=0.85) to collapse LLM-invented aliases
+            if (topicKey && cand.topic_key && cand.topic_key !== topicKey && sim < 0.85) continue
+
+            const sameScope = cand.scope === scope && cand.workspace_id === workspaceId
+            const requiredThreshold = sameScope
+              ? cand.tier === tier
+                ? this.config.metabolism.nearDuplicateThreshold
+                : Math.max(this.config.metabolism.nearDuplicateThreshold, 0.82)
+              : 0.85
+
+            if (sim >= requiredThreshold && sim > bestSim) {
               bestSim = sim
               mergeTarget = cand
             }
@@ -1408,25 +1443,52 @@ export class MemoryStore {
         if (mergeTarget) {
           const mergedTags = mergeTags(rowToRecord(mergeTarget).tags, cleanTags)
           const newConf = reinforceConfidence(mergeTarget.confidence, confidence)
-          const existingRichness = extractSimilarityShingles(stripBoilerplateForDedup(mergeTarget.content)).size
-          const incomingRichness = extractSimilarityShingles(stripBoilerplateForDedup(contentSan.text)).size
+          const nextTier = tierRank(tier) > tierRank(mergeTarget.tier) ? tier : mergeTarget.tier
+          const nextImportance = Math.max(mergeTarget.importance, importance)
+          const nextScope: MemoryScope =
+            mergeTarget.scope === 'global' || scope === 'global' ? 'global' : mergeTarget.scope
+          const nextWorkspaceId = nextScope === 'global' ? 'global' : mergeTarget.workspace_id
+          const existingRichness = extractSimilarityShingles(
+            stripBoilerplateForDedup(`${mergeTarget.title}\n${mergeTarget.content}`),
+          ).size
+          const incomingRichness = extractSimilarityShingles(
+            stripBoilerplateForDedup(`${titleSan.text}\n${contentSan.text}`),
+          ).size
           const useIncoming =
             incomingRichness > existingRichness ||
             (incomingRichness === existingRichness && contentSan.text.length > mergeTarget.content.length)
+          const richerTitle = useIncoming ? titleSan.text : mergeTarget.title
           const richerContent = useIncoming ? contentSan.text : mergeTarget.content
           const richerSummary = useIncoming ? summarySan.text : mergeTarget.summary
-          const richerGrams = buildCjkGrams(`${mergeTarget.title}\n${richerSummary}\n${richerContent}\n${mergedTags.join(' ')}`)
+          const richerTrigger = useIncoming
+            ? (pitfallTriggerSan?.text ?? mergeTarget.pitfall_trigger)
+            : (mergeTarget.pitfall_trigger ?? pitfallTriggerSan?.text ?? null)
+          const richerFix = useIncoming
+            ? (pitfallFixSan?.text ?? mergeTarget.pitfall_fix)
+            : (mergeTarget.pitfall_fix ?? pitfallFixSan?.text ?? null)
+          const richerGrams = buildCjkGrams(
+            `${richerTitle}\n${richerSummary}\n${richerContent}\n${richerTrigger ?? ''}\n${richerFix ?? ''}\n${mergedTags.join(' ')}`,
+          )
           this.db
             .prepare(
               `UPDATE memories
-               SET content = ?, summary = ?, tags_json = ?, cjk_grams = ?,
+               SET tier = ?, scope = ?, workspace_id = ?, importance = ?,
+                   title = ?, content = ?, summary = ?, pitfall_trigger = ?, pitfall_fix = ?,
+                   tags_json = ?, cjk_grams = ?,
                    confidence = ?, hit_count = hit_count + 1,
                    updated_at = ?, last_accessed_at = ?, redaction_count = redaction_count + ?
                WHERE id = ?`,
             )
             .run(
+              nextTier,
+              nextScope,
+              nextWorkspaceId,
+              nextImportance,
+              richerTitle,
               richerContent,
               richerSummary,
+              richerTrigger,
+              richerFix,
               JSON.stringify(mergedTags),
               richerGrams,
               newConf,
@@ -1437,7 +1499,7 @@ export class MemoryStore {
             )
           this.indexFts({
             id: mergeTarget.id,
-            title: mergeTarget.title,
+            title: richerTitle,
             summary: richerSummary,
             content: richerContent,
             tags: mergedTags,
@@ -1454,9 +1516,9 @@ export class MemoryStore {
           this.logActivity(
             {
               kind: 'updated',
-              title: mergeTarget.title,
-              detailZh: `合并重复：${mergeTarget.title}`,
-              detailEn: `Merged duplicate: ${mergeTarget.title}`,
+              title: richerTitle,
+              detailZh: `合并重复：${richerTitle}`,
+              detailEn: `Merged duplicate: ${richerTitle}`,
             },
             now,
           )
@@ -2355,8 +2417,10 @@ export class MemoryStore {
         .prepare(`SELECT * FROM memories WHERE ${where} ORDER BY importance DESC, confidence DESC, updated_at DESC`)
         .all(...params) as unknown as RawMemoryRow[]
 
-      // Sort by semantic richness first so the most complete entry survives when merging subsets
+      // Sort by tier priority first, then semantic richness so higher-tier/complete entries survive
       const rows = [...rawRows].sort((a, b) => {
+        const rankDiff = tierRank(b.tier) - tierRank(a.tier)
+        if (rankDiff !== 0) return rankDiff
         const richA = extractSimilarityShingles(stripBoilerplateForDedup(`${a.title}\n${a.content}`)).size
         const richB = extractSimilarityShingles(stripBoilerplateForDedup(`${b.title}\n${b.content}`)).size
         if (richB !== richA) return richB - richA
@@ -2366,34 +2430,69 @@ export class MemoryStore {
       })
 
       const consumed = new Set<string>()
-      const threshold = Math.min(this.config.metabolism.nearDuplicateThreshold, 0.72)
+      const sameScopeThreshold = Math.min(this.config.metabolism.nearDuplicateThreshold, 0.72)
+      const crossScopeThreshold = 0.8
 
       for (let i = 0; i < rows.length; i += 1) {
         const keep = rows[i]!
         if (consumed.has(keep.id)) continue
         const keepVec = deserializeEmbedding(keep.embedding)
-        const keepText = `${keep.title}\n${keep.content}`
+        const keepText = `${keep.title}\n${keep.pitfall_trigger ?? ''}\n${keep.pitfall_fix ?? ''}\n${keep.content}`
 
         for (let j = i + 1; j < rows.length; j += 1) {
           const dup = rows[j]!
           if (consumed.has(dup.id)) continue
-          if (dup.scope !== keep.scope || dup.workspace_id !== keep.workspace_id) continue
-          if (dup.tier !== keep.tier) continue
-          if (keep.topic_key && dup.topic_key && keep.topic_key !== dup.topic_key) continue
+          if ((dup.persona_id || 'all') !== (keep.persona_id || 'all')) continue
+          if (Boolean(dup.session_only) !== Boolean(keep.session_only)) continue
+          if (Boolean(dup.session_only) && dup.source_session_id !== keep.source_session_id) continue
+
+          const sameScope = dup.scope === keep.scope && dup.workspace_id === keep.workspace_id
+          const canAbsorbIntoGlobal = keep.scope === 'global' && dup.scope === 'workspace'
+          if (!sameScope && !canAbsorbIntoGlobal) continue
 
           const dupVec = deserializeEmbedding(dup.embedding)
-          const sim = computeDuplicateSimilarity(keepText, `${dup.title}\n${dup.content}`, keepVec, dupVec)
-          if (sim >= threshold) {
+          const dupText = `${dup.title}\n${dup.pitfall_trigger ?? ''}\n${dup.pitfall_fix ?? ''}\n${dup.content}`
+          const sim = computeDuplicateSimilarity(keepText, dupText, keepVec, dupVec)
+          if (keep.topic_key && dup.topic_key && keep.topic_key !== dup.topic_key && sim < 0.88) continue
+
+          const required = sameScope ? sameScopeThreshold : crossScopeThreshold
+          if (sim >= required) {
             consumed.add(dup.id)
             const mergedTags = mergeTags(rowToRecord(keep).tags, rowToRecord(dup).tags)
             const newConf = reinforceConfidence(keep.confidence, dup.confidence)
+            const keepRich = extractSimilarityShingles(stripBoilerplateForDedup(`${keep.title}\n${keep.content}`)).size
+            const dupRich = extractSimilarityShingles(stripBoilerplateForDedup(`${dup.title}\n${dup.content}`)).size
+            const useDup = dupRich > keepRich
+            const nextTitle = useDup ? dup.title : keep.title
+            const nextContent = useDup ? dup.content : keep.content
+            const nextSummary = useDup ? dup.summary : keep.summary
+            const nextGrams = buildCjkGrams(`${nextTitle}\n${nextSummary}\n${nextContent}\n${mergedTags.join(' ')}`)
             this.db
               .prepare(
                 `UPDATE memories
-                 SET confidence = ?, tags_json = ?, hit_count = hit_count + ?, updated_at = ?
+                 SET title = ?, content = ?, summary = ?, cjk_grams = ?,
+                     confidence = ?, tags_json = ?, hit_count = hit_count + ?, updated_at = ?
                  WHERE id = ?`,
               )
-              .run(newConf, JSON.stringify(mergedTags), dup.hit_count + 1, now, keep.id)
+              .run(
+                nextTitle,
+                nextContent,
+                nextSummary,
+                nextGrams,
+                newConf,
+                JSON.stringify(mergedTags),
+                dup.hit_count + 1,
+                now,
+                keep.id,
+              )
+            this.indexFts({
+              id: keep.id,
+              title: nextTitle,
+              summary: nextSummary,
+              content: nextContent,
+              tags: mergedTags,
+              cjkGrams: nextGrams,
+            })
             this.db
               .prepare(
                 "UPDATE memories SET status = 'trashed', trashed_at = ?, updated_at = ?, change_reason = ? WHERE id = ?",

@@ -231,6 +231,10 @@ describe('Memory Metabolism, Conflict Supersession & Rollback', () => {
       assert.equal(active.length, 1, 'All 3 paraphrased profile entries must collapse into 1 active memory')
       assert.ok(active[0]!.content.includes('刘俊豪'))
       assert.ok(active[0]!.content.includes('主人'))
+      // Bilingual tag twins (preference+偏好, addressing+称呼) must be deduplicated
+      const tagSet = new Set(active[0]!.tags)
+      assert.ok(!(tagSet.has('preference') && tagSet.has('偏好')), 'Bilingual duplicate tags must collapse')
+      assert.ok(!(tagSet.has('addressing') && tagSet.has('称呼')), 'Bilingual duplicate tags must collapse')
 
       // Distinct facts must NOT falsely merge
       await service.save({
@@ -247,7 +251,7 @@ describe('Memory Metabolism, Conflict Supersession & Rollback', () => {
       })
       assert.equal(service.list({ status: 'active' }).length, 3)
 
-      // Pre-existing duplicates with different topicKeys are still merged on tidy()
+      // Pre-existing duplicates with different topicKeys are collapsed on tidy()
       const tidyService = new MemoryCortexService(
         resolveConfig({ dbPath: ':memory:', workspaceRoot: '/repos/tidy-dedup' }),
       )
@@ -266,11 +270,94 @@ describe('Memory Metabolism, Conflict Supersession & Rollback', () => {
           title: '用户姓名与称呼',
           content: '用户姓名为刘俊豪；用户希望被称为「主人」。',
         })
-        assert.equal(tidyService.list({ status: 'active' }).length, 2)
-        // Note: tidy respects distinct explicit topicKeys; without conflicting topicKeys it merges subset into richest entry
+        const tidyReport = tidyService.tidy()
+        assert.equal(tidyService.list({ status: 'active' }).length, 1)
+        assert.ok(tidyReport.merged >= 0)
       } finally {
         await tidyService.dispose()
       }
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('prevents cross-tier, cross-language, pending-review, pitfall, and habit/template duplicates while preserving opposite rules', async () => {
+    const service = new MemoryCortexService(
+      resolveConfig({ dbPath: ':memory:', workspaceRoot: '/repos/all-dedup' }),
+    )
+    try {
+      // 1. Cross-tier + cross-language dedup (L2 English -> L0 Chinese upgrades to 1 L0 rule)
+      const en = await service.save({
+        tier: 'L2',
+        category: 'preference',
+        scope: 'global',
+        title: 'Direct replies',
+        content: 'Keep answers concise and direct — skip filler.',
+      })
+      const zh = await service.save({
+        tier: 'L0',
+        category: 'rule',
+        scope: 'global',
+        title: '回答简短直接',
+        content: '回答尽量简短直接，少说废话，先说结论。',
+      })
+      assert.equal(zh.outcome, 'merged')
+      assert.equal(zh.record.id, en.record.id)
+      assert.equal(zh.record.tier, 'L0', 'Cross-tier merge must preserve the higher-priority tier')
+      assert.equal(service.list({ status: 'active' }).length, 1)
+
+      // 2. Opposite-polarity safety: concise vs verbose MUST NEVER merge
+      const verbose = await service.save({
+        tier: 'L0',
+        category: 'rule',
+        scope: 'global',
+        title: '详细展开回答',
+        content: '回答必须非常详细全面，长篇展开所有背景细节。',
+      })
+      assert.equal(verbose.outcome, 'created', 'Contradictory rules must remain separate for conflict detection')
+      assert.equal(service.list({ status: 'active' }).length, 2)
+
+      // 3. Pending review queue skips duplicates already covered by active memory
+      service.setReviewBeforeSave(true)
+      const queued = service.store.addPendingReview({
+        tier: 'L0',
+        category: 'rule',
+        scope: 'global',
+        title: '简短回答',
+        content: '请保持回答精简直接，直接给结论。',
+      })
+      assert.equal(queued, null, 'Already-active concept must not be queued again in pending_reviews')
+
+      // 4. Pitfall vaccine duplicates merge cleanly
+      await service.save({
+        tier: 'L1',
+        category: 'pitfall',
+        scope: 'workspace',
+        title: 'PowerShell 路径空格报错',
+        pitfallTrigger: 'Windows 路径带空格未加引号导致找不到文件',
+        pitfallFix: '给文件路径加上双引号后执行',
+        content: '容易踩的坑：Windows 路径带空格未加引号\n正确做法：给文件路径加上双引号',
+      })
+      const p2 = await service.save({
+        tier: 'L1',
+        category: 'pitfall',
+        scope: 'workspace',
+        title: '路径带空格执行失败',
+        pitfallTrigger: 'Windows 路径带空格未加引号会报错',
+        pitfallFix: '所有路径统一用双引号包起来',
+        content: '容易踩的坑：Windows 路径带空格未加引号\n正确做法：用双引号包起来',
+      })
+      assert.equal(p2.outcome, 'merged')
+
+      // 5. Habit observer suppresses suggestions when equivalent preference is already saved
+      for (const msg of ['太长了，说重点', '有点啰嗦，简短点', 'keep it brief']) {
+        service.intelligence.observeUserHabits(msg, service.profile, service.workspaceId)
+      }
+      assert.equal(
+        service.listPendingHabits().some(h => h.habitKey === 'concise_reply'),
+        false,
+        'Habit observer must not suggest a rule that is already saved',
+      )
     } finally {
       await service.dispose()
     }

@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import type { Config } from './config.js'
-import { computeEffectiveConfidence } from './metabolism.js'
+import { computeDuplicateSimilarity, computeEffectiveConfidence } from './metabolism.js'
 import { PrivacyInterceptError } from './privacy.js'
 import { estimateTokens } from './tokenizer.js'
 import type {
@@ -642,14 +642,33 @@ export class MemoryWebUiServer {
           }
         }
         sendJson(res, 200, {
-          templates: RULE_TEMPLATES.map(tpl => ({
-            id: tpl.id,
-            icon: tpl.icon,
-            title: lang === 'en' ? tpl.titleEn : tpl.titleZh,
-            desc: lang === 'en' ? tpl.descEn : tpl.descZh,
-            content: lang === 'en' ? tpl.contentEn : tpl.contentZh,
-            applied: appliedTags.has(tpl.id),
-          })),
+          templates: RULE_TEMPLATES.map(tpl => {
+            const isApplied =
+              appliedTags.has(tpl.id) ||
+              allActive.some(
+                rec =>
+                  computeDuplicateSimilarity(
+                    `${rec.title}\n${rec.content}`,
+                    `${tpl.titleZh}\n${tpl.contentZh}`,
+                    null,
+                    null,
+                  ) >= 0.75 ||
+                  computeDuplicateSimilarity(
+                    `${rec.title}\n${rec.content}`,
+                    `${tpl.titleEn}\n${tpl.contentEn}`,
+                    null,
+                    null,
+                  ) >= 0.75,
+              )
+            return {
+              id: tpl.id,
+              icon: tpl.icon,
+              title: lang === 'en' ? tpl.titleEn : tpl.titleZh,
+              desc: lang === 'en' ? tpl.descEn : tpl.descZh,
+              content: lang === 'en' ? tpl.contentEn : tpl.contentZh,
+              applied: isApplied,
+            }
+          }),
         })
         return
       }
@@ -665,7 +684,12 @@ export class MemoryWebUiServer {
         const tplTag = `tpl:${tpl.id}`
         const existing = this.service
           .list({ status: 'active', includePaused: true, scope: 'all', limit: 500 })
-          .find(r => r.tags.includes(tplTag))
+          .find(
+            r =>
+              r.tags.includes(tplTag) ||
+              computeDuplicateSimilarity(`${r.title}\n${r.content}`, `${tpl.titleZh}\n${tpl.contentZh}`, null, null) >= 0.75 ||
+              computeDuplicateSimilarity(`${r.title}\n${r.content}`, `${tpl.titleEn}\n${tpl.contentEn}`, null, null) >= 0.75,
+          )
         if (existing) {
           sendJson(res, 200, {
             alreadyApplied: true,
