@@ -340,6 +340,7 @@ export interface DshToolDefinition<TArgs = Record<string, unknown>, TOut = unkno
 export interface DshWebServerRoute {
     readonly kind: 'exact' | 'prefix';
     readonly path: string;
+    readonly auth?: 'required' | 'anonymous';
     readonly handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
 }
 export interface DshWebServerService {
@@ -347,6 +348,7 @@ export interface DshWebServerService {
 }
 export interface DshConnectionService {
     requestRejection?(req: IncomingMessage): number | undefined;
+    admit?(...args: unknown[]): unknown;
 }
 export interface DshSessionQueryService {
     listSessions(signal?: AbortSignal): Promise<Array<{
@@ -413,6 +415,16 @@ export interface DshPreStepPayload {
             readonly id?: string;
             readonly cwd?: string;
         };
+        readonly model?: {
+            current?(): {
+                readonly provider?: string;
+                readonly model?: string;
+            } | undefined;
+        };
+        readonly options?: {
+            readonly provider?: string;
+            readonly model?: string;
+        };
     };
     readonly messages: DshUserMessage[];
     readonly turn: number;
@@ -426,6 +438,16 @@ export interface DshTurnStoppingPayload {
             readonly id?: string;
             readonly cwd?: string;
             readonly events?: readonly unknown[];
+        };
+        readonly model?: {
+            current?(): {
+                readonly provider?: string;
+                readonly model?: string;
+            } | undefined;
+        };
+        readonly options?: {
+            readonly provider?: string;
+            readonly model?: string;
         };
     };
     readonly turn: number;
@@ -443,6 +465,28 @@ export interface DshLlmService {
         text?: string;
         content?: string;
     }>;
+    stream?(options: {
+        provider: string;
+        model: string;
+        system?: string;
+        messages: Array<{
+            role: 'user';
+            content: Array<{
+                type: 'text';
+                text: string;
+            }>;
+        }>;
+        maxTokens?: number;
+        signal?: AbortSignal;
+    }): AsyncIterable<{
+        type?: string;
+        text?: string;
+    }>;
+}
+export interface DshSessionsRegistryService {
+    list?(): unknown;
+    values?(): Iterable<unknown>;
+    [Symbol.iterator]?(): Iterator<unknown>;
 }
 /** Public Cordis service contract exposed as `ctx.memoryCortex`. */
 export interface MemoryCortexApi {
@@ -575,6 +619,7 @@ declare module '@deepseek-ai/cordis' {
         webServer: DshWebServerService;
         connection: DshConnectionService;
         sessionQuery: DshSessionQueryService;
+        sessions: DshSessionsRegistryService;
     }
     interface Events {
         'agent/pre-step'(payload: DshPreStepPayload, next: () => Promise<DshPreStepDecision>): Promise<DshPreStepDecision>;

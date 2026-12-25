@@ -31,28 +31,61 @@ function extractMessageText(message) {
         .map(block => block.text)
         .join('\n');
 }
-function createLlmDistillAdapter(ctx) {
-    const llm = ctx.get('llm');
-    if (!llm || typeof llm.complete !== 'function')
-        return undefined;
+function createLlmDistillAdapter(ctx, getRoute) {
     return {
         async completeJson(systemPrompt, userPrompt, signal, maxTokens) {
-            const res = await llm.complete({
-                system: systemPrompt,
-                prompt: userPrompt,
-                maxTokens: maxTokens ?? 200,
-                signal,
-            });
-            if (typeof res === 'string')
-                return res;
-            if (res && typeof res === 'object') {
-                const obj = res;
-                if (typeof obj.text === 'string')
-                    return obj.text;
-                if (typeof obj.content === 'string')
-                    return obj.content;
+            const llm = ctx.get('llm');
+            if (!llm)
+                return '';
+            // Legacy / custom test adapter path (`llm.complete`)
+            if (typeof llm.complete === 'function') {
+                const res = await llm.complete({
+                    system: systemPrompt,
+                    prompt: userPrompt,
+                    maxTokens: maxTokens ?? 200,
+                    signal,
+                });
+                if (typeof res === 'string')
+                    return res;
+                if (res && typeof res === 'object') {
+                    const obj = res;
+                    if (typeof obj.text === 'string')
+                        return obj.text;
+                    if (typeof obj.content === 'string')
+                        return obj.content;
+                }
+                return '[]';
             }
-            return '[]';
+            // Real DSH 0.2.x / 0.3.x / 0.4.0+ streaming runtime path (`llm.stream`)
+            if (typeof llm.stream === 'function') {
+                let route = getRoute();
+                if (!route) {
+                    const defaultModel = ctx.get?.('agentDefaultModel');
+                    const cur = typeof defaultModel?.current === 'function' ? defaultModel.current() : defaultModel;
+                    if (cur?.provider && cur?.model) {
+                        route = { provider: cur.provider, model: cur.model };
+                    }
+                }
+                if (!route)
+                    return '';
+                let text = '';
+                for await (const chunk of llm.stream({
+                    provider: route.provider,
+                    model: route.model,
+                    system: systemPrompt,
+                    messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }] }],
+                    maxTokens: maxTokens ?? 200,
+                    signal,
+                })) {
+                    if (signal?.aborted)
+                        break;
+                    if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+                        text += chunk.text;
+                    }
+                }
+                return text || '[]';
+            }
+            return '';
         },
     };
 }
@@ -451,7 +484,22 @@ export class MemoryCortexService {
  */
 export async function apply(ctx, rawConfig) {
     const config = resolveConfig(rawConfig);
-    const service = new MemoryCortexService(config, createLlmDistillAdapter(ctx));
+    let lastModelRoute = null;
+    const captureModelRoute = (agent) => {
+        try {
+            if (!agent || typeof agent !== 'object')
+                return;
+            const a = agent;
+            const sel = typeof a.model?.current === 'function' ? a.model.current() : a.options;
+            if (sel?.provider && sel?.model) {
+                lastModelRoute = { provider: sel.provider, model: sel.model };
+            }
+        }
+        catch {
+            // ignore
+        }
+    };
+    const service = new MemoryCortexService(config, createLlmDistillAdapter(ctx, () => lastModelRoute));
     // 1. Provide `ctx.memoryCortex` service (Cordis reverses on dispose)
     ctx.provide('memoryCortex', service);
     // 2. Register reversible service lifecycle cleanup (LIFO teardown: stop timer -> drain async tasks -> close SQLite)
@@ -510,9 +558,12 @@ export async function apply(ctx, rawConfig) {
                             res.end(JSON.stringify({ error: 'internal', message: '操作暂时没成功，请稍后再试' }));
                         });
                     };
+                    const conn = typeof subCtx.get === 'function' ? subCtx.get('connection') : undefined;
+                    const platformAuth = Boolean(conn && typeof conn.requestRejection !== 'function' && typeof conn.admit === 'function');
                     const offPrefix = subCtx.webServer.register({
                         kind: 'prefix',
                         path: '/dsh-memory-cortex',
+                        ...(platformAuth ? { auth: 'required' } : {}),
                         handler: routeHandler,
                     });
                     service.setWebUiUrl('/dsh-memory-cortex/');
@@ -687,8 +738,63 @@ export async function apply(ctx, rawConfig) {
     catch {
         // Host may not expose sessionQuery — live event capture still works
     }
+    // 5c. Legacy DSH fallback: sync live sessions from `ctx.sessions` when `sessionQuery` is unavailable
+    try {
+        const syncFromLiveRegistry = async () => {
+            if (service.disposed)
+                return 0;
+            const reg = ctx.get('sessions');
+            if (!reg)
+                return 0;
+            let iterable = null;
+            if (typeof reg.list === 'function') {
+                const res = reg.list();
+                if (Array.isArray(res))
+                    iterable = res;
+            }
+            else if (typeof reg.values === 'function') {
+                iterable = reg.values();
+            }
+            else if (typeof reg[Symbol.iterator] === 'function') {
+                iterable = reg;
+            }
+            if (!iterable)
+                return 0;
+            let count = 0;
+            for (const raw of iterable) {
+                if (!raw || typeof raw !== 'object')
+                    continue;
+                const s = raw;
+                if (s.header?.origin === 'subagent')
+                    continue;
+                const id = s.id ?? s.header?.id;
+                if (!id || typeof id !== 'string')
+                    continue;
+                const cwd = s.cwd ?? s.header?.cwd;
+                const wsId = cwd ? service.resolveWorkspaceId(cwd) : service.workspaceId;
+                const title = typeof s.title === 'string' && s.title.trim() ? s.title.trim() : undefined;
+                service.registerSession({
+                    sessionId: id,
+                    workspaceId: wsId,
+                    title,
+                    isExplicitTitle: Boolean(title),
+                    lastSeenAt: typeof s.header?.createdAt === 'number' ? s.header.createdAt : Date.now(),
+                });
+                count += 1;
+            }
+            return count;
+        };
+        if (!ctx.get('sessionQuery') && ctx.get('sessions')) {
+            service.setHostSessionSyncer(syncFromLiveRegistry);
+            void service.syncHostSessions(true);
+        }
+    }
+    catch {
+        // ignore on hosts without legacy sessions registry
+    }
     // 6. Hook `agent/pre-step` for on-demand L2 dynamic recall (human user steps ONLY, skips tool/result loops)
     ctx.on('agent/pre-step', async (payload, next) => {
+        captureModelRoute(payload.agent);
         const decision = await next();
         try {
             if (service.disposed || decision.kind === 'reject' || payload.signal?.aborted) {
@@ -776,6 +882,7 @@ export async function apply(ctx, rawConfig) {
         capture.onSessionEvent(session, event);
     });
     ctx.on('agent/turn-stopping', (payload) => {
+        captureModelRoute(payload.agent);
         try {
             const captured = capture.flush(payload.agent?.session);
             if (service.disposed || !config.distill.enabled)

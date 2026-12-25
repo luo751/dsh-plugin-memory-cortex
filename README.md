@@ -57,6 +57,16 @@
 
 ---
 
+## ✅ DSH 全版本兼容矩阵（`0.1.x` ~ `0.4.0+`）
+
+| DSH 版本 | 适配方式 |
+| --- | --- |
+| **0.1.x ~ 0.2.2** | 自动启用 `connection.requestRejection` 路由保护、兼容 `ctx.llm.complete` 与 `ctx.sessions` 实时会话列表；设置页内嵌面板稳定可用 |
+| **0.2.3 ~ 0.3.x** | 自动切换为 `webServer` 平台鉴权（`auth: 'required'`）、标准 JSON Schema 工具契约、`ctx.llm.stream()` 流式聪明档 |
+| **0.4.0+** | 原生适配 `host: 'independent'`、`UserMessage.id`、`ctx.sessionQuery` 历史对话同步、左侧栏 + 设置页双入口及实时主题同步 |
+
+---
+
 ## 🛠️ 本地开发与测试
 
 ```bash

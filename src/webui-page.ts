@@ -2104,6 +2104,17 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       }
     } catch {}
 
+    // Live theme sync when DSH host toggles light / dark mode
+    window.addEventListener('message', (event) => {
+      try {
+        if (event.origin && window.location.origin && event.origin !== window.location.origin) return;
+        const msg = event.data;
+        if (msg && msg.type === 'dsh-memory-cortex:theme' && (msg.theme === 'dark' || msg.theme === 'light')) {
+          document.documentElement.setAttribute('data-theme', msg.theme);
+        }
+      } catch {}
+    });
+
     window.filterByTag = function(tag) {
       state.activeTag = tag || '';
       refreshAll();

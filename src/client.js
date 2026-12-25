@@ -36,6 +36,18 @@ window.__ModuleLoader__.load({
       return mountPrefix + s
     }
 
+    function resolvePanelUrl(query) {
+      try {
+        if (typeof document !== 'undefined' && document.baseURI) {
+          var u = new URL('dsh-memory-cortex/' + (query || ''), document.baseURI)
+          return u.pathname + u.search
+        }
+      } catch (e) {
+        /* fall back to mountPrefix */
+      }
+      return withBase(MOUNT_PATH + '/' + (query || ''))
+    }
+
     function detectHostTheme() {
       try {
         if (typeof document === 'undefined') return ''
@@ -80,10 +92,33 @@ window.__ModuleLoader__.load({
       var loadedState = react.useState(false)
       var loaded = loadedState[0]
       var setLoaded = loadedState[1]
+      var iframeRef = typeof react.useRef === 'function' ? react.useRef(null) : { current: null }
 
       var theme = detectHostTheme()
       var query = '?embedded=1' + (theme ? '&theme=' + theme : '')
-      var src = withBase(MOUNT_PATH + '/' + query)
+      var src = resolvePanelUrl(query)
+
+      if (typeof react.useEffect === 'function') {
+        react.useEffect(function () {
+          if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
+          var sendTheme = function () {
+            try {
+              var next = detectHostTheme()
+              if (next && iframeRef.current && iframeRef.current.contentWindow) {
+                iframeRef.current.contentWindow.postMessage(
+                  { type: 'dsh-memory-cortex:theme', theme: next },
+                  typeof location !== 'undefined' ? location.origin : '*',
+                )
+              }
+            } catch (e) { /* ignore */ }
+          }
+          var observer = new MutationObserver(sendTheme)
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] })
+          return function () {
+            try { observer.disconnect() } catch (e) { /* ignore */ }
+          }
+        }, [])
+      }
 
       var containerStyle = {
         position: 'relative',
@@ -123,6 +158,7 @@ window.__ModuleLoader__.load({
         { style: containerStyle },
         h('div', { style: loadingStyle }, '正在打开 AI 记忆备忘录…'),
         h('iframe', {
+          ref: iframeRef,
           src: src,
           title: 'AI 记忆备忘录',
           style: iframeStyle,

@@ -82,24 +82,69 @@ function extractMessageText(message: DshUserMessage): string {
     .join('\n')
 }
 
-function createLlmDistillAdapter(ctx: Context): DistillLlmAdapter | undefined {
-  const llm = ctx.get('llm')
-  if (!llm || typeof llm.complete !== 'function') return undefined
+interface ObservedModelRoute {
+  readonly provider: string
+  readonly model: string
+}
+
+function createLlmDistillAdapter(
+  ctx: Context,
+  getRoute: () => ObservedModelRoute | null,
+): DistillLlmAdapter {
   return {
     async completeJson(systemPrompt, userPrompt, signal, maxTokens) {
-      const res = await llm.complete!({
-        system: systemPrompt,
-        prompt: userPrompt,
-        maxTokens: maxTokens ?? 200,
-        signal,
-      })
-      if (typeof res === 'string') return res
-      if (res && typeof res === 'object') {
-        const obj = res as { text?: unknown; content?: unknown }
-        if (typeof obj.text === 'string') return obj.text
-        if (typeof obj.content === 'string') return obj.content
+      const llm = ctx.get('llm')
+      if (!llm) return ''
+
+      // Legacy / custom test adapter path (`llm.complete`)
+      if (typeof llm.complete === 'function') {
+        const res = await llm.complete({
+          system: systemPrompt,
+          prompt: userPrompt,
+          maxTokens: maxTokens ?? 200,
+          signal,
+        })
+        if (typeof res === 'string') return res
+        if (res && typeof res === 'object') {
+          const obj = res as { text?: unknown; content?: unknown }
+          if (typeof obj.text === 'string') return obj.text
+          if (typeof obj.content === 'string') return obj.content
+        }
+        return '[]'
       }
-      return '[]'
+
+      // Real DSH 0.2.x / 0.3.x / 0.4.0+ streaming runtime path (`llm.stream`)
+      if (typeof llm.stream === 'function') {
+        let route = getRoute()
+        if (!route) {
+          const defaultModel = (ctx as unknown as { get?(k: string): unknown }).get?.('agentDefaultModel') as
+            | { current?(): { provider?: string; model?: string } | undefined; provider?: string; model?: string }
+            | undefined
+          const cur = typeof defaultModel?.current === 'function' ? defaultModel.current() : defaultModel
+          if (cur?.provider && cur?.model) {
+            route = { provider: cur.provider, model: cur.model }
+          }
+        }
+        if (!route) return ''
+
+        let text = ''
+        for await (const chunk of llm.stream({
+          provider: route.provider,
+          model: route.model,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }] }],
+          maxTokens: maxTokens ?? 200,
+          signal,
+        })) {
+          if (signal?.aborted) break
+          if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+            text += chunk.text
+          }
+        }
+        return text || '[]'
+      }
+
+      return ''
     },
   }
 }
@@ -606,7 +651,23 @@ export class MemoryCortexService implements MemoryCortexApi {
  */
 export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<void> {
   const config = resolveConfig(rawConfig)
-  const service = new MemoryCortexService(config, createLlmDistillAdapter(ctx))
+  let lastModelRoute: ObservedModelRoute | null = null
+  const captureModelRoute = (agent: unknown): void => {
+    try {
+      if (!agent || typeof agent !== 'object') return
+      const a = agent as {
+        model?: { current?(): { provider?: string; model?: string } | undefined }
+        options?: { provider?: string; model?: string }
+      }
+      const sel = typeof a.model?.current === 'function' ? a.model.current() : a.options
+      if (sel?.provider && sel?.model) {
+        lastModelRoute = { provider: sel.provider, model: sel.model }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const service = new MemoryCortexService(config, createLlmDistillAdapter(ctx, () => lastModelRoute))
 
   // 1. Provide `ctx.memoryCortex` service (Cordis reverses on dispose)
   ctx.provide('memoryCortex', service)
@@ -664,9 +725,14 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
               res.end(JSON.stringify({ error: 'internal', message: '操作暂时没成功，请稍后再试' }))
             })
           }
+          const conn = typeof subCtx.get === 'function' ? subCtx.get('connection') : undefined
+          const platformAuth = Boolean(
+            conn && typeof conn.requestRejection !== 'function' && typeof conn.admit === 'function',
+          )
           const offPrefix = subCtx.webServer.register({
             kind: 'prefix',
             path: '/dsh-memory-cortex',
+            ...(platformAuth ? { auth: 'required' as const } : {}),
             handler: routeHandler,
           })
           service.setWebUiUrl('/dsh-memory-cortex/')
@@ -824,8 +890,61 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
     // Host may not expose sessionQuery — live event capture still works
   }
 
+  // 5c. Legacy DSH fallback: sync live sessions from `ctx.sessions` when `sessionQuery` is unavailable
+  try {
+    const syncFromLiveRegistry = async (): Promise<number> => {
+      if (service.disposed) return 0
+      const reg = ctx.get('sessions')
+      if (!reg) return 0
+      let iterable: Iterable<unknown> | null = null
+      if (typeof reg.list === 'function') {
+        const res = reg.list()
+        if (Array.isArray(res)) iterable = res
+      } else if (typeof reg.values === 'function') {
+        iterable = reg.values()
+      } else if (typeof reg[Symbol.iterator] === 'function') {
+        iterable = reg as Iterable<unknown>
+      }
+      if (!iterable) return 0
+
+      let count = 0
+      for (const raw of iterable) {
+        if (!raw || typeof raw !== 'object') continue
+        const s = raw as {
+          id?: string
+          cwd?: string
+          title?: string
+          header?: { id?: string; cwd?: string; origin?: string; createdAt?: number }
+        }
+        if (s.header?.origin === 'subagent') continue
+        const id = s.id ?? s.header?.id
+        if (!id || typeof id !== 'string') continue
+        const cwd = s.cwd ?? s.header?.cwd
+        const wsId = cwd ? service.resolveWorkspaceId(cwd) : service.workspaceId
+        const title = typeof s.title === 'string' && s.title.trim() ? s.title.trim() : undefined
+        service.registerSession({
+          sessionId: id,
+          workspaceId: wsId,
+          title,
+          isExplicitTitle: Boolean(title),
+          lastSeenAt: typeof s.header?.createdAt === 'number' ? s.header.createdAt : Date.now(),
+        })
+        count += 1
+      }
+      return count
+    }
+
+    if (!ctx.get('sessionQuery') && ctx.get('sessions')) {
+      service.setHostSessionSyncer(syncFromLiveRegistry)
+      void service.syncHostSessions(true)
+    }
+  } catch {
+    // ignore on hosts without legacy sessions registry
+  }
+
   // 6. Hook `agent/pre-step` for on-demand L2 dynamic recall (human user steps ONLY, skips tool/result loops)
   ctx.on('agent/pre-step', async (payload, next): Promise<DshPreStepDecision> => {
+    captureModelRoute(payload.agent)
     const decision = await next()
     try {
       if (service.disposed || decision.kind === 'reject' || payload.signal?.aborted) {
@@ -910,6 +1029,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
   })
 
   ctx.on('agent/turn-stopping', (payload) => {
+    captureModelRoute(payload.agent)
     try {
       const captured = capture.flush(payload.agent?.session)
       if (service.disposed || !config.distill.enabled) return
