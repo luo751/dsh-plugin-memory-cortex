@@ -396,6 +396,29 @@ export interface DshConnectionService {
   requestRejection?(req: IncomingMessage): number | undefined
 }
 
+export interface DshSessionQueryService {
+  listSessions(signal?: AbortSignal): Promise<
+    Array<{
+      header: { id: string; createdAt?: number; cwd?: string; origin?: string }
+      live?: boolean
+      persisted?: boolean
+    }>
+  >
+  readTitleSnapshots?(
+    sessionIds: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<
+    Array<{
+      sessionId: string
+      status: 'fulfilled' | 'rejected'
+      value?: {
+        session?: { id?: string; createdAt?: number; cwd?: string }
+        title?: string | { title?: string; text?: string; value?: string } | null
+      }
+    }>
+  >
+}
+
 export interface DshToolsService {
   register(tool: DshToolDefinition<any, any>): () => void
 }
@@ -475,13 +498,20 @@ export interface MemoryCortexApi {
   resolveWorkspaceId(cwd?: string): string
   registerWorkspace(cwd: string): string
   listWorkspaces(): WorkspaceFolderInfo[]
-  registerSession(input: { sessionId: string; workspaceId?: string; title?: string; isExplicitTitle?: boolean }): ChatSessionInfo
+  registerSession(input: {
+    sessionId: string
+    workspaceId?: string
+    title?: string
+    isExplicitTitle?: boolean
+    lastSeenAt?: number
+  }): ChatSessionInfo
   listSessions(workspaceId?: string): ChatSessionInfo[]
   getSessionSettings(sessionId: string): ChatSessionInfo | null
   updateSessionSettings(
     sessionId: string,
     patch: { title?: string; memoryPaused?: boolean; personaOverride?: string | null },
   ): ChatSessionInfo | null
+  syncHostSessions(force?: boolean): Promise<number>
   getEngineMode(): EngineMode
   setEngineMode(mode: EngineMode): EngineMode
   getUiLanguage(): UiLanguage
@@ -567,6 +597,7 @@ declare module '@deepseek-ai/cordis' {
     llm: DshLlmService
     webServer: DshWebServerService
     connection: DshConnectionService
+    sessionQuery: DshSessionQueryService
   }
 
   interface Events {

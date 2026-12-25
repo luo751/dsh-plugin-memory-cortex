@@ -118,6 +118,8 @@ export class MemoryCortexService implements MemoryCortexApi {
   readonly profile: string
   private _disposed = false
   private _webUiUrl: string | null = null
+  private hostSessionSyncer: (() => Promise<number>) | null = null
+  private lastSessionSyncAt = 0
 
   constructor(config: Config, llmAdapter?: DistillLlmAdapter) {
     this.config = config
@@ -179,13 +181,32 @@ export class MemoryCortexService implements MemoryCortexApi {
     workspaceId?: string
     title?: string
     isExplicitTitle?: boolean
+    lastSeenAt?: number
   }): ChatSessionInfo {
     return this.store.upsertSession({
       sessionId: input.sessionId,
       workspaceId: input.workspaceId ?? this.workspaceId,
       title: input.title,
       isExplicitTitle: input.isExplicitTitle,
+      now: input.lastSeenAt,
     })
+  }
+
+  setHostSessionSyncer(syncer: (() => Promise<number>) | null): void {
+    this.hostSessionSyncer = syncer
+  }
+
+  async syncHostSessions(force = false): Promise<number> {
+    if (this._disposed || !this.hostSessionSyncer) return 0
+    const now = Date.now()
+    if (!force && now - this.lastSessionSyncAt < 4000) return 0
+    this.lastSessionSyncAt = now
+    try {
+      const timeoutPromise = new Promise<number>(resolve => setTimeout(() => resolve(0), 1500))
+      return await Promise.race([this.hostSessionSyncer(), timeoutPromise])
+    } catch {
+      return 0
+    }
   }
 
   listSessions(workspaceId?: string): ChatSessionInfo[] {
@@ -737,6 +758,70 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
     })
   } catch {
     // ignore
+  }
+
+  // 5b. Sync existing DSH sessions (with real titles) from `ctx.sessionQuery` when mounted
+  try {
+    ctx.inject(['sessionQuery'], (subCtx) => {
+      const syncer = async (): Promise<number> => {
+        if (service.disposed) return 0
+        const query = subCtx.sessionQuery
+        if (!query || typeof query.listSessions !== 'function') return 0
+        const records = await query.listSessions()
+        const top = records
+          .filter(r => r && r.header && r.header.id && r.header.origin !== 'subagent')
+          .slice(0, 40)
+        if (top.length === 0) return 0
+
+        const titleMap = new Map<string, string>()
+        if (typeof query.readTitleSnapshots === 'function') {
+          try {
+            const snaps = await query.readTitleSnapshots(top.map(r => r.header.id))
+            for (const snap of snaps) {
+              if (snap.status !== 'fulfilled') continue
+              const raw = snap.value?.title
+              let text = ''
+              if (typeof raw === 'string') text = raw.trim()
+              else if (raw && typeof raw === 'object') {
+                text = String(raw.title ?? raw.text ?? raw.value ?? '').trim()
+              }
+              if (text) titleMap.set(snap.sessionId, text)
+            }
+          } catch {
+            // Title fetch failure falls back gracefully to timestamp labels
+          }
+        }
+
+        let synced = 0
+        for (const rec of top) {
+          const id = rec.header.id
+          const wsId = rec.header.cwd ? service.resolveWorkspaceId(rec.header.cwd) : service.workspaceId
+          const realTitle = titleMap.get(id)
+          const ts = typeof rec.header.createdAt === 'number' ? rec.header.createdAt : Date.now()
+          const d = new Date(ts)
+          const pad = (n: number) => String(n).padStart(2, '0')
+          const fallbackTitle = `对话 ${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+          service.registerSession({
+            sessionId: id,
+            workspaceId: wsId,
+            title: realTitle ?? fallbackTitle,
+            isExplicitTitle: Boolean(realTitle),
+            lastSeenAt: ts,
+          })
+          synced += 1
+        }
+        return synced
+      }
+
+      service.setHostSessionSyncer(syncer)
+      void service.syncHostSessions(true)
+
+      subCtx.effect(() => () => {
+        service.setHostSessionSyncer(null)
+      })
+    })
+  } catch {
+    // Host may not expose sessionQuery — live event capture still works
   }
 
   // 6. Hook `agent/pre-step` for on-demand L2 dynamic recall (human user steps ONLY, skips tool/result loops)

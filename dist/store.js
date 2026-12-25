@@ -1505,16 +1505,17 @@ export class MemoryStore {
             };
         }
         const nextWs = cleanWs !== 'global' ? cleanWs : existing.workspaceId;
-        const existingIsGeneric = existing.title.startsWith('对话 ') && existing.title.length <= 10;
+        const existingIsGeneric = existing.title.startsWith('对话 ') && existing.title.length <= 16;
         const nextTitle = cleanTitle && (input.isExplicitTitle || existingIsGeneric) ? cleanTitle : existing.title;
+        const nextSeen = Math.max(existing.lastSeenAt, now);
         this.db
             .prepare('UPDATE sessions SET workspace_id = ?, title = ?, last_seen_at = ? WHERE session_id = ?')
-            .run(nextWs, nextTitle, now, cleanId);
+            .run(nextWs, nextTitle, nextSeen, cleanId);
         return {
             ...existing,
             workspaceId: nextWs,
             title: nextTitle,
-            lastSeenAt: now,
+            lastSeenAt: nextSeen,
         };
     }
     getSession(sessionId) {

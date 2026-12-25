@@ -163,4 +163,70 @@ describe('v1.3.0 Per-Chat (Session) Memory Controls', () => {
       await fork.dispose()
     }
   })
+
+  it('syncs existing non-subagent DSH chats with real titles from ctx.sessionQuery', async () => {
+    const ctx = new Context()
+    const routes: DshWebServerRoute[] = []
+    ctx.provide('webServer', {
+      register(route: DshWebServerRoute) {
+        routes.push(route)
+        return () => {}
+      },
+    })
+    ctx.provide('sessionQuery', {
+      async listSessions() {
+        return [
+          {
+            header: {
+              id: 'hist-1',
+              createdAt: Date.now() - 1000,
+              cwd: 'C:\\Users\\demo\\Documents\\deepseek-harness\\default-workspace',
+            },
+          },
+          {
+            header: {
+              id: 'hist-sub',
+              createdAt: Date.now(),
+              cwd: 'C:\\Users\\demo\\Documents\\deepseek-harness\\default-workspace',
+              origin: 'subagent',
+            },
+          },
+        ]
+      },
+      async readTitleSnapshots(ids: readonly string[]) {
+        return ids.map(id => ({
+          sessionId: id,
+          status: 'fulfilled' as const,
+          value: { title: id === 'hist-1' ? { text: '历史项目讨论' } : { text: '子代理内部任务' } },
+        }))
+      },
+    })
+
+    const fork = ctx.plugin(
+      MemoryCortexPlugin,
+      MemoryCortexPlugin.resolveConfig({
+        dbPath: ':memory:',
+        workspaceRoot: 'C:\\Users\\demo\\Documents\\deepseek-harness\\default-workspace',
+        metabolism: { maintenanceIntervalMs: 0 },
+        webUi: { enabled: true, standalone: false },
+      }),
+    )
+    await fork
+
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      void routes[0]!.handler(req, res)
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as AddressInfo).port
+    try {
+      const ovRes = await fetch(`http://127.0.0.1:${port}/dsh-memory-cortex/api/overview?lang=zh`)
+      const ov = (await ovRes.json()) as { sessions: Array<{ sessionId: string; title: string }> }
+      assert.equal(ov.sessions.length, 1)
+      assert.equal(ov.sessions[0]!.sessionId, 'hist-1')
+      assert.equal(ov.sessions[0]!.title, '历史项目讨论')
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      await fork.dispose()
+    }
+  })
 })

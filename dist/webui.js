@@ -431,6 +431,7 @@ export class MemoryWebUiServer {
                 return;
             }
             if (method === 'GET' && pathname === '/api/overview') {
+                await this.service.syncHostSessions();
                 const folderKey = this.resolveFolderKey(parsedUrl.searchParams.get('folder'));
                 const sessionParam = (parsedUrl.searchParams.get('session') ?? '').trim() || null;
                 sendJson(res, 200, this.buildOverview(folderKey, lang, sessionParam));

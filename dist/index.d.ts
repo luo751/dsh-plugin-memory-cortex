@@ -35,6 +35,8 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     readonly profile: string;
     private _disposed;
     private _webUiUrl;
+    private hostSessionSyncer;
+    private lastSessionSyncAt;
     constructor(config: Config, llmAdapter?: DistillLlmAdapter);
     get disposed(): boolean;
     get webUiUrl(): string | null;
@@ -47,7 +49,10 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         workspaceId?: string;
         title?: string;
         isExplicitTitle?: boolean;
+        lastSeenAt?: number;
     }): ChatSessionInfo;
+    setHostSessionSyncer(syncer: (() => Promise<number>) | null): void;
+    syncHostSessions(force?: boolean): Promise<number>;
     listSessions(workspaceId?: string): ChatSessionInfo[];
     getSessionSettings(sessionId: string): ChatSessionInfo | null;
     updateSessionSettings(sessionId: string, patch: {
