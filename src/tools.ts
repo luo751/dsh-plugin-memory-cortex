@@ -7,17 +7,6 @@ import type {
   MemoryTier,
 } from './types.js'
 
-const SHARED_TOOL_GUIDANCE = {
-  section: 'tools:memory-cortex',
-  order: 2350,
-  text: [
-    'Long-term memory tools (`memory_save`, `memory_search`, `memory_correct`, `memory_forget`):',
-    '- Save durable decisions, pitfalls, user rules, or preferences with concise titles and optional `topicKey` (e.g. `infra:database`) so future updates supersede stale facts cleanly.',
-    '- Never store raw secrets, API keys, or passwords.',
-    '- Use `memory_correct` when an earlier memory becomes outdated or wrong; use `rollback` to revert mistakes.',
-  ].join('\n'),
-}
-
 function resolveExecWorkspace(api: MemoryCortexApi, exec?: DshToolRunContext): string {
   const cwd = exec?.cwd ?? exec?.agent?.session?.cwd
   return cwd ? api.resolveWorkspaceId(cwd) : api.workspaceId
@@ -29,6 +18,8 @@ function resolveExecSessionId(exec?: DshToolRunContext): string | null {
 
 /**
  * Create the 4 compact, high-cohesion model-callable memory tools (<550 schema tokens total).
+ * Strictly conforms to DSH 0.4.0 JSON Schema subset (object-rooted parameters/output,
+ * required arrays on parent object nodes only, no invalid numeric guidance orders, host: 'independent').
  */
 export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, any>[] {
   const memorySave: DshToolDefinition<
@@ -53,55 +44,61 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
     }
   > = {
     name: 'memory_save',
+    host: 'independent',
     description:
-      'Persist a structured long-term memory (L0 pinned rule, L1 project working decision/pitfall/todo, or L2 reusable experience). Supports topicKey conflict supersession and automatic DLP secret sanitization.',
-    guidance: SHARED_TOOL_GUIDANCE,
+      'Persist a durable long-term memory (L0 pinned rule, L1 project working decision/pitfall/todo, or L2 reusable experience). Use concise titles and optional topicKey (e.g. "infra:database") so future updates supersede stale facts cleanly. Never store raw secrets, API keys, or passwords; automatic DLP sanitization runs on save.',
     isConcurrencySafe: () => false,
     parameters: {
-      title: { type: 'string', required: true, description: 'Short descriptive title' },
-      content: { type: 'string', required: true, description: 'Concise factual conclusion or rule' },
-      tier: {
-        type: 'string',
-        enum: ['L0', 'L1', 'L2'],
-        description: 'L0=mandatory rule, L1=project working memory, L2=long-term experience (default L2)',
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        title: { type: 'string', description: 'Short descriptive title' },
+        content: { type: 'string', description: 'Concise factual conclusion or rule' },
+        tier: {
+          type: 'string',
+          enum: ['L0', 'L1', 'L2'],
+          description: 'L0=mandatory rule, L1=project working memory, L2=long-term experience (default L2)',
+        },
+        category: {
+          type: 'string',
+          enum: ['rule', 'decision', 'pitfall', 'todo', 'preference', 'fact', 'experience'],
+          description: 'Semantic category',
+        },
+        scope: {
+          type: 'string',
+          enum: ['workspace', 'global'],
+          description: 'workspace (repo-isolated) or global',
+        },
+        topicKey: {
+          type: 'string',
+          description: 'Optional stable topic key (e.g. "db:primary") to auto-supersede older conflicting facts',
+        },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional search tags',
+        },
+        confidence: {
+          type: 'number',
+          description: 'Initial confidence in [0.1, 1.0]',
+        },
       },
-      category: {
-        type: 'string',
-        enum: ['rule', 'decision', 'pitfall', 'todo', 'preference', 'fact', 'experience'],
-        description: 'Semantic category',
-      },
-      scope: {
-        type: 'string',
-        enum: ['workspace', 'global'],
-        description: 'workspace (repo-isolated) or global',
-      },
-      topicKey: {
-        type: 'string',
-        description: 'Optional stable topic key (e.g. "db:primary") to auto-supersede older conflicting facts',
-      },
-      tags: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Optional search tags',
-      },
-      confidence: {
-        type: 'number',
-        description: 'Initial confidence in [0.1, 1.0]',
-      },
+      required: ['title', 'content'],
     },
     output: {
       schema: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          outcome: { type: 'string', required: true },
-          id: { type: 'string', required: true },
-          tier: { type: 'string', required: true },
-          scope: { type: 'string', required: true },
-          revision: { type: 'integer', required: true },
-          supersededId: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
-          redactions: { type: 'integer', required: true },
+          outcome: { type: 'string' },
+          id: { type: 'string' },
+          tier: { type: 'string' },
+          scope: { type: 'string' },
+          revision: { type: 'integer' },
+          supersededId: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          redactions: { type: 'integer' },
         },
+        required: ['outcome', 'id', 'tier', 'scope', 'revision', 'supersededId', 'redactions'],
       },
       render: (_args, val) => [
         {
@@ -111,6 +108,9 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
       ],
     },
     async execute(args, exec) {
+      if (!args || typeof args.title !== 'string' || typeof args.content !== 'string') {
+        throw new Error('memory_save requires string title and content')
+      }
       const res = await api.save({
         title: args.title,
         content: args.content,
@@ -159,25 +159,49 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
     }
   > = {
     name: 'memory_search',
+    host: 'independent',
     description:
       'Hybrid CJK + lexical + semantic search across long-term memories. Supports short 1-2 char Chinese terms, phrases, code identifiers, and cross-language queries.',
-    guidance: SHARED_TOOL_GUIDANCE,
     isConcurrencySafe: () => true,
     parameters: {
-      query: { type: 'string', required: true, description: 'Search query in Chinese, English, or code tokens' },
-      tier: { type: 'string', enum: ['L0', 'L1', 'L2'], description: 'Optional tier filter' },
-      scope: { type: 'string', enum: ['all', 'workspace', 'global'], description: 'Scope filter (default all)' },
-      includeHistory: { type: 'boolean', description: 'Include superseded historical versions (default false)' },
-      limit: { type: 'integer', description: 'Max results (default 6)' },
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        query: { type: 'string', description: 'Search query in Chinese, English, or code tokens' },
+        tier: { type: 'string', enum: ['L0', 'L1', 'L2'], description: 'Optional tier filter' },
+        scope: { type: 'string', enum: ['all', 'workspace', 'global'], description: 'Scope filter (default all)' },
+        includeHistory: { type: 'boolean', description: 'Include superseded historical versions (default false)' },
+        limit: { type: 'integer', description: 'Max results (default 6)' },
+      },
+      required: ['query'],
     },
     output: {
       schema: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          count: { type: 'integer', required: true },
-          items: { type: 'array', required: true },
+          count: { type: 'integer' },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                id: { type: 'string' },
+                tier: { type: 'string' },
+                category: { type: 'string' },
+                scope: { type: 'string' },
+                status: { type: 'string' },
+                title: { type: 'string' },
+                summary: { type: 'string' },
+                score: { type: 'number' },
+                revision: { type: 'integer' },
+              },
+              required: ['id', 'tier', 'category', 'scope', 'status', 'title', 'summary', 'score', 'revision'],
+            },
+          },
         },
+        required: ['count', 'items'],
       },
       render: (_args, val) => [
         {
@@ -195,6 +219,9 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
       ],
     },
     async execute(args, exec) {
+      if (!args || typeof args.query !== 'string') {
+        throw new Error('memory_search requires a string query')
+      }
       const results = await api.search({
         query: args.query,
         workspaceId: resolveExecWorkspace(api, exec),
@@ -237,32 +264,38 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
     }
   > = {
     name: 'memory_correct',
+    host: 'independent',
     description:
       'Correct an outdated or inaccurate memory by creating a superseding revision (action="supersede"), or atomically revert a mistaken revision/deletion (action="rollback").',
-    guidance: SHARED_TOOL_GUIDANCE,
     isConcurrencySafe: () => false,
     parameters: {
-      action: {
-        type: 'string',
-        enum: ['supersede', 'rollback'],
-        description: 'supersede (default) creates a newer revision; rollback reverts to previous revision',
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['supersede', 'rollback'],
+          description: 'supersede (default) creates a newer revision; rollback reverts to previous revision',
+        },
+        targetId: { type: 'string', description: 'Memory ID to correct or roll back' },
+        newContent: { type: 'string', description: 'Updated content (required when action="supersede")' },
+        newTitle: { type: 'string', description: 'Optional updated title' },
+        reason: { type: 'string', description: 'Audit reason for the correction or rollback' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Optional updated tags' },
       },
-      targetId: { type: 'string', required: true, description: 'Memory ID to correct or roll back' },
-      newContent: { type: 'string', description: 'Updated content (required when action="supersede")' },
-      newTitle: { type: 'string', description: 'Optional updated title' },
-      reason: { type: 'string', required: true, description: 'Audit reason for the correction or rollback' },
-      tags: { type: 'array', items: { type: 'string' }, description: 'Optional updated tags' },
+      required: ['targetId', 'reason'],
     },
     output: {
       schema: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          action: { type: 'string', required: true },
-          activeId: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
-          previousId: { type: 'string', required: true },
-          revision: { oneOf: [{ type: 'integer' }, { type: 'null' }], required: true },
+          action: { type: 'string' },
+          activeId: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          previousId: { type: 'string' },
+          revision: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
         },
+        required: ['action', 'activeId', 'previousId', 'revision'],
       },
       render: (_args, val) => [
         {
@@ -274,6 +307,9 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
       ],
     },
     async execute(args) {
+      if (!args || typeof args.targetId !== 'string' || typeof args.reason !== 'string') {
+        throw new Error('memory_correct requires targetId and reason')
+      }
       const action = args.action ?? 'supersede'
       if (action === 'rollback') {
         const restored = api.rollback(args.targetId, args.reason)
@@ -316,24 +352,30 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
     }
   > = {
     name: 'memory_forget',
+    host: 'independent',
     description:
       'Move an obsolete memory to the soft-delete recycle bin (action="trash") or restore it from the recycle bin (action="restore").',
-    guidance: SHARED_TOOL_GUIDANCE,
     isConcurrencySafe: () => false,
     parameters: {
-      action: { type: 'string', enum: ['trash', 'restore'], description: 'trash (default) or restore' },
-      id: { type: 'string', required: true, description: 'Memory ID' },
-      reason: { type: 'string', description: 'Optional reason for trashing' },
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['trash', 'restore'], description: 'trash (default) or restore' },
+        id: { type: 'string', description: 'Memory ID' },
+        reason: { type: 'string', description: 'Optional reason for trashing' },
+      },
+      required: ['id'],
     },
     output: {
       schema: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          action: { type: 'string', required: true },
-          id: { type: 'string', required: true },
-          success: { type: 'boolean', required: true },
+          action: { type: 'string' },
+          id: { type: 'string' },
+          success: { type: 'boolean' },
         },
+        required: ['action', 'id', 'success'],
       },
       render: (_args, val) => [
         {
@@ -345,6 +387,9 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
       ],
     },
     async execute(args) {
+      if (!args || typeof args.id !== 'string') {
+        throw new Error('memory_forget requires string id')
+      }
       const action = args.action ?? 'trash'
       if (action === 'restore') {
         const restored = api.restore(args.id)

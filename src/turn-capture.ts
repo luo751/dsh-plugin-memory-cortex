@@ -1,27 +1,38 @@
 /**
- * Collects the human prompts and the assistant answers of one DSH turn from the
- * authoritative `session/event` stream.
+ * Collects the human prompts, assistant answers, and tool call/result trajectory
+ * of one DSH turn from the authoritative `session/event` stream.
  *
  * Real DSH `agent/turn-stopping` only carries `{ agent, turn, signal }` — it has no
  * conversation text — so the text has to be captured from `user/message` and
  * `assistant/message` session events and flushed when the turn is about to close.
+ * `tool/call` and `tool/result` events are forwarded so the Pitfall Shield can
+ * automatically detect failure -> recovery loops.
  */
 
+import type { ToolStepRecord } from './types.js'
+
 const MAX_SIDE_CHARS = 4000
+const MAX_TOOL_SUMMARY_CHARS = 240
 
 interface SessionLike {
   readonly id?: string
-  readonly header?: { readonly origin?: string }
+  readonly cwd?: string
+  readonly header?: { readonly origin?: string; readonly cwd?: string }
 }
 
 interface TurnBuffer {
   users: string[]
   assistants: string[]
+  pendingTools: Map<string, string>
 }
 
 export interface CapturedTurn {
   readonly userText: string
   readonly assistantText: string
+}
+
+export interface TurnCaptureOptions {
+  readonly onToolStep?: (step: ToolStepRecord, sessionCwd?: string) => void
 }
 
 /** Flatten a DSH message `content` (string or content-block array) into plain text. */
@@ -38,17 +49,27 @@ export function contentToText(content: unknown): string {
   return parts.join('\n')
 }
 
-function clip(text: string): string {
-  return text.length > MAX_SIDE_CHARS ? text.slice(text.length - MAX_SIDE_CHARS) : text
+function clip(text: string, max = MAX_SIDE_CHARS): string {
+  return text.length > max ? text.slice(text.length - max) : text
+}
+
+function clipStart(text: string, max = MAX_TOOL_SUMMARY_CHARS): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
 export class TurnCapture {
   private readonly buffers = new WeakMap<object, TurnBuffer>()
+  private readonly onToolStep?: (step: ToolStepRecord, sessionCwd?: string) => void
+
+  constructor(options?: TurnCaptureOptions) {
+    this.onToolStep = options?.onToolStep
+  }
 
   private bufferOf(session: object): TurnBuffer {
     let buf = this.buffers.get(session)
     if (!buf) {
-      buf = { users: [], assistants: [] }
+      buf = { users: [], assistants: [], pendingTools: new Map() }
       this.buffers.set(session, buf)
     }
     return buf
@@ -58,7 +79,8 @@ export class TurnCapture {
   onSessionEvent(session: unknown, event: unknown): void {
     try {
       if (!session || typeof session !== 'object' || !event || typeof event !== 'object') return
-      if ((session as SessionLike).header?.origin === 'subagent') return
+      const s = session as SessionLike
+      if (s.header?.origin === 'subagent') return
       const ev = event as { type?: string; data?: Record<string, unknown> }
       const data = ev.data
       if (!data) return
@@ -76,6 +98,38 @@ export class TurnCapture {
         const message = data.message as { content?: unknown } | undefined
         const text = contentToText(message?.content).trim()
         if (text) this.bufferOf(session).assistants.push(text)
+        return
+      }
+
+      if (ev.type === 'tool/call') {
+        const callId = typeof data.callId === 'string' ? data.callId : undefined
+        const toolName = typeof data.name === 'string' ? data.name : undefined
+        if (callId && toolName) {
+          this.bufferOf(session).pendingTools.set(callId, toolName)
+        }
+        return
+      }
+
+      if (ev.type === 'tool/result' && this.onToolStep) {
+        const callId = typeof data.callId === 'string' ? data.callId : undefined
+        const buf = this.bufferOf(session)
+        const toolName =
+          (callId ? buf.pendingTools.get(callId) : undefined) ??
+          (typeof data.name === 'string' ? data.name : 'tool')
+        if (callId) buf.pendingTools.delete(callId)
+        const message = data.message as { content?: unknown; isError?: unknown } | undefined
+        const isError = Boolean(data.isError ?? message?.isError)
+        const rawSummary = contentToText(data.content ?? message?.content)
+        const summary = clipStart(rawSummary)
+        this.onToolStep(
+          {
+            sessionId: s.id,
+            toolName,
+            isError,
+            summary,
+          },
+          s.cwd ?? s.header?.cwd,
+        )
       }
     } catch {
       // Capture must never disturb the host event loop.

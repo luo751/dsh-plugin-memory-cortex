@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Config, computeWorkspaceId, resolveConfig } from './config.js';
 import { AsyncDistiller } from './distiller.js';
 import { createEmbeddingProvider } from './embedding.js';
@@ -334,114 +335,251 @@ export async function apply(ctx, rawConfig) {
         }
         await service.dispose();
     });
-    // 3. Start built-in local Web UI server managed strictly by Cordis ctx.effect (auto-stops & releases port on dispose)
+    // 3. Visual Memory Management UI:
+    //    - Inside DSH: mount directly onto `ctx.webServer` at `/dsh-memory-cortex` (no separate port needed!)
+    //    - Standalone: only start a local TCP server when `config.webUi.standalone === true`
+    const webUi = new MemoryWebUiServer(service, config);
     if (config.webUi.enabled) {
-        const webUi = new MemoryWebUiServer(service, config);
-        const url = await webUi.start();
-        service.setWebUiUrl(url);
-        ctx.effect(() => async () => {
-            service.setWebUiUrl(null);
-            await webUi.stop();
-        });
+        try {
+            ctx.inject(['webServer'], (subCtx) => {
+                try {
+                    const checkRejected = (req, res) => {
+                        try {
+                            const conn = typeof subCtx.get === 'function' ? subCtx.get('connection') : undefined;
+                            if (!conn || typeof conn.requestRejection !== 'function')
+                                return false;
+                            const code = conn.requestRejection(req);
+                            if (!code)
+                                return false;
+                            res.statusCode = code;
+                            res.end();
+                            return true;
+                        }
+                        catch {
+                            return false;
+                        }
+                    };
+                    const routeHandler = (req, res) => {
+                        if (checkRejected(req, res))
+                            return;
+                        void webUi.handleRequest(req, res, '/dsh-memory-cortex').catch(() => {
+                            if (!res.headersSent) {
+                                res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                            }
+                            res.end(JSON.stringify({ error: 'internal', message: '操作暂时没成功，请稍后再试' }));
+                        });
+                    };
+                    const offExact = subCtx.webServer.register({
+                        kind: 'exact',
+                        path: '/dsh-memory-cortex',
+                        handler: routeHandler,
+                    });
+                    const offPrefix = subCtx.webServer.register({
+                        kind: 'prefix',
+                        path: '/dsh-memory-cortex/',
+                        handler: routeHandler,
+                    });
+                    service.setWebUiUrl('/dsh-memory-cortex/');
+                    subCtx.effect(() => () => {
+                        service.setWebUiUrl(null);
+                        try {
+                            offPrefix();
+                        }
+                        catch { /* ignore */ }
+                        try {
+                            offExact();
+                        }
+                        catch { /* ignore */ }
+                    });
+                }
+                catch {
+                    // webServer mount failure must never crash host startup
+                }
+            });
+        }
+        catch {
+            // ignore if host does not support webServer injection
+        }
+        if (config.webUi.standalone) {
+            const url = await webUi.start();
+            service.setWebUiUrl(url);
+            ctx.effect(() => async () => {
+                service.setWebUiUrl(null);
+                await webUi.stop();
+            });
+        }
     }
     // 4. Inject into DSH `systemPrompt` service when mounted (L0 KV-Cache stable section + L1 working context)
-    ctx.inject(['systemPrompt'], (subCtx) => {
-        const disposePinned = subCtx.systemPrompt.section({
-            name: 'memory-cortex:pinned',
-            order: 550,
-            interpolate: false,
-            text: (asmCtx) => {
-                const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd;
-                return service.renderPinnedSection(service.resolveWorkspaceId(cwd));
-            },
-            retirement: 'Persistent memory rules section retired.',
+    try {
+        ctx.inject(['systemPrompt'], (subCtx) => {
+            try {
+                const disposePinned = subCtx.systemPrompt.section({
+                    name: 'memory-cortex:pinned',
+                    order: 550,
+                    interpolate: false,
+                    text: (asmCtx) => {
+                        try {
+                            const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd;
+                            return service.renderPinnedSection(service.resolveWorkspaceId(cwd));
+                        }
+                        catch {
+                            return '';
+                        }
+                    },
+                    retirement: 'Persistent memory rules section retired.',
+                });
+                const disposeWorking = subCtx.systemPrompt.context({
+                    name: 'memory-cortex:working',
+                    order: 150,
+                    interpolate: false,
+                    text: (asmCtx) => {
+                        try {
+                            const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd;
+                            return service.renderWorkingContext(service.resolveWorkspaceId(cwd));
+                        }
+                        catch {
+                            return '';
+                        }
+                    },
+                });
+                subCtx.effect(() => () => {
+                    try {
+                        disposeWorking();
+                    }
+                    catch { /* ignore */ }
+                    try {
+                        disposePinned();
+                    }
+                    catch { /* ignore */ }
+                });
+            }
+            catch {
+                // systemPrompt registration failure must never crash host
+            }
         });
-        const disposeWorking = subCtx.systemPrompt.context({
-            name: 'memory-cortex:working',
-            order: 150,
-            interpolate: false,
-            text: (asmCtx) => {
-                const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd;
-                return service.renderWorkingContext(service.resolveWorkspaceId(cwd));
-            },
-        });
-        subCtx.effect(() => () => {
-            disposeWorking();
-            disposePinned();
-        });
-    });
+    }
+    catch {
+        // ignore
+    }
     // 5. Register 4 compact model-callable tools into `ctx.tools` when mounted
-    ctx.inject(['tools'], (subCtx) => {
-        const disposers = createMemoryTools(service).map(tool => subCtx.tools.register(tool));
-        subCtx.effect(() => () => {
-            for (const dispose of disposers.reverse())
-                dispose();
+    try {
+        ctx.inject(['tools'], (subCtx) => {
+            const disposers = [];
+            for (const tool of createMemoryTools(service)) {
+                try {
+                    disposers.push(subCtx.tools.register(tool));
+                }
+                catch {
+                    // Isolate individual tool registration failures
+                }
+            }
+            subCtx.effect(() => () => {
+                for (const dispose of disposers.reverse()) {
+                    try {
+                        dispose();
+                    }
+                    catch { /* ignore */ }
+                }
+            });
         });
-    });
+    }
+    catch {
+        // ignore
+    }
     // 6. Hook `agent/pre-step` for on-demand L2 dynamic recall (human user steps ONLY, skips tool/result loops)
     ctx.on('agent/pre-step', async (payload, next) => {
         const decision = await next();
-        if (service.disposed || decision.kind === 'reject' || payload.signal?.aborted) {
+        try {
+            if (service.disposed || decision.kind === 'reject' || payload.signal?.aborted) {
+                return decision;
+            }
+            const userMsg = [...decision.messages].reverse().find(m => m.source?.kind === 'user');
+            if (!userMsg)
+                return decision;
+            const queryText = extractMessageText(userMsg).trim();
+            if (queryText.length < 2)
+                return decision;
+            const sessionId = payload.agent?.session?.id ?? payload.agent?.id ?? 'default-session';
+            const workspaceId = service.resolveWorkspaceId(payload.agent?.session?.cwd);
+            const recall = await service.buildRecallReminder({
+                sessionId,
+                workspaceId,
+                query: queryText,
+                turn: payload.turn,
+            });
+            if (!recall.text)
+                return decision;
+            const reminderMessage = {
+                id: randomUUID(),
+                role: 'user',
+                content: [{ type: 'text', text: recall.text }],
+                source: {
+                    kind: 'memory-cortex-recall',
+                    form: 'snapshot',
+                    sections: [{ name: 'memory-cortex-recall', text: recall.text }],
+                },
+            };
+            return {
+                ...decision,
+                messages: [...decision.messages, reminderMessage],
+            };
+        }
+        catch {
             return decision;
         }
-        const userMsg = [...decision.messages].reverse().find(m => m.source?.kind === 'user');
-        if (!userMsg)
-            return decision;
-        const queryText = extractMessageText(userMsg).trim();
-        if (queryText.length < 2)
-            return decision;
-        const sessionId = payload.agent?.session?.id ?? payload.agent?.id ?? 'default-session';
-        const workspaceId = service.resolveWorkspaceId(payload.agent?.session?.cwd);
-        const recall = await service.buildRecallReminder({
-            sessionId,
-            workspaceId,
-            query: queryText,
-            turn: payload.turn,
-        });
-        if (!recall.text)
-            return decision;
-        const reminderMessage = {
-            role: 'user',
-            content: [{ type: 'text', text: recall.text }],
-            source: {
-                kind: 'memory-cortex-recall',
-                form: 'snapshot',
-                sections: [{ name: 'memory-cortex-recall', text: recall.text }],
-            },
-        };
-        return {
-            ...decision,
-            messages: [...decision.messages, reminderMessage],
-        };
     });
-    // 7. Hook turn completion events for non-blocking asynchronous distillation
+    // 7. Hook turn completion events for non-blocking asynchronous distillation & pitfall tracking
     // Real DSH `agent/turn-stopping` carries no text, so collect it from `session/event`.
-    const capture = new TurnCapture();
+    const capture = new TurnCapture({
+        onToolStep: (step, sessionCwd) => {
+            if (service.disposed)
+                return;
+            try {
+                service.recordToolStep({
+                    ...step,
+                    workspaceId: service.resolveWorkspaceId(sessionCwd),
+                });
+            }
+            catch {
+                // Never disturb host event loop
+            }
+        },
+    });
     ctx.on('session/event', (session, event) => {
         if (service.disposed)
             return;
         capture.onSessionEvent(session, event);
     });
     ctx.on('agent/turn-stopping', (payload) => {
-        const captured = capture.flush(payload.agent?.session);
-        if (service.disposed || !config.distill.enabled)
-            return;
-        const userText = payload.userText ?? captured?.userText ?? '';
-        const assistantText = payload.assistantText ?? captured?.assistantText ?? '';
-        if (!userText && !assistantText)
-            return;
-        service.enqueueDistill({
-            sessionId: payload.agent?.session?.id ?? payload.agent?.id,
-            workspaceId: service.resolveWorkspaceId(payload.agent?.session?.cwd),
-            profile: service.profile,
-            userText,
-            assistantText,
-        });
+        try {
+            const captured = capture.flush(payload.agent?.session);
+            if (service.disposed || !config.distill.enabled)
+                return;
+            const userText = payload.userText ?? captured?.userText ?? '';
+            const assistantText = payload.assistantText ?? captured?.assistantText ?? '';
+            if (!userText && !assistantText)
+                return;
+            service.enqueueDistill({
+                sessionId: payload.agent?.session?.id ?? payload.agent?.id,
+                workspaceId: service.resolveWorkspaceId(payload.agent?.session?.cwd),
+                profile: service.profile,
+                userText,
+                assistantText,
+            });
+        }
+        catch {
+            // Never disturb host turn shutdown
+        }
     });
     ctx.on('memory-cortex/turn-complete', (payload) => {
-        if (service.disposed || !config.distill.enabled)
-            return;
-        service.enqueueDistill(payload);
+        try {
+            if (service.disposed || !config.distill.enabled)
+                return;
+            service.enqueueDistill(payload);
+        }
+        catch {
+            // Never throw
+        }
     });
 }
 export default { name, Config, apply };

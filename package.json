@@ -1,7 +1,7 @@
 {
   "name": "dsh-memory-cortex",
-  "version": "1.0.0",
-  "description": "Production-grade long-term memory plugin for DeepSeek Harness (DSH) built on Cordis — featuring KV-cache-safe 3-tier memory, zero-native CJK 4-arm hybrid retrieval (node:sqlite FTS5 + bilingual semantic reranking), supersession chains, recycle-bin rollback, async distillation, and built-in DLP privacy guard.",
+  "version": "1.1.0",
+  "description": "Production-grade long-term memory plugin for DeepSeek Harness (DSH) with embedded visual panel inside DSH, CJK hybrid retrieval, pitfall shield, habit observer, rule clash detector, focus modes, and DLP privacy guard.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,6 +10,7 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./client": "./dist/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -19,12 +20,20 @@
     "docs",
     "README.md"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/luo751/dsh-plugin-memory-cortex.git"
+  },
+  "homepage": "https://github.com/luo751/dsh-plugin-memory-cortex#readme",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
-    "engines": {
-      "dsh": ">=0.2.2-rc.3"
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ],
+      "platform": "web"
     }
   },
   "keywords": [
@@ -39,20 +48,28 @@
   ],
   "license": "MIT",
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.13.0",
+    "dsh": ">=0.2.2-rc.3"
   },
   "scripts": {
     "clean": "node -e \"const fs=require('node:fs'); fs.rmSync('dist',{recursive:true,force:true}); fs.rmSync('dist-tests',{recursive:true,force:true});\"",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('src/client.js','dist/client.js')\"",
     "build:tests": "tsc -p tsconfig.test.json",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "test": "npm run clean && npm run build && npm run build:tests && node --test dist-tests/tests/*.test.js"
   },
-  "dependencies": {
-    "@deepseek-ai/cordis": "^4.2.1",
-    "@deepseek-ai/schemastery": "^3.20.1"
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1 || ^4.2.0-alpha.0",
+    "@deepseek-ai/schemastery": "^3.18.1"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@deepseek-ai/cordis": "^4.2.1",
+    "@deepseek-ai/schemastery": "^3.20.1",
     "@types/node": "^22.13.10",
     "typescript": "^5.8.2"
   }

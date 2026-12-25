@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 
 /** Three-tier hierarchical memory classification. */
@@ -272,6 +273,7 @@ export interface DshTextBlock {
 }
 
 export interface DshUserMessage {
+  readonly id?: string
   readonly role: 'user'
   readonly content: readonly DshTextBlock[] | string
   readonly source?: {
@@ -332,17 +334,33 @@ export interface DshToolDefinition<TArgs = Record<string, unknown>, TOut = unkno
   readonly name: string
   readonly description: string
   readonly parameters: Record<string, unknown>
+  readonly host?: 'bound' | 'explicit' | 'independent'
   readonly output?: {
     readonly schema: Record<string, unknown>
     render(args: TArgs, value: TOut): DshTextBlock[]
   }
   readonly guidance?: {
-    readonly section: string
-    readonly order: number
-    readonly text: string
+    readonly section?: string
+    readonly order: string | number
+    readonly text: string | ((available: readonly string[]) => string)
+    readonly retirement?: string
   }
   isConcurrencySafe?(args: TArgs): boolean
   execute(args: TArgs, exec?: DshToolRunContext): Promise<TOut>
+}
+
+export interface DshWebServerRoute {
+  readonly kind: 'exact' | 'prefix'
+  readonly path: string
+  readonly handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+}
+
+export interface DshWebServerService {
+  register(route: DshWebServerRoute): () => void
+}
+
+export interface DshConnectionService {
+  requestRejection?(req: IncomingMessage): number | undefined
 }
 
 export interface DshToolsService {
@@ -497,6 +515,8 @@ declare module '@deepseek-ai/cordis' {
     systemPrompt: DshSystemPromptService
     tools: DshToolsService
     llm: DshLlmService
+    webServer: DshWebServerService
+    connection: DshConnectionService
   }
 
   interface Events {

@@ -123,6 +123,10 @@ export function renderWebUiHtml(initialLang = 'zh') {
       margin: 0 auto;
       padding: 26px 20px 72px;
     }
+    :root.is-embedded .container {
+      max-width: 100%;
+      padding: 14px 16px 36px;
+    }
 
     /* Header */
     .topbar {
@@ -963,9 +967,18 @@ export function renderWebUiHtml(initialLang = 'zh') {
       ).join('');
     }
 
+    const API_BASE = (() => {
+      try {
+        const p = String(window.location.pathname || '/');
+        const idx = p.indexOf('/dsh-memory-cortex');
+        if (idx >= 0) return p.slice(0, idx) + '/dsh-memory-cortex';
+      } catch {}
+      return '';
+    })();
+
     async function api(path, options) {
       const sep = path.includes('?') ? '&' : '?';
-      const res = await fetch(path + sep + 'lang=' + state.lang, {
+      const res = await fetch(API_BASE + path + sep + 'lang=' + state.lang, {
         headers: { 'Content-Type': 'application/json' },
         ...options
       });
@@ -1519,6 +1532,17 @@ export function renderWebUiHtml(initialLang = 'zh') {
       const next = cur === 'dark' ? 'light' : (cur === 'light' ? 'dark' : (prefersDark ? 'light' : 'dark'));
       root.setAttribute('data-theme', next);
     });
+
+    try {
+      const qp = new URLSearchParams(window.location.search || '');
+      if (qp.get('embedded') === '1') {
+        document.documentElement.classList.add('is-embedded');
+      }
+      const qTheme = qp.get('theme');
+      if (qTheme === 'dark' || qTheme === 'light') {
+        document.documentElement.setAttribute('data-theme', qTheme);
+      }
+    } catch {}
 
     applyStaticTranslations();
     refreshAll().catch(err => showToast(err.message));

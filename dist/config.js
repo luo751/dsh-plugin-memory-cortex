@@ -96,10 +96,12 @@ export const Config = Schema.object({
     }),
     webUi: Schema.object({
         enabled: Schema.boolean().default(true),
+        standalone: Schema.boolean().default(false),
         host: Schema.string().default('127.0.0.1'),
         port: Schema.number().min(0).max(65535).default(7999),
     }).default({
         enabled: true,
+        standalone: false,
         host: '127.0.0.1',
         port: 7999,
     }),

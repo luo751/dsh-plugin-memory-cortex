@@ -1,3 +1,4 @@
+import { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Config } from './config.js';
 import type { MemoryCortexApi } from './types.js';
 /**
@@ -21,6 +22,6 @@ export declare class MemoryWebUiServer {
     private getPersonaMap;
     private toFriendlyCard;
     private buildOverview;
-    private handleRequest;
+    handleRequest(req: IncomingMessage, res: ServerResponse, basePath?: string): Promise<void>;
 }
 //# sourceMappingURL=webui.d.ts.map

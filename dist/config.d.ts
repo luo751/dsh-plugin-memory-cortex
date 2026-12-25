@@ -84,11 +84,13 @@ export interface SmartEngineConfig {
     timeoutMs: number;
 }
 export interface WebUiConfig {
-    /** Enable built-in local visual memory management Web UI (default true). */
+    /** Enable built-in visual memory management UI (mounted on DSH webServer by default). */
     enabled: boolean;
-    /** Bind address; defaults to '127.0.0.1' for strict local-only security. */
+    /** Start a separate standalone HTTP server on host:port when true (default false inside DSH). */
+    standalone: boolean;
+    /** Bind address for standalone mode; defaults to '127.0.0.1' for strict local-only security. */
     host: string;
-    /** Listen port; defaults to 7999 (set 0 for OS-assigned ephemeral port). */
+    /** Listen port for standalone mode; defaults to 7999 (set 0 for OS-assigned ephemeral port). */
     port: number;
 }
 export interface Config {

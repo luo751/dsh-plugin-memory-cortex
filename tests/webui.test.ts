@@ -37,7 +37,7 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
           profile: 'webui-test',
           workspaceRoot: '/projects/我的博客项目',
           metabolism: { maintenanceIntervalMs: 0 },
-          webUi: { enabled: true, host: '127.0.0.1', port: 0 },
+          webUi: { enabled: true, standalone: true, host: '127.0.0.1', port: 0 },
         }),
       )
       await fork
@@ -260,7 +260,7 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
           profile: 'webui-test',
           workspaceRoot: '/projects/我的博客项目',
           metabolism: { maintenanceIntervalMs: 0 },
-          webUi: { enabled: true, host: '127.0.0.1', port: boundPort },
+          webUi: { enabled: true, standalone: true, host: '127.0.0.1', port: boundPort },
         }),
       )
       await reloadedFork

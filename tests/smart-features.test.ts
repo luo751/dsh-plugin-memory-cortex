@@ -224,7 +224,7 @@ describe('Bilingual Dictionary, Legacy Migration, Dual-Gear Engine & 4 Smart Mem
           dbPath,
           workspaceRoot: '/projects/个人助手',
           metabolism: { maintenanceIntervalMs: 0 },
-          webUi: { enabled: true, host: '127.0.0.1', port: 0 },
+          webUi: { enabled: true, standalone: true, host: '127.0.0.1', port: 0 },
         }),
       )
       await fork

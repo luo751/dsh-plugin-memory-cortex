@@ -384,13 +384,23 @@ export class MemoryWebUiServer {
     }
   }
 
-  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  public async handleRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    basePath = '',
+  ): Promise<void> {
     const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
     const lang = this.resolveLang(parsedUrl.searchParams.get('lang'))
 
     try {
       const method = req.method ?? 'GET'
-      const pathname = parsedUrl.pathname
+      let pathname = parsedUrl.pathname
+      if (basePath && pathname.startsWith(basePath)) {
+        pathname = pathname.slice(basePath.length) || '/'
+      }
+      if (!pathname.startsWith('/')) {
+        pathname = '/' + pathname
+      }
 
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         res.writeHead(200, {
