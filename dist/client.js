@@ -99,13 +99,13 @@ window.__ModuleLoader__.load({
       var containerStyle = {
         position: 'relative',
         width: '100%',
-        height: 'clamp(580px, calc(100vh - 200px), 860px)',
+        height: 'clamp(600px, calc(100vh - 180px), 900px)',
         minHeight: '580px',
-        marginTop: '8px',
+        marginTop: '6px',
         overflow: 'hidden',
-        borderRadius: '14px',
-        border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.18))',
-        background: 'var(--dsw-alias-bg-layer-1, transparent)',
+        borderRadius: '10px',
+        border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.16))',
+        background: 'transparent',
         boxSizing: 'border-box',
       }
 
@@ -116,7 +116,7 @@ window.__ModuleLoader__.load({
         display: 'block',
         background: 'transparent',
         opacity: loaded ? 1 : 0,
-        transition: 'opacity 160ms ease',
+        transition: 'opacity 140ms ease',
       }
 
       var loadingStyle = {
@@ -126,18 +126,18 @@ window.__ModuleLoader__.load({
         alignItems: 'center',
         justifyContent: 'center',
         fontSize: '13px',
-        color: 'var(--dsw-alias-label-tertiary, #78716c)',
+        color: 'var(--dsw-alias-label-tertiary, #71717a)',
         pointerEvents: 'none',
       }
 
       return h(
         'div',
         { style: containerStyle },
-        h('div', { style: loadingStyle }, '正在打开 AI 记忆备忘录…'),
+        h('div', { style: loadingStyle }, '正在加载记忆管理…'),
         h('iframe', {
           ref: iframeRef,
           src: src,
-          title: 'AI 记忆备忘录',
+          title: '记忆管理',
           style: iframeStyle,
           onLoad: function () {
             setLoaded(true)

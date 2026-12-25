@@ -346,7 +346,7 @@ describe('Bilingual Dictionary, Legacy Migration, Dual-Gear Engine & 4 Smart Mem
         assert.ok(!enOverviewText.includes(term), `English overview API must not leak "${term}"`)
       }
       assert.ok(enOverviewText.includes('Focused Work'))
-      assert.ok(enOverviewText.includes('Light & Fast'))
+      assert.ok(enOverviewText.includes('"label":"Light"'))
 
       await fork.dispose()
     } finally {

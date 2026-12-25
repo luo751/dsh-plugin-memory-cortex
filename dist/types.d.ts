@@ -164,6 +164,7 @@ export interface UpsertMemoryInput {
     changeReason?: string | null;
     sourceSessionId?: string | null;
     sessionOnly?: boolean;
+    paused?: boolean;
     privacyModeOverride?: 'redact' | 'reject';
     skipConflictCheck?: boolean;
 }

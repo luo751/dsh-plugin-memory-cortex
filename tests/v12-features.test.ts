@@ -112,7 +112,7 @@ describe('v1.2.0 Features (AI View Preview, Review Gate, Tags, Backup/Export)', 
       const mdRes = await fetch(`${base}/api/export?format=md&lang=zh`)
       assert.equal(mdRes.status, 200)
       const mdText = await mdRes.text()
-      assert.ok(mdText.includes('# AI 记忆备忘录'))
+      assert.ok(mdText.includes('# 记忆导出'))
       assert.ok(mdText.includes('发布前检查脚本'))
 
       const jsonRes = await fetch(`${base}/api/export?format=json&lang=zh`)

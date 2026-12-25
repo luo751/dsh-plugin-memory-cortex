@@ -32,69 +32,69 @@ interface RuleTemplate {
 const RULE_TEMPLATES: readonly RuleTemplate[] = [
   {
     id: 'concise_direct',
-    icon: '⚡',
+    icon: '',
     group: 'permanent',
     titleZh: '回答简短直接',
-    titleEn: 'Concise & Direct Answers',
-    descZh: '先给重点结论，少说客套和铺垫',
-    descEn: 'Lead with the main takeaway and skip fluff',
-    contentZh: '回答请尽量简短直接，少说客套话，先把最重要的结论放在第一行。',
-    contentEn: 'Keep answers brief and direct — skip filler and put the key takeaway on the first line.',
+    titleEn: 'Concise & direct answers',
+    descZh: '先说结论，少说客套和铺垫',
+    descEn: 'Lead with the main point and skip filler',
+    contentZh: '回答尽量简短直接，先说结论，少说客套话。',
+    contentEn: 'Keep answers concise and direct — lead with the main takeaway.',
   },
   {
     id: 'plan_before_edit',
-    icon: '🗺️',
+    icon: '',
     group: 'permanent',
-    titleZh: '改动前先说清楚方案',
-    titleEn: 'Explain Plan Before Editing',
-    descZh: '改重要文件前先用大白话打个招呼',
-    descEn: 'Briefly share what will change before touching important files',
-    contentZh: '修改重要文件前，先用通俗的话告诉我准备改哪里、为什么改，不要擅自删掉旧内容。',
-    contentEn: 'Before editing important files, briefly explain what you plan to change and why without removing unrelated parts.',
+    titleZh: '修改前先说明方案',
+    titleEn: 'Explain before editing',
+    descZh: '改动重要文件前先说明原因和范围',
+    descEn: 'Outline planned changes before modifying important files',
+    contentZh: '修改重要文件前，先说明打算改哪里和为什么改，不要删掉无关内容。',
+    contentEn: 'Before editing important files, briefly explain what will change and why.',
   },
   {
     id: 'plain_examples',
-    icon: '💬',
+    icon: '',
     group: 'permanent',
-    titleZh: '多用大白话和例子',
-    titleEn: 'Plain Words & Examples',
-    descZh: '少说难懂的术语，最好举个小例子',
-    descEn: 'Explain clearly using everyday words and a short example',
-    contentZh: '解释概念或问题时请尽量说人话、少堆砌生僻术语，尽量附带一个简单好懂的小例子。',
-    contentEn: 'Explain concepts in plain, everyday language with a short, easy-to-follow example whenever helpful.',
+    titleZh: '用通俗语言和例子',
+    titleEn: 'Plain words & examples',
+    descZh: '少堆术语，必要时给一个简短例子',
+    descEn: 'Avoid unnecessary jargon and add a short example',
+    contentZh: '解释问题时用通俗语言，少堆砌术语，必要时附一个简单例子。',
+    contentEn: 'Explain clearly in plain language and include a short example when helpful.',
   },
   {
     id: 'verify_first',
-    icon: '✅',
+    icon: '',
     group: 'permanent',
     titleZh: '先验证再下结论',
-    titleEn: 'Verify Before Claiming Done',
-    descZh: '确认真的跑通后再说已完成',
-    descEn: 'Double-check actual results before saying a task is finished',
-    contentZh: '在告诉我“已经好了”或“没问题”之前，先亲自检查或验证一下实际结果，不要靠猜。',
-    contentEn: 'Check and confirm the real result before saying something is finished or working — never guess.',
+    titleEn: 'Verify before claiming done',
+    descZh: '确认实际结果后再答复已完成',
+    descEn: 'Check real output before reporting success',
+    contentZh: '在答复“已完成”或“没问题”前，先验证实际结果，不要靠猜。',
+    contentEn: 'Confirm the actual result before claiming a task is finished.',
   },
   {
     id: 'test_after_change',
-    icon: '🧪',
+    icon: '',
     group: 'permanent',
-    titleZh: '改完代码顺手测一下',
-    titleEn: 'Check After Code Changes',
-    descZh: '每次修改后运行对应检查，及时修报错',
-    descEn: 'Run quick checks after edits and fix any issues right away',
-    contentZh: '每次修改完代码或配置后，顺手运行一次相关的检查或验证，确保没有引入新问题。',
-    contentEn: 'After editing files, run the relevant check right away to make sure nothing broke.',
+    titleZh: '改动后运行检查',
+    titleEn: 'Check after changes',
+    descZh: '修改代码或配置后执行对应验证',
+    descEn: 'Run relevant checks right after edits',
+    contentZh: '每次修改代码或配置后，运行相关的检查或验证，确保没有引入新问题。',
+    contentEn: 'Run the relevant check after edits to make sure nothing broke.',
   },
   {
     id: 'keep_docs_sync',
-    icon: '📝',
+    icon: '',
     group: 'permanent',
-    titleZh: '改完功能顺手更新说明',
-    titleEn: 'Keep Guides Up to Date',
-    descZh: '用法变化时同步改一下说明文字',
-    descEn: 'Update usage notes whenever a feature changes',
-    contentZh: '每次新增或调整功能用法后，记得顺手把对应的说明文档也更新一致，方便以后查看。',
-    contentEn: 'Whenever you add or change how something works, update the matching guide so it stays accurate.',
+    titleZh: '同步更新说明文档',
+    titleEn: 'Keep docs in sync',
+    descZh: '用法变化时一并更新文档',
+    descEn: 'Update usage notes when behavior changes',
+    contentZh: '新增或调整功能用法后，顺手更新对应的说明文档。',
+    contentEn: 'Update the matching guide whenever behavior changes.',
   },
 ]
 
@@ -134,19 +134,19 @@ function parseInputTags(raw: unknown): string[] {
 
 function groupLabel(group: FriendlyGroup, lang: UiLanguage): string {
   if (lang === 'en') {
-    if (group === 'permanent') return '📌 Always-On Rule'
-    if (group === 'project') return '📁 Project Note'
-    if (group === 'pitfalls') return '🛡️ Pitfall Shield'
-    return '💡 Helpful Memory'
+    if (group === 'permanent') return 'Always-On'
+    if (group === 'project') return 'Notes'
+    if (group === 'pitfalls') return 'Pitfall'
+    return 'Lesson'
   }
-  if (group === 'permanent') return '📌 永久规矩'
-  if (group === 'project') return '📁 当前项目备忘'
-  if (group === 'pitfalls') return '🛡️ AI 避坑本'
-  return '💡 平时攒的经验'
+  if (group === 'permanent') return '必守规矩'
+  if (group === 'project') return '备忘与待办'
+  if (group === 'pitfalls') return '避坑记录'
+  return '经验积累'
 }
 
 function humanizeMaskedText(text: string, lang: UiLanguage): string {
-  const replacement = lang === 'en' ? '[Secret Masked Safely]' : '【已自动打码的密码/密钥】'
+  const replacement = lang === 'en' ? '[Masked]' : '[已脱敏]'
   return text.replace(/\[REDACTED:[A-Z0-9_]+\]/g, replacement)
 }
 
@@ -167,24 +167,24 @@ function formatVitality(
   lang: UiLanguage,
 ): { kind: 'hot' | 'normal' | 'fading'; label: string } {
   if (record.tier === 'L0') {
-    return { kind: 'hot', label: lang === 'en' ? '🔥 Used Often' : '🔥 经常用到' }
+    return { kind: 'hot', label: lang === 'en' ? 'Frequent' : '常用' }
   }
   const eff = computeEffectiveConfidence(record, config.metabolism, now)
   if (record.hitCount >= 3 || (record.hitCount >= 1 && eff >= 0.82)) {
-    return { kind: 'hot', label: lang === 'en' ? '🔥 Used Often' : '🔥 经常用到' }
+    return { kind: 'hot', label: lang === 'en' ? 'Frequent' : '常用' }
   }
   if (eff >= 0.42) {
-    return { kind: 'normal', label: lang === 'en' ? '🌿 Active' : '🌿 正常记忆' }
+    return { kind: 'normal', label: lang === 'en' ? 'Active' : '正常' }
   }
-  return { kind: 'fading', label: lang === 'en' ? '🌙 Fading Away' : '🌙 很久没用，快淡忘了' }
+  return { kind: 'fading', label: lang === 'en' ? 'Fading' : '较少使用' }
 }
 
 function formatRelevance(score: number, lang: UiLanguage): { high: boolean; label: string } {
   const high = score >= 0.14
   if (lang === 'en') {
-    return { high, label: high ? '🎯 Best Match' : '✨ Related' }
+    return { high, label: high ? 'High match' : 'Related' }
   }
-  return { high, label: high ? '🎯 非常相关' : '✨ 可能相关' }
+  return { high, label: high ? '高度相关' : '相关' }
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -347,18 +347,16 @@ export class MemoryWebUiServer {
     const sessionTitle = record.sourceSessionId ? (sessionTitles?.get(record.sourceSessionId) ?? null) : null
     const folderLabel = record.sessionOnly
       ? lang === 'en'
-        ? `💬 ${sessionTitle ? sessionTitle : 'This Chat Only'}`
-        : `💬 ${sessionTitle ? `仅对话：${sessionTitle}` : '仅本对话生效'}`
+        ? sessionTitle ? `Chat: ${sessionTitle}` : 'This chat'
+        : sessionTitle ? `对话：${sessionTitle}` : '仅当前对话'
       : isGlobal
         ? lang === 'en'
-          ? '🌍 All Chats'
-          : '🌍 所有对话通用'
-        : `📂 ${folderNames.get(record.workspaceId) ?? (lang === 'en' ? 'Current Folder' : '当前项目文件夹')}`
+          ? 'Global'
+          : '全局通用'
+        : folderNames.get(record.workspaceId) ?? (lang === 'en' ? 'Folder' : '当前文件夹')
 
     const persona = record.personaId !== 'all' ? personas.get(record.personaId) : undefined
-    const personaLabel = persona
-      ? `${persona.icon} ${lang === 'en' ? persona.nameEn : persona.nameZh}`
-      : null
+    const personaLabel = persona ? (lang === 'en' ? persona.nameEn : persona.nameZh) : null
 
     const rel = relevanceScore !== undefined ? formatRelevance(relevanceScore, lang) : null
 
@@ -389,11 +387,17 @@ export class MemoryWebUiServer {
     }
   }
 
-  private buildOverview(folderKey: string, lang: UiLanguage, sessionId?: string | null) {
+  private buildOverview(
+    folderKey: string,
+    lang: UiLanguage,
+    sessionId?: string | null,
+    onlyThisChat = false,
+  ) {
     const isGlobalOnly = folderKey === 'global'
     const scopeArg = isGlobalOnly ? 'global' : 'all'
     const wsArg = isGlobalOnly ? undefined : folderKey
     const effectiveSessionId = isGlobalOnly ? null : (sessionId ?? null)
+    const filterThisChatOnly = Boolean(onlyThisChat && effectiveSessionId)
     const selectedSession = effectiveSessionId ? this.service.getSessionSettings(effectiveSessionId) : null
     const activePersona = selectedSession?.personaOverride ?? this.service.getActivePersona()
     const sessions = isGlobalOnly ? [] : this.service.listSessions(wsArg)
@@ -404,6 +408,7 @@ export class MemoryWebUiServer {
       workspaceId: wsArg,
       personaId: activePersona,
       sessionId: effectiveSessionId,
+      onlySessionMemories: filterThisChatOnly,
       status: 'active',
       scope: scopeArg,
       includePaused: true,
@@ -414,7 +419,14 @@ export class MemoryWebUiServer {
     const experience = allActive.filter(r => r.category !== 'pitfall' && r.tier === 'L2')
     const pitfalls = allActive.filter(r => r.category === 'pitfall')
     const pausedCount = allActive.filter(r => r.paused).length
-    const trash = this.service.list({ workspaceId: wsArg, status: 'trashed', scope: scopeArg, limit: 200 })
+    const trash = this.service.list({
+      workspaceId: wsArg,
+      sessionId: effectiveSessionId,
+      onlySessionMemories: filterThisChatOnly,
+      status: 'trashed',
+      scope: scopeArg,
+      limit: 200,
+    })
 
     const pinnedText = this.service.renderPinnedSection(wsArg, activePersona, effectiveSessionId ?? undefined)
     const workingText = this.service.renderWorkingContext(wsArg, activePersona, effectiveSessionId ?? undefined)
@@ -426,32 +438,26 @@ export class MemoryWebUiServer {
     if (percent < 55) {
       health = {
         level: 'easy',
-        label: lang === 'en' ? 'Light & Fast' : '很轻松',
+        label: lang === 'en' ? 'Light' : '轻',
         percent,
-        description:
-          lang === 'en'
-            ? 'Your memory list is super lean — AI replies stay snappy.'
-            : '目前记忆很精简，不会拖慢 AI 回答速度，对话反应飞快。',
+        description: lang === 'en' ? 'Current context size is light' : '当前常驻内容精简',
       }
     } else if (percent < 85) {
       health = {
         level: 'moderate',
-        label: lang === 'en' ? 'Balanced' : '适中',
+        label: lang === 'en' ? 'Normal' : '适中',
         percent,
-        description:
-          lang === 'en'
-            ? 'Healthy amount of memories — AI remembers your style while staying quick.'
-            : '记忆量处于舒适区间，AI 能记住你的常用习惯，同时保持流畅回答。',
+        description: lang === 'en' ? 'Current context size is balanced' : '当前常驻内容适中',
       }
     } else {
       health = {
         level: 'heavy',
-        label: lang === 'en' ? 'Getting Full' : '偏多',
+        label: lang === 'en' ? 'High' : '偏高',
         percent,
         description:
           lang === 'en'
-            ? 'Always-on rules and notes are getting full. Try Tidy Up to keep AI sharp.'
-            : '常驻规矩和项目备忘快装满啦，建议点「🧹 一键整理」帮 AI 瘦身。',
+            ? 'Context is getting full; consider tidying'
+            : '常驻内容较多，建议整理',
       }
     }
 
@@ -576,7 +582,8 @@ export class MemoryWebUiServer {
         await this.service.syncHostSessions()
         const folderKey = this.resolveFolderKey(parsedUrl.searchParams.get('folder'))
         const sessionParam = (parsedUrl.searchParams.get('session') ?? '').trim() || null
-        sendJson(res, 200, this.buildOverview(folderKey, lang, sessionParam))
+        const onlyThisChat = parsedUrl.searchParams.get('onlyThisChat') === '1'
+        sendJson(res, 200, this.buildOverview(folderKey, lang, sessionParam, onlyThisChat))
         return
       }
 
@@ -662,7 +669,7 @@ export class MemoryWebUiServer {
         if (existing) {
           sendJson(res, 200, {
             alreadyApplied: true,
-            message: lang === 'en' ? '✅ This rule is already added.' : '✅ 这条规矩已经在列表里啦。',
+            message: lang === 'en' ? 'Already added.' : '已在列表中。',
           })
           return
         }
@@ -684,7 +691,7 @@ export class MemoryWebUiServer {
         sendJson(res, 201, {
           alreadyApplied: false,
           item: this.toFriendlyCard(created.record, folderNames, personas, Date.now(), lang),
-          message: lang === 'en' ? `✅ Added "${tpl.titleEn}"!` : `✅ 已添加「${tpl.titleZh}」！`,
+          message: lang === 'en' ? `Added: ${tpl.titleEn}` : `已添加：${tpl.titleZh}`,
         })
         return
       }
@@ -850,9 +857,9 @@ export class MemoryWebUiServer {
           : activePersona
         const folderLabel = isGlobalOnly
           ? lang === 'en'
-            ? '🌍 Global Only'
-            : '🌍 仅看全局通用'
-          : `📂 ${folderNames.get(folderKey) ?? folderKey}`
+            ? 'Global'
+            : '全局通用'
+          : folderNames.get(folderKey) ?? folderKey
 
         if (!this.service.getMasterEnabled()) {
           sendJson(res, 200, {
@@ -945,8 +952,8 @@ export class MemoryWebUiServer {
           approvedCount: result.approvedCount,
           message:
             lang === 'en'
-              ? `✅ Saved all ${result.approvedCount} note(s)!`
-              : `✅ 已全部记住 ${result.approvedCount} 条新内容！`,
+              ? `Saved ${result.approvedCount} item(s).`
+              : `已保存 ${result.approvedCount} 条。`,
         })
         return
       }
@@ -961,11 +968,11 @@ export class MemoryWebUiServer {
           approved: resReview.approved,
           message: resReview.approved
             ? lang === 'en'
-              ? '✅ Saved to your memories!'
-              : '✅ 已同意并记住这条内容！'
+              ? 'Saved.'
+              : '已保存。'
             : lang === 'en'
-              ? '🙈 Skipped this note.'
-              : '🙈 已忽略这条建议。',
+              ? 'Skipped.'
+              : '已忽略。',
         })
         return
       }
@@ -1064,8 +1071,8 @@ export class MemoryWebUiServer {
         const privacyNotice =
           redactionTotal > 0
             ? lang === 'en'
-              ? `🛡️ Secret Shield masked ${redactionTotal} password/key(s) automatically before saving!`
-              : `🛡️ 防泄密保护已生效：已自动帮你给内容里的 ${redactionTotal} 处密码或密钥打码隐藏，再安全保存下来啦！`
+              ? `Masked ${redactionTotal} secret(s) before saving.`
+              : `已将 ${redactionTotal} 处敏感信息脱敏后保存。`
             : null
 
         const folderNames = this.getFolderNameMap(lang)
@@ -1085,15 +1092,15 @@ export class MemoryWebUiServer {
         if (lang === 'en') {
           const parts: string[] = []
           if (report.merged > 0) parts.push(`merged ${report.merged} duplicate(s)`)
-          if (report.archived > 0) parts.push(`archived ${report.archived} faded note(s)`)
-          if (report.purged > 0) parts.push(`cleared ${report.purged} expired Trash item(s)`)
-          message = parts.length > 0 ? `🧹 All tidy! We ${parts.join(', ')}.` : '✨ Everything looks clean and tidy already!'
+          if (report.archived > 0) parts.push(`archived ${report.archived} stale item(s)`)
+          if (report.purged > 0) parts.push(`purged ${report.purged} expired item(s)`)
+          message = parts.length > 0 ? `Tidy complete: ${parts.join(', ')}.` : 'Nothing to tidy.'
         } else {
           const parts: string[] = []
-          if (report.merged > 0) parts.push(`合并了 ${report.merged} 条重复内容`)
-          if (report.archived > 0) parts.push(`收起了 ${report.archived} 条过时记忆`)
-          if (report.purged > 0) parts.push(`清理了 ${report.purged} 条超过 30 天的回收站记录`)
-          message = parts.length > 0 ? `🧹 整理完成！帮你${parts.join('，')}。` : '✨ 检查完毕！目前所有记忆都很清爽，没有重复或过时的内容。'
+          if (report.merged > 0) parts.push(`合并 ${report.merged} 条重复`)
+          if (report.archived > 0) parts.push(`归档 ${report.archived} 条过期`)
+          if (report.purged > 0) parts.push(`清理 ${report.purged} 条回收站过期项`)
+          message = parts.length > 0 ? `整理完成：${parts.join('，')}。` : '当前没有需要整理的项。'
         }
         sendJson(res, 200, { report, message })
         return
@@ -1203,11 +1210,11 @@ export class MemoryWebUiServer {
             item: this.toFriendlyCard(updated, folderNames, personas, Date.now(), lang),
             message: paused
               ? lang === 'en'
-                ? '⏸️ Paused — AI will skip this until you resume it.'
-                : '⏸️ 已暂停，AI 暂时不会带入这条内容。'
+                ? 'Paused.'
+                : '已暂停。'
               : lang === 'en'
-                ? '▶️ Resumed — AI will use this again!'
-                : '▶️ 已恢复生效！',
+                ? 'Resumed.'
+                : '已恢复。',
           })
           return
         }
@@ -1215,7 +1222,7 @@ export class MemoryWebUiServer {
         if (method === 'POST' && action === 'pin') {
           const existing = this.service.getById(id)
           if (!existing) {
-            sendJson(res, 404, { message: lang === 'en' ? 'Memory not found.' : '找不到这条记忆。' })
+            sendJson(res, 404, { message: lang === 'en' ? 'Memory not found.' : '未找到该条记录。' })
             return
           }
           const becomingPermanent = existing.tier !== 'L0'
@@ -1230,11 +1237,11 @@ export class MemoryWebUiServer {
             item: this.toFriendlyCard(updated.record, folderNames, personas, Date.now(), lang),
             message: becomingPermanent
               ? lang === 'en'
-                ? '📌 Promoted to Always-On Rules!'
-                : '📌 已设为「永久规矩」，以后每次聊天 AI 都会牢记！'
+                ? 'Pinned to Always-On.'
+                : '已设为必守规矩。'
               : lang === 'en'
-                ? '📁 Moved back to Project Notes.'
-                : '📁 已移回「当前项目备忘」。',
+                ? 'Moved back to Notes.'
+                : '已移回备忘与待办。',
           })
           return
         }
@@ -1309,8 +1316,8 @@ export class MemoryWebUiServer {
           blockedByPrivacy: true,
           message:
             lang === 'en'
-              ? `🛡️ Secret Shield Reminder: It looks like your note includes a password or secret key${hintEn}. To keep your account safe, it was not saved — remove the secret or turn off strict blocking to mask it automatically.`
-              : `🛡️ 防泄密保护提醒：检测到你输入的内容里好像包含密码或密钥${hintZh}。为了保护你的账号安全，这条内容没有保存，请删掉密码后再试，或取消勾选「发现密码直接拦截提醒」让系统自动打码。`,
+              ? `Privacy Redaction: detected a possible password or secret key${hintEn}. It was not saved. Remove the secret or turn off strict block to mask it automatically.`
+              : `隐私脱敏提醒：检测到疑似密码或密钥${hintZh}，已阻止写入。请移除敏感信息，或关闭“严格拦截”改为自动脱敏。`,
         })
         return
       }

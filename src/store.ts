@@ -528,9 +528,9 @@ export class MemoryStore {
     this.setSetting('memory_master_enabled', next)
     this.logActivity({
       kind: 'master_toggled',
-      title: next ? '记忆已开启' : '记忆已暂停',
-      detailZh: next ? '已恢复所有对话的记忆带入与自动记录' : '已全局暂停记忆带入与自动记录，AI 将保持空白状态',
-      detailEn: next ? 'Memory is back on across all chats' : 'Paused memory globally — AI starts fresh until resumed',
+      title: next ? '已开启记忆' : '已暂停记忆',
+      detailZh: next ? '已恢复记忆带入与自动记录' : '已暂停所有对话的记忆带入与自动记录',
+      detailEn: next ? 'Memory resumed across all chats' : 'Memory paused across all chats',
     })
     return next
   }
@@ -596,8 +596,8 @@ export class MemoryStore {
         {
           kind: nextPaused ? 'paused' : 'resumed',
           title: updated.title,
-          detailZh: nextPaused ? `已暂停使用「${updated.title}」` : `已恢复生效「${updated.title}」`,
-          detailEn: nextPaused ? `Paused "${updated.title}"` : `Resumed "${updated.title}"`,
+          detailZh: nextPaused ? `暂停：${updated.title}` : `恢复：${updated.title}`,
+          detailEn: nextPaused ? `Paused: ${updated.title}` : `Resumed: ${updated.title}`,
         },
         now,
       )
@@ -865,8 +865,8 @@ export class MemoryStore {
         {
           kind: 'pitfall_prevented',
           title,
-          detailZh: `主动提醒避开了一次历史坑：「${title}」`,
-          detailEn: `Helped avoid a known pitfall: "${title}"`,
+          detailZh: `触发避坑提醒：${title}`,
+          detailEn: `Triggered warning: ${title}`,
         },
         now,
       )
@@ -1474,9 +1474,9 @@ export class MemoryStore {
              title, content, summary, pitfall_trigger, pitfall_fix, prevented_count,
              tags_json, cjk_grams, fingerprint, embedding,
              confidence, importance, hit_count, revision, status,
-             supersedes_id, superseded_by, change_reason, source_session_id, session_only,
+             supersedes_id, superseded_by, change_reason, source_session_id, session_only, paused,
              redaction_count, created_at, updated_at, last_accessed_at, trashed_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         )
         .run(
           newId,
@@ -1503,6 +1503,7 @@ export class MemoryStore {
           changeReason,
           input.sourceSessionId ?? null,
           input.sessionOnly ? 1 : 0,
+          input.paused ? 1 : 0,
           totalRedactions,
           now,
           now,
@@ -1569,8 +1570,8 @@ export class MemoryStore {
           {
             kind: 'privacy_masked',
             title: createdRecord.title,
-            detailZh: `自动给「${createdRecord.title}」中的 ${totalRedactions} 处敏感信息打了码`,
-            detailEn: `Safely masked ${totalRedactions} secret(s) in "${createdRecord.title}"`,
+            detailZh: `脱敏 ${totalRedactions} 处敏感信息：${createdRecord.title}`,
+            detailEn: `Masked ${totalRedactions} secret(s) in: ${createdRecord.title}`,
           },
           now,
         )
@@ -1579,12 +1580,8 @@ export class MemoryStore {
         {
           kind: targetToSupersede ? 'updated' : 'saved',
           title: createdRecord.title,
-          detailZh: targetToSupersede
-            ? `更新了记忆：「${createdRecord.title}」`
-            : `记下了新内容：「${createdRecord.title}」`,
-          detailEn: targetToSupersede
-            ? `Updated "${createdRecord.title}"`
-            : `Saved "${createdRecord.title}"`,
+          detailZh: targetToSupersede ? `更新：${createdRecord.title}` : `新增：${createdRecord.title}`,
+          detailEn: targetToSupersede ? `Updated: ${createdRecord.title}` : `Saved: ${createdRecord.title}`,
         },
         now,
       )
@@ -1840,8 +1837,8 @@ export class MemoryStore {
         {
           kind: 'trashed',
           title: existing.title,
-          detailZh: `移入回收站：「${existing.title}」`,
-          detailEn: `Moved "${existing.title}" to Trash`,
+          detailZh: `移入回收站：${existing.title}`,
+          detailEn: `Moved to Trash: ${existing.title}`,
         },
         now,
       )
@@ -1880,8 +1877,8 @@ export class MemoryStore {
         {
           kind: 'restored',
           title: record.title,
-          detailZh: `从回收站找回：「${record.title}」`,
-          detailEn: `Restored "${record.title}" from Trash`,
+          detailZh: `从回收站还原：${record.title}`,
+          detailEn: `Restored from Trash: ${record.title}`,
         },
         now,
       )

@@ -260,7 +260,45 @@ describe('v1.5.0 Polish & Contradiction Elimination', () => {
         for (const pat of BANNED_JARGON) {
           assert.doesNotMatch(html, pat, `Banned jargon found in rendered HTML (${lang})`)
         }
+        // Native UI: no decorative emoji spam in primary chrome or dictionaries
+        for (const emoji of ['📌', '🧹', '🧠', '🛡️', '🙈', '⏪', '👉', '👈', '🎉', '✨']) {
+          assert.ok(!html.includes(emoji), `Unexpected decorative emoji "${emoji}" in ${lang} HTML`)
+        }
       }
+
+      // Bug regression: editing a paused memory must preserve its paused state
+      const pausedRec = await svc.save({
+        tier: 'L0',
+        category: 'rule',
+        scope: 'global',
+        title: '暂停中的规则',
+        content: '原始内容',
+      })
+      svc.setMemoryPaused(pausedRec.record.id, true)
+      const editedPaused = await svc.correct({
+        targetId: pausedRec.record.id,
+        newContent: '修改后的内容',
+        reason: 'edit while paused',
+      })
+      assert.equal(editedPaused.record.paused, true, 'Editing a paused memory must preserve paused=true')
+
+      // Bug regression: overview tab counts must honor onlyThisChat=1 filter
+      svc.registerSession({ sessionId: 'sess_only', workspaceId: svc.workspaceId, title: '单独对话' })
+      await svc.save({
+        tier: 'L1',
+        category: 'decision',
+        scope: 'workspace',
+        workspaceId: svc.workspaceId,
+        sourceSessionId: 'sess_only',
+        sessionOnly: true,
+        title: '仅此对话决定',
+        content: '只在 sess_only 中生效',
+      })
+      const ovOnly = (await (
+        await fetch(`${base}/api/overview?folder=${svc.workspaceId}&session=sess_only&onlyThisChat=1`)
+      ).json()) as { counts: { permanent: number; project: number } }
+      assert.equal(ovOnly.counts.project, 1)
+      assert.equal(ovOnly.counts.permanent, 0)
     } finally {
       if (fork) await fork.dispose()
       rmSync(dir, { recursive: true, force: true })

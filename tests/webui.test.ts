@@ -51,15 +51,15 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
       const pageRes = await fetch(`${baseUrl}/`)
       assert.equal(pageRes.status, 200)
       const html = await pageRes.text()
-      assert.ok(html.includes('📌 必守规矩'))
-      assert.ok(html.includes('📝 备忘与待办'))
-      assert.ok(html.includes('💡 经验积累'))
-      assert.ok(html.includes('🧠 AI 每次携带的记忆量'))
-      assert.ok(html.includes('🛡️ 自动防泄密保护已开启'))
-      assert.ok(html.includes('🧹 一键整理'))
-      assert.ok(html.includes('🗑️ 回收站'))
-      assert.ok(html.includes('➕ 记一条新规矩/备忘'))
-      assert.ok(html.includes('输入关键词或大概意思就能搜…'))
+      assert.ok(html.includes('必守规矩'))
+      assert.ok(html.includes('备忘与待办'))
+      assert.ok(html.includes('经验积累'))
+      assert.ok(html.includes('常驻占用'))
+      assert.ok(html.includes('隐私脱敏'))
+      assert.ok(html.includes('整理'))
+      assert.ok(html.includes('回收站'))
+      assert.ok(html.includes('新建'))
+      assert.ok(html.includes('搜索记忆…'))
 
       for (const term of BANNED_JARGON) {
         assert.ok(!html.includes(term), `Web UI HTML must NOT expose technical term "${term}"`)
@@ -76,7 +76,7 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
         privacy: { enabled: boolean; strictBlock: boolean; totalRedactions: number }
       }
       assert.ok(ov.folders.some(f => f.name === '我的博客项目'), 'Folder dropdown must display human-friendly folder name')
-      assert.equal(ov.health.label, '很轻松')
+      assert.equal(ov.health.label, '轻')
       assert.equal(ov.privacy.enabled, true)
 
       // 3. Create memory via visual panel (`POST /api/memories`)
@@ -96,8 +96,8 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
         item: { id: string; group: string; scopeLabel: string; vitalityLabel: string }
       }
       assert.equal(created.item.group, 'project')
-      assert.equal(created.item.scopeLabel, '📂 我的博客项目')
-      assert.ok(['🔥 经常用到', '🌿 正常记忆', '🌙 很久没用，快淡忘了'].includes(created.item.vitalityLabel))
+      assert.equal(created.item.scopeLabel, '我的博客项目')
+      assert.ok(['常用', '正常', '较少使用'].includes(created.item.vitalityLabel))
 
       // 4. Edit memory (`PUT /api/memories/:id`) -> creates version 2
       const editRes = await fetch(`${baseUrl}/api/memories/${encodeURIComponent(created.item.id)}`, {
@@ -135,8 +135,8 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
       assert.ok(searchData.items.length >= 1)
       assert.equal(searchData.items[0]!.id, pinned.item.id)
       assert.ok(
-        searchData.items[0]!.relevanceLabel === '🎯 非常相关' ||
-          searchData.items[0]!.relevanceLabel === '✨ 可能相关',
+        searchData.items[0]!.relevanceLabel === '高度相关' ||
+          searchData.items[0]!.relevanceLabel === '相关',
       )
 
       // 7. View version history diff & rollback to version 1
@@ -215,9 +215,9 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
         item: { content: string }
         privacyNotice: string | null
       }
-      assert.ok(maskedData.privacyNotice && maskedData.privacyNotice.includes('防泄密保护'))
+      assert.ok(maskedData.privacyNotice && maskedData.privacyNotice.includes('脱敏'))
       assert.ok(!maskedData.item.content.includes('sk-deepseek-9f8e7d6c5b4a3210fedcba9876543210'))
-      assert.ok(maskedData.item.content.includes('【已自动打码的密码/密钥】'))
+      assert.ok(maskedData.item.content.includes('[已脱敏]'))
 
       // Toggle strict block mode -> submitting secret returns friendly Chinese 422 alert (no raw error code)
       const privToggleRes = await fetch(`${baseUrl}/api/privacy`, {
@@ -241,7 +241,7 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
       assert.equal(blockedRes.status, 422)
       const blockedBody = (await blockedRes.json()) as { blockedByPrivacy: boolean; message: string }
       assert.equal(blockedBody.blockedByPrivacy, true)
-      assert.ok(blockedBody.message.includes('防泄密保护提醒'))
+      assert.ok(blockedBody.message.includes('隐私脱敏提醒'))
       assert.ok(!blockedBody.message.includes('MEMORY_PRIVACY_INTERCEPTED'))
 
       // 11. Cordis unload must immediately release TCP port, and hot-reload can rebind the exact same port!
