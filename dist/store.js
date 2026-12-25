@@ -4,8 +4,8 @@ import { basename, dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { resolveDefaultDbPath } from './config.js';
 import { cosineSimilarity, deserializeEmbedding, serializeEmbedding, } from './embedding.js';
-import { computeDuplicateSimilarity, computeEffectiveConfidence, mergeTags, reinforceConfidence, shouldAutoArchive, shouldPurgeTrashed, } from './metabolism.js';
-import { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, extractLikeFallbackTerms, } from './tokenizer.js';
+import { computeDuplicateSimilarity, computeEffectiveConfidence, mergeTags, reinforceConfidence, shouldAutoArchive, shouldPurgeTrashed, stripBoilerplateForDedup, } from './metabolism.js';
+import { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, extractLikeFallbackTerms, extractSimilarityShingles, } from './tokenizer.js';
 function generateMemoryId() {
     const ts = Date.now().toString(36);
     const rand = randomBytes(4).toString('hex');
@@ -1023,8 +1023,12 @@ export class MemoryStore {
                 if (mergeTarget) {
                     const mergedTags = mergeTags(rowToRecord(mergeTarget).tags, cleanTags);
                     const newConf = reinforceConfidence(mergeTarget.confidence, confidence);
-                    const richerContent = contentSan.text.length > mergeTarget.content.length ? contentSan.text : mergeTarget.content;
-                    const richerSummary = summarySan.text.length > mergeTarget.summary.length ? summarySan.text : mergeTarget.summary;
+                    const existingRichness = extractSimilarityShingles(stripBoilerplateForDedup(mergeTarget.content)).size;
+                    const incomingRichness = extractSimilarityShingles(stripBoilerplateForDedup(contentSan.text)).size;
+                    const useIncoming = incomingRichness > existingRichness ||
+                        (incomingRichness === existingRichness && contentSan.text.length > mergeTarget.content.length);
+                    const richerContent = useIncoming ? contentSan.text : mergeTarget.content;
+                    const richerSummary = useIncoming ? summarySan.text : mergeTarget.summary;
                     const richerGrams = buildCjkGrams(`${mergeTarget.title}\n${richerSummary}\n${richerContent}\n${mergedTags.join(' ')}`);
                     this.db
                         .prepare(`UPDATE memories
@@ -1049,6 +1053,12 @@ export class MemoryStore {
                         reason: 'Near-duplicate memory merged and reinforced',
                         now,
                     });
+                    this.logActivity({
+                        kind: 'updated',
+                        title: mergeTarget.title,
+                        detailZh: `合并重复：${mergeTarget.title}`,
+                        detailEn: `Merged duplicate: ${mergeTarget.title}`,
+                    }, now);
                     const updated = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(mergeTarget.id);
                     return {
                         outcome: 'merged',
@@ -1803,11 +1813,23 @@ export class MemoryStore {
                 ? "profile = ? AND status = 'active' AND (scope = 'global' OR workspace_id = ?)"
                 : "profile = ? AND status = 'active'";
             const params = workspaceId ? [this.config.profile, workspaceId] : [this.config.profile];
-            const rows = this.db
+            const rawRows = this.db
                 .prepare(`SELECT * FROM memories WHERE ${where} ORDER BY importance DESC, confidence DESC, updated_at DESC`)
                 .all(...params);
+            // Sort by semantic richness first so the most complete entry survives when merging subsets
+            const rows = [...rawRows].sort((a, b) => {
+                const richA = extractSimilarityShingles(stripBoilerplateForDedup(`${a.title}\n${a.content}`)).size;
+                const richB = extractSimilarityShingles(stripBoilerplateForDedup(`${b.title}\n${b.content}`)).size;
+                if (richB !== richA)
+                    return richB - richA;
+                if (b.importance !== a.importance)
+                    return b.importance - a.importance;
+                if (b.confidence !== a.confidence)
+                    return b.confidence - a.confidence;
+                return b.updated_at - a.updated_at;
+            });
             const consumed = new Set();
-            const threshold = Math.min(this.config.metabolism.nearDuplicateThreshold, 0.78);
+            const threshold = Math.min(this.config.metabolism.nearDuplicateThreshold, 0.72);
             for (let i = 0; i < rows.length; i += 1) {
                 const keep = rows[i];
                 if (consumed.has(keep.id))

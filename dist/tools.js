@@ -14,7 +14,7 @@ export function createMemoryTools(api) {
     const memorySave = {
         name: 'memory_save',
         host: 'independent',
-        description: 'Persist a durable long-term memory (L0 pinned rule, L1 project working decision/pitfall/todo, or L2 reusable experience). Use concise titles and optional topicKey (e.g. "infra:database") so future updates supersede stale facts cleanly. Never store raw secrets, API keys, or passwords; automatic DLP sanitization runs on save.',
+        description: 'Persist a durable long-term memory (L0 pinned rule, L1 project working decision/pitfall/todo, or L2 reusable experience). AVOID duplicates: check existing context or memory_search first, use memory_correct to update existing entries, and combine related user profile details (e.g. name + preferred way to be addressed) into a single concise memory. Do NOT append date/provenance chatter like "(2026-xx-xx 自述)". Never store raw secrets, API keys, or passwords.',
         isConcurrencySafe: () => false,
         parameters: {
             type: 'object',

@@ -41,7 +41,7 @@ export const Config = Schema.object({
         episodicHalfLifeDays: Schema.number().min(1).default(90),
         minConfidence: Schema.number().min(0.01).max(1).default(0.1),
         autoArchiveThreshold: Schema.number().min(0).max(1).default(0.15),
-        nearDuplicateThreshold: Schema.number().min(0.5).max(1).default(0.85),
+        nearDuplicateThreshold: Schema.number().min(0.5).max(1).default(0.78),
         recycleBinRetentionDays: Schema.number().min(1).default(30),
         maintenanceIntervalMs: Schema.number().min(0).default(3600000),
     }).default({
@@ -49,7 +49,7 @@ export const Config = Schema.object({
         episodicHalfLifeDays: 90,
         minConfidence: 0.1,
         autoArchiveThreshold: 0.15,
-        nearDuplicateThreshold: 0.85,
+        nearDuplicateThreshold: 0.78,
         recycleBinRetentionDays: 30,
         maintenanceIntervalMs: 3600000,
     }),

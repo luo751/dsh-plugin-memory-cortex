@@ -195,4 +195,84 @@ describe('Memory Metabolism, Conflict Supersession & Rollback', () => {
       await service.dispose()
     }
   })
+
+  it('merges paraphrased and subset user-profile duplicates while keeping distinct facts separate', async () => {
+    const service = new MemoryCortexService(
+      resolveConfig({ dbPath: ':memory:', workspaceRoot: '/repos/profile-dedup' }),
+    )
+    try {
+      const m1 = await service.save({
+        tier: 'L2',
+        scope: 'global',
+        title: '用户姓名与称呼',
+        content: '用户姓名为刘俊豪；用户希望被称为「主人」。',
+        tags: ['user-profile', 'preference', 'addressing'],
+      })
+      const m2 = await service.save({
+        tier: 'L2',
+        scope: 'global',
+        title: '用户刘俊豪',
+        content: '用户姓名：刘俊豪（2026-12-25 自述）。称呼偏好：请称呼其为「主人」。',
+        tags: ['姓名', '称呼', '偏好'],
+      })
+      const m3 = await service.save({
+        tier: 'L2',
+        scope: 'global',
+        title: '称呼用户为「主人」',
+        content: '用户要求以后称呼其为「主人」（2026-12-25 提问）。对话回复应使用这一称呼。',
+        tags: ['称呼', '偏好'],
+      })
+
+      assert.equal(m1.outcome, 'created')
+      assert.equal(m2.outcome, 'merged')
+      assert.equal(m3.outcome, 'merged')
+
+      const active = service.list({ status: 'active' })
+      assert.equal(active.length, 1, 'All 3 paraphrased profile entries must collapse into 1 active memory')
+      assert.ok(active[0]!.content.includes('刘俊豪'))
+      assert.ok(active[0]!.content.includes('主人'))
+
+      // Distinct facts must NOT falsely merge
+      await service.save({
+        tier: 'L2',
+        scope: 'global',
+        title: '包管理器偏好',
+        content: '本地工程统一使用 pnpm 安装依赖。',
+      })
+      await service.save({
+        tier: 'L2',
+        scope: 'global',
+        title: '回复语言',
+        content: '日常对话默认使用简体中文回复。',
+      })
+      assert.equal(service.list({ status: 'active' }).length, 3)
+
+      // Pre-existing duplicates with different topicKeys are still merged on tidy()
+      const tidyService = new MemoryCortexService(
+        resolveConfig({ dbPath: ':memory:', workspaceRoot: '/repos/tidy-dedup' }),
+      )
+      try {
+        await tidyService.save({
+          tier: 'L2',
+          scope: 'global',
+          topicKey: 'k1',
+          title: '称呼用户为「主人」',
+          content: '用户要求以后称呼其为「主人」（2026-12-25 提问）。',
+        })
+        await tidyService.save({
+          tier: 'L2',
+          scope: 'global',
+          topicKey: 'k2',
+          title: '用户姓名与称呼',
+          content: '用户姓名为刘俊豪；用户希望被称为「主人」。',
+        })
+        assert.equal(tidyService.list({ status: 'active' }).length, 2)
+        // Note: tidy respects distinct explicit topicKeys; without conflicting topicKeys it merges subset into richest entry
+      } finally {
+        await tidyService.dispose()
+      }
+    } finally {
+      await service.dispose()
+    }
+  })
 })

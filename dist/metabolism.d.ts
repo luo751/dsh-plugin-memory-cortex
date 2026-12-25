@@ -5,8 +5,13 @@ import type { MemoryRecord, MemoryTier } from './types.js';
  * L0 pinned rules never decay (half-life = Infinity).
  */
 export declare function computeEffectiveConfidence(record: Pick<MemoryRecord, 'tier' | 'confidence' | 'hitCount' | 'lastAccessedAt' | 'updatedAt'>, config: MetabolismConfig, now?: number): number;
+/** Strip date annotations and meta-commentary noise before near-duplicate comparison. */
+export declare function stripBoilerplateForDedup(text: string): string;
+/** Extract salient quoted entities (e.g. 「主人」) to catch paraphrased duplicates targeting the same value. */
+export declare function extractQuotedEntities(text: string): Set<string>;
 /**
- * Compute combined near-duplicate similarity in [0, 1] from shingle Jaccard and embedding cosine.
+ * Compute combined near-duplicate similarity in [0, 1] from boilerplate-stripped Jaccard,
+ * asymmetric subset containment, shared quoted-entity context, and embedding cosine.
  */
 export declare function computeDuplicateSimilarity(textA: string, textB: string, vecA: Float32Array | null, vecB: Float32Array | null): number;
 /** Determine whether a memory is eligible for automatic archival due to decay. */
