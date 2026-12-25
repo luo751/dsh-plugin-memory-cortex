@@ -1,6 +1,21 @@
 import type { Config } from './config.js';
+import type { IntelligenceEngine } from './intelligence.js';
 import type { PrivacyGuard } from './privacy.js';
 import type { MemoryStore } from './store.js';
+import type { MemoryRecord } from './types.js';
+export type BroadRecallIntent = 'todo' | 'pitfall' | 'decision' | 'preference' | 'overview';
+/** Detect zero-overlap broad meta-questions so they route directly by category/recency (0 LLM tokens). */
+export declare function detectBroadIntent(query: string): BroadRecallIntent | null;
+/** Collect matching records for a broad meta-question without relying on literal keyword overlap. */
+export declare function collectBroadIntentMemories(store: MemoryStore, profile: string, params: {
+    intent: BroadRecallIntent;
+    workspaceId?: string;
+    personaId?: string;
+    sessionId?: string | null;
+    scope?: 'global' | 'workspace' | 'all';
+    limit?: number;
+    now?: number;
+}): MemoryRecord[];
 /**
  * KV-Cache-aware three-tier Prompt Dynamic Injector.
  * - L0 (`pinned`): Stable system prompt section (never mutates on routine L2 writes -> preserves KV-Cache).
@@ -12,11 +27,12 @@ export declare class PromptInjector {
     private readonly config;
     private readonly store;
     private readonly privacy;
+    private readonly intelligence?;
     /** Map<sessionId, Map<memoryId, SessionDedupEntry>> */
     private readonly sessionSeen;
     /** Cached L0 rendered sections keyed by mutationVersion + scope + persona + sessionId */
     private readonly pinnedCache;
-    constructor(config: Config, store: MemoryStore, privacy: PrivacyGuard);
+    constructor(config: Config, store: MemoryStore, privacy: PrivacyGuard, intelligence?: IntelligenceEngine);
     /** Clear all in-memory session deduplication caches (called on plugin unload). */
     clearSessionCache(sessionId?: string): void;
     private safeLine;

@@ -554,4 +554,98 @@ export class IntelligenceEngine {
 
     return null
   }
+
+  /**
+   * 4. Smart-Mode Semantic Recall Fallback:
+   * Called ONLY when local 4-arm search + broad-intent routing returned 0 hits.
+   * Uses a tiny bounded prompt over title/tag index lines so common-sense links
+   * (e.g. "吃日料刺身" -> "对海鲜过敏") still recall accurately.
+   */
+  async selectRelevantByLlm(
+    query: string,
+    candidates: readonly MemoryRecord[],
+    now = Date.now(),
+  ): Promise<MemoryRecord[]> {
+    if (this.store.getEngineMode() !== 'smart' || !this.llmAdapter) return []
+    const cleanQuery = query.trim()
+    if (cleanQuery.length < 3 || candidates.length === 0) return []
+
+    const pool = candidates.slice(0, 25)
+    const indexLines = pool.map(c => {
+      const tags = c.tags
+        .filter(
+          t =>
+            t &&
+            !t.startsWith('auto-') &&
+            !t.startsWith('tpl:') &&
+            t !== 'habit-observed' &&
+            t !== 'pitfall-vaccine' &&
+            t !== 'tool',
+        )
+        .slice(0, 4)
+        .join(',')
+      return `${c.id}|${c.title}|${tags}`
+    })
+
+    const raw = await this.invokeBoundedSmartJson(
+      'Given a user message and a compact list of saved memory titles/tags, return a JSON array of up to 2 memory IDs that are genuinely relevant using common sense (e.g. seafood allergy for sushi). Return [] if none apply. Output JSON array only.',
+      `User: ${cleanQuery.slice(0, 200)}\nMemories:\n${indexLines.join('\n')}`,
+      now,
+      'recall',
+    )
+    if (!raw) return []
+
+    try {
+      const match = raw.match(/\[[\s\S]*?\]/)
+      if (!match) return []
+      const ids = JSON.parse(match[0]) as unknown
+      if (!Array.isArray(ids)) return []
+      const byId = new Map(pool.map(c => [c.id, c]))
+      const picked: MemoryRecord[] = []
+      for (const id of ids) {
+        if (typeof id !== 'string') continue
+        const found = byId.get(id.trim())
+        if (found && !picked.some(p => p.id === found.id)) {
+          picked.push(found)
+        }
+        if (picked.length >= 2) break
+      }
+      return picked
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * 5. Smart-Mode Write-Time Associative Tag Enrichment:
+   * Generates 3-5 intuitive everyday scene/synonym tags once at write time so
+   * future indirect queries hit immediately via 0-token local search.
+   */
+  async enrichMemoryTags(record: MemoryRecord, now = Date.now()): Promise<string[]> {
+    if (this.store.getEngineMode() !== 'smart' || !this.llmAdapter) return []
+    const snippet = `${record.title}\n${record.content}`.slice(0, 260)
+    const raw = await this.invokeBoundedSmartJson(
+      'Generate 3 to 5 concise everyday scene/synonym tags (same language as the note) that help find this memory later when asked indirectly (e.g. seafood allergy -> ["饮食禁忌","日料","餐厅","食物"]). Return strict JSON string array only.',
+      snippet,
+      now,
+      'enrich',
+    )
+    if (!raw) return []
+    try {
+      const match = raw.match(/\[[\s\S]*?\]/)
+      if (!match) return []
+      const parsed = JSON.parse(match[0]) as unknown
+      if (!Array.isArray(parsed)) return []
+      const clean = parsed
+        .filter((t): t is string => typeof t === 'string')
+        .map(t => t.trim())
+        .filter(t => t.length >= 2 && t.length <= 14)
+        .slice(0, 5)
+      if (clean.length === 0) return []
+      this.store.appendTags(record.id, clean)
+      return clean
+    } catch {
+      return []
+    }
+  }
 }

@@ -2497,7 +2497,13 @@ export function renderWebUiHtml(initialLang: UiLanguage = 'zh'): string {
       const activeModel = (data.selectedModel && data.selectedModel.model)
         ? data.selectedModel.model
         : (data.currentModel ? data.currentModel.model : (data.byModel && data.byModel[0] ? data.byModel[0].model : (state.overview && state.overview.engineMode === 'smart' ? tr('usageFollowChat') : tr('usageLocalOnly'))));
-      const pLabel = (p) => p === 'pitfall' ? tr('usagePurposePitfall') : (p === 'conflict' ? tr('usagePurposeConflict') : tr('usagePurposeDistill'));
+      const pLabel = (p) => {
+        if (p === 'pitfall') return tr('usagePurposePitfall');
+        if (p === 'conflict') return tr('usagePurposeConflict');
+        if (p === 'recall') return tr('usagePurposeRecall');
+        if (p === 'enrich') return tr('usagePurposeEnrich');
+        return tr('usagePurposeDistill');
+      };
 
       let html =
         '<div class="usage-stats-grid">' +

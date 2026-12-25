@@ -2508,6 +2508,34 @@ export class MemoryStore {
     return row ? rowToRecord(row) : null
   }
 
+  /** Lightweight tag enrichment helper (updates tags_json + FTS without creating a revision). */
+  appendTags(id: string, extraTags: readonly string[]): MemoryRecord | null {
+    this.assertOpen()
+    if (extraTags.length === 0) return this.getById(id)
+    const row = this.stmtGetById.get(id) as RawMemoryRow | undefined
+    if (!row || row.status !== 'active') return null
+    const existing = rowToRecord(row)
+    const merged = mergeTags(existing.tags, extraTags)
+    if (merged.length === existing.tags.length) return existing
+    const updatedGrams = buildCjkGrams(
+      `${row.title}\n${row.summary}\n${row.content}\n${row.pitfall_trigger ?? ''}\n${row.pitfall_fix ?? ''}\n${merged.join(' ')}`,
+    )
+    this.db
+      .prepare('UPDATE memories SET tags_json = ?, cjk_grams = ? WHERE id = ?')
+      .run(JSON.stringify(merged), updatedGrams, id)
+    this.indexFts({
+      id: row.id,
+      title: row.title,
+      summary: row.summary,
+      content: row.content,
+      tags: merged,
+      cjkGrams: updatedGrams,
+    })
+    this.bumpMutation()
+    const refreshed = this.stmtGetById.get(id) as unknown as RawMemoryRow
+    return rowToRecord(refreshed)
+  }
+
   /**
    * Follow `superseded_by` links and `merge` revision records to locate the current
    * active memory replacing a stale ID (returns null if purged or still trashed with no replacement).

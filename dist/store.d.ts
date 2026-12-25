@@ -152,6 +152,8 @@ export declare class MemoryStore {
      */
     rollbackMemory(id: string, reason?: string, now?: number): MemoryRecord | null;
     getById(id: string): MemoryRecord | null;
+    /** Lightweight tag enrichment helper (updates tags_json + FTS without creating a revision). */
+    appendTags(id: string, extraTags: readonly string[]): MemoryRecord | null;
     /**
      * Follow `superseded_by` links and `merge` revision records to locate the current
      * active memory replacing a stale ID (returns null if purged or still trashed with no replacement).

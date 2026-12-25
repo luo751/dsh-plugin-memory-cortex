@@ -1,5 +1,76 @@
 import { computeEffectiveConfidence } from './metabolism.js';
-import { packWithinBudget } from './tokenizer.js';
+import { estimateTokens, packWithinBudget, truncateToTokenBudget } from './tokenizer.js';
+const BROAD_INTENT_RULES = [
+    {
+        intent: 'todo',
+        re: /(?:还有什?么?没做|没做完|待办|接下来的安排|下一步做什?么?|what(?:'s| is)?\s+left|open\s+todos?|unfinished|my\s+todos?)/i,
+    },
+    {
+        intent: 'pitfall',
+        re: /(?:踩过什?么?坑|之前报错|避坑|教训|past\s+(?:errors?|mistakes?|pitfalls?)|lessons?\s+learned)/i,
+    },
+    {
+        intent: 'decision',
+        re: /(?:之前定[了的]|做过什?么?决定|技术选型|架构决定|past\s+decisions?|what\s+did\s+we\s+decide)/i,
+    },
+    {
+        intent: 'preference',
+        re: /(?:我的习惯|我的偏好|我喜欢什?么?|平时习惯|my\s+(?:preferences?|habits?|style))/i,
+    },
+    {
+        intent: 'overview',
+        re: /(?:你记得我什?么?|你都记得什?么?|最近在忙什?么?|最近在忙啥|之前聊过什?么?|回顾一下|what\s+do\s+you\s+remember|what\s+have\s+i\s+been\s+working\s+on|remind\s+me\s+what)/i,
+    },
+];
+/** Detect zero-overlap broad meta-questions so they route directly by category/recency (0 LLM tokens). */
+export function detectBroadIntent(query) {
+    const clean = query.trim();
+    if (clean.length < 3)
+        return null;
+    for (const rule of BROAD_INTENT_RULES) {
+        if (rule.re.test(clean))
+            return rule.intent;
+    }
+    return null;
+}
+/** Collect matching records for a broad meta-question without relying on literal keyword overlap. */
+export function collectBroadIntentMemories(store, profile, params) {
+    const limit = Math.max(1, Math.min(8, params.limit ?? 4));
+    if (params.intent === 'overview') {
+        return store
+            .list({
+            workspaceId: params.workspaceId,
+            profile,
+            personaId: params.personaId,
+            sessionId: params.sessionId,
+            scope: params.scope,
+            status: 'active',
+            now: params.now,
+            limit: limit * 3,
+        })
+            .filter(r => r.category !== 'pitfall' && (r.tier === 'L1' || r.tier === 'L2'))
+            .slice(0, limit);
+    }
+    return store.list({
+        workspaceId: params.workspaceId,
+        profile,
+        personaId: params.personaId,
+        sessionId: params.sessionId,
+        scope: params.scope,
+        category: params.intent,
+        status: 'active',
+        now: params.now,
+        limit,
+    });
+}
+function isVisibleTopicTag(tag) {
+    return (Boolean(tag) &&
+        !tag.startsWith('auto-') &&
+        !tag.startsWith('tpl:') &&
+        tag !== 'habit-observed' &&
+        tag !== 'pitfall-vaccine' &&
+        tag !== 'tool');
+}
 const MS_PER_DAY = 86_400_000;
 function formatRelativeRecency(ts, now) {
     const diffMs = Math.max(0, now - ts);
@@ -33,14 +104,16 @@ export class PromptInjector {
     config;
     store;
     privacy;
+    intelligence;
     /** Map<sessionId, Map<memoryId, SessionDedupEntry>> */
     sessionSeen = new Map();
     /** Cached L0 rendered sections keyed by mutationVersion + scope + persona + sessionId */
     pinnedCache = new Map();
-    constructor(config, store, privacy) {
+    constructor(config, store, privacy, intelligence) {
         this.config = config;
         this.store = store;
         this.privacy = privacy;
+        this.intelligence = intelligence;
     }
     /** Clear all in-memory session deduplication caches (called on plugin unload). */
     clearSessionCache(sessionId) {
@@ -134,28 +207,73 @@ export class PromptInjector {
             sessionId: sessionId ?? null,
             tier: 'L1',
             status: 'active',
+            now,
             limit: 80,
         })
             .filter(rec => rec.category !== 'pitfall');
-        if (records.length === 0)
-            return '';
-        const scored = records
-            .map(rec => {
-            const eff = computeEffectiveConfidence(rec, this.config.metabolism, now);
-            const scopeBoost = rec.scope === 'workspace' ? this.config.retrieval.workspaceBoost : 1.0;
-            return { rec, score: eff * rec.importance * scopeBoost };
-        })
-            .filter(x => x.score >= this.config.retrieval.minRecallConfidence)
-            .sort((a, b) => b.score - a.score);
-        const candidates = scored.map(({ rec, score }) => ({
-            item: rec,
-            score,
-            line: rec.category === 'pitfall' && rec.pitfallTrigger && rec.pitfallFix
-                ? `- [Pitfall|${rec.id}] Avoid: ${this.safeLine(rec.pitfallTrigger)} -> Do: ${this.safeLine(rec.pitfallFix)}`
-                : `- [${rec.category}|${rec.id}] ${this.safeLine(rec.title)}: ${this.safeLine(rec.summary)}`,
-        }));
-        const packed = packWithinBudget(candidates, this.config.budgets.workingTokens, '## Project Working Memory (L1)');
-        return packed.text;
+        let workingText = '';
+        if (records.length > 0) {
+            const scored = records
+                .map(rec => {
+                const eff = computeEffectiveConfidence(rec, this.config.metabolism, now);
+                const scopeBoost = rec.scope === 'workspace' ? this.config.retrieval.workspaceBoost : 1.0;
+                return { rec, score: eff * rec.importance * scopeBoost };
+            })
+                .filter(x => x.score >= this.config.retrieval.minRecallConfidence)
+                .sort((a, b) => b.score - a.score);
+            const candidates = scored.map(({ rec, score }) => ({
+                item: rec,
+                score,
+                line: `- [${rec.category}|${rec.id}] ${this.safeLine(rec.title)}: ${this.safeLine(rec.summary)}`,
+            }));
+            workingText = packWithinBudget(candidates, this.config.budgets.workingTokens, '## Project Working Memory (L1)').text;
+        }
+        // Compact Long-Term Memory Topic Map (non-pitfall L2 only, <= 80 tokens, 0 extra LLM calls).
+        // Lets the active chat model use its own world knowledge to call `memory_search` on indirect questions.
+        const remainingBudget = this.config.budgets.workingTokens - estimateTokens(workingText);
+        if (remainingBudget >= 32) {
+            const l2Items = this.store
+                .list({
+                workspaceId,
+                profile: this.config.profile,
+                personaId: effectivePersona,
+                sessionId: sessionId ?? null,
+                tier: 'L2',
+                status: 'active',
+                now,
+                limit: 40,
+            })
+                .filter(rec => rec.category !== 'pitfall');
+            if (l2Items.length > 0) {
+                const tagCounts = new Map();
+                for (const r of l2Items) {
+                    for (const t of r.tags) {
+                        if (!isVisibleTopicTag(t))
+                            continue;
+                        tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
+                    }
+                }
+                const topTags = [...tagCounts.entries()]
+                    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                    .slice(0, 10)
+                    .map(([t]) => this.safeLine(t));
+                const topTitles = l2Items.slice(0, 5).map(r => this.safeLine(r.title));
+                const parts = [];
+                if (topTags.length > 0)
+                    parts.push(`Topics: ${topTags.join(', ')}`);
+                if (topTitles.length > 0)
+                    parts.push(`Entries: ${topTitles.join(' / ')}`);
+                if (parts.length > 0) {
+                    const mapHeader = '## Long-Term Memory Topic Map (call memory_search if relevant)';
+                    const mapBody = truncateToTokenBudget(`- ${parts.join(' | ')}`, Math.min(80, remainingBudget - estimateTokens(mapHeader) - 2));
+                    if (mapBody) {
+                        const topicMapBlock = `${mapHeader}\n${mapBody}`;
+                        workingText = workingText ? `${workingText}\n\n${topicMapBlock}` : topicMapBlock;
+                    }
+                }
+            }
+        }
+        return workingText;
     }
     /**
      * Build bounded L2 dynamic recall `<system-reminder>` for `agent/pre-step`.
@@ -190,6 +308,51 @@ export class PromptInjector {
             now,
             recordHits: true,
         });
+        // Collect merged candidate pool: local hybrid search -> broad-intent local routing -> Smart LLM fallback
+        const recallEntries = hits.map(h => ({
+            record: h.record,
+            score: h.score,
+        }));
+        const seenHitIds = new Set(recallEntries.map(e => e.record.id));
+        if (recallEntries.length < 2) {
+            const intent = detectBroadIntent(query);
+            if (intent) {
+                const intentItems = collectBroadIntentMemories(this.store, this.config.profile, {
+                    intent,
+                    workspaceId: params.workspaceId,
+                    personaId: effectivePersona,
+                    sessionId: params.sessionId,
+                    now,
+                    limit: 4,
+                });
+                for (const rec of intentItems) {
+                    if (!seenHitIds.has(rec.id)) {
+                        recallEntries.push({ record: rec, score: 0.35 });
+                        seenHitIds.add(rec.id);
+                    }
+                }
+            }
+        }
+        if (recallEntries.length === 0 && this.intelligence && this.store.getEngineMode() === 'smart') {
+            const pool = this.store
+                .list({
+                workspaceId: params.workspaceId,
+                profile: this.config.profile,
+                personaId: effectivePersona,
+                sessionId: params.sessionId,
+                status: 'active',
+                now,
+                limit: 25,
+            })
+                .filter(r => r.tier !== 'L0');
+            const llmPicked = await this.intelligence.selectRelevantByLlm(query, pool, now);
+            for (const rec of llmPicked) {
+                if (!seenHitIds.has(rec.id)) {
+                    recallEntries.push({ record: rec, score: 0.4 });
+                    seenHitIds.add(rec.id);
+                }
+            }
+        }
         const isFresh = (rec) => {
             const prev = seenMap.get(rec.id);
             return !(prev && prev.revision === rec.revision && cooldown > 0 && turn - prev.lastTurn < cooldown);
@@ -197,7 +360,7 @@ export class PromptInjector {
         const freshCandidates = [];
         const addedIds = new Set();
         let hasIndexLine = false;
-        for (const hit of hits) {
+        for (const hit of recallEntries) {
             if (!isFresh(hit.record))
                 continue;
             const rec = hit.record;
@@ -225,8 +388,8 @@ export class PromptInjector {
                 break;
         }
         // Associative Recall: pull up to 2 strongly linked memories from top-1 hit (zero LLM cost)
-        if (hits.length > 0 && freshCandidates.length < this.config.budgets.maxRecallItems) {
-            const related = this.store.getRelatedMemories(hits[0].record.id, {
+        if (recallEntries.length > 0 && freshCandidates.length < this.config.budgets.maxRecallItems) {
+            const related = this.store.getRelatedMemories(recallEntries[0].record.id, {
                 workspaceId: params.workspaceId,
                 personaId: effectivePersona,
                 sessionId: params.sessionId,

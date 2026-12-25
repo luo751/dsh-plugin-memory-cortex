@@ -267,7 +267,7 @@ export interface DistillResult {
     readonly persisted: readonly UpsertMemoryResult[];
 }
 /** Purpose of an internal Smart-mode LLM call. */
-export type LlmUsagePurpose = 'distill' | 'pitfall' | 'conflict';
+export type LlmUsagePurpose = 'distill' | 'pitfall' | 'conflict' | 'recall' | 'enrich';
 /** Persisted single LLM call record for memory organization transparency. */
 export interface LlmUsageRecord {
     readonly id: number;
@@ -742,6 +742,14 @@ export interface MemoryCortexApi {
     }>;
     renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string): string;
     renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string): string;
+    recallFallbackForPreview?(params: {
+        query: string;
+        workspaceId?: string;
+        personaId?: string;
+        sessionId?: string | null;
+        scope?: 'global' | 'workspace' | 'all';
+        limit?: number;
+    }): Promise<MemoryRecord[]>;
     buildRecallReminder(params: {
         sessionId: string;
         workspaceId: string;

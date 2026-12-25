@@ -57,5 +57,18 @@ export declare class IntelligenceEngine {
      */
     detectRuleClashes(newRecord: MemoryRecord, now?: number): Promise<RuleConflict[]>;
     private detectLocalPolarityClash;
+    /**
+     * 4. Smart-Mode Semantic Recall Fallback:
+     * Called ONLY when local 4-arm search + broad-intent routing returned 0 hits.
+     * Uses a tiny bounded prompt over title/tag index lines so common-sense links
+     * (e.g. "吃日料刺身" -> "对海鲜过敏") still recall accurately.
+     */
+    selectRelevantByLlm(query: string, candidates: readonly MemoryRecord[], now?: number): Promise<MemoryRecord[]>;
+    /**
+     * 5. Smart-Mode Write-Time Associative Tag Enrichment:
+     * Generates 3-5 intuitive everyday scene/synonym tags once at write time so
+     * future indirect queries hit immediately via 0-token local search.
+     */
+    enrichMemoryTags(record: MemoryRecord, now?: number): Promise<string[]>;
 }
 //# sourceMappingURL=intelligence.d.ts.map

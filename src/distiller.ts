@@ -70,6 +70,7 @@ Ignore greetings, transient file dumps, and one-off chatter.
 Never include secrets, API keys, or passwords.
 Return strict JSON array:
 [{"action":"add"|"supersede"|"skip","tier":"L0"|"L1"|"L2","category":"rule"|"decision"|"pitfall"|"todo"|"preference"|"experience","scope":"global"|"workspace","topicKey":null|"kebab:key","title":"short title","content":"concise structured fact","summary":"<=120 char summary","tags":["tag"],"confidence":0.85}]
+Include 3-5 intuitive everyday scene/synonym tags in "tags" so the memory is easy to recall indirectly (e.g. seafood allergy -> ["饮食禁忌","食物","餐厅","海鲜"]).
 Return [] if nothing is worth persisting.`
 
 function deriveTitle(category: string, text: string): string {

@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Config, computeWorkspaceId, resolveConfig, type PartialConfig } from './config.js'
 import { AsyncDistiller } from './distiller.js'
 import { createEmbeddingProvider } from './embedding.js'
-import { PromptInjector } from './injector.js'
+import { collectBroadIntentMemories, detectBroadIntent, PromptInjector } from './injector.js'
 import { IntelligenceEngine } from './intelligence.js'
 import { PrivacyGuard } from './privacy.js'
 import { MemoryStore } from './store.js'
@@ -379,8 +379,8 @@ export class MemoryCortexService implements MemoryCortexApi {
       const existing = this.store.listWorkspaces()
       this.workspaceId = existing[0]?.workspaceId ?? computeWorkspaceId(initialDir)
     }
-    this.injector = new PromptInjector(config, this.store, this.privacy)
     this.intelligence = new IntelligenceEngine(config.smart, this.store, llmAdapter)
+    this.injector = new PromptInjector(config, this.store, this.privacy, this.intelligence)
     this.distiller = new AsyncDistiller(config.distill, this.store, llmAdapter, this.intelligence)
   }
 
@@ -707,7 +707,72 @@ export class MemoryCortexService implements MemoryCortexApi {
     if (!input.skipConflictCheck && !input.supersedesId && res.outcome === 'created') {
       await this.intelligence.detectRuleClashes(res.record)
     }
+    if (
+      !this._disposed &&
+      !input.supersedesId &&
+      res.outcome === 'created' &&
+      res.record.tier !== 'L0' &&
+      this.store.getEngineMode() === 'smart'
+    ) {
+      const visibleTagCount = res.record.tags.filter(
+        t =>
+          t &&
+          !t.startsWith('auto-') &&
+          !t.startsWith('tpl:') &&
+          t !== 'habit-observed' &&
+          t !== 'pitfall-vaccine' &&
+          t !== 'tool',
+      ).length
+      if (visibleTagCount < 3) {
+        const task = this.intelligence
+          .enrichMemoryTags(res.record)
+          .then(() => undefined)
+          .catch(() => undefined)
+        this.backgroundTasks.add(task)
+        void task.finally(() => this.backgroundTasks.delete(task))
+      }
+    }
     return res
+  }
+
+  private readonly backgroundTasks = new Set<Promise<void>>()
+
+  /** Preview helper matching real recall behavior (local hybrid -> broad intent -> Smart fallback). */
+  async recallFallbackForPreview(params: {
+    query: string
+    workspaceId?: string
+    personaId?: string
+    sessionId?: string | null
+    scope?: 'global' | 'workspace' | 'all'
+    limit?: number
+  }): Promise<MemoryRecord[]> {
+    const intent = detectBroadIntent(params.query)
+    if (intent) {
+      const items = collectBroadIntentMemories(this.store, this.profile, {
+        intent,
+        workspaceId: params.workspaceId,
+        personaId: params.personaId,
+        sessionId: params.sessionId,
+        scope: params.scope,
+        limit: params.limit ?? 6,
+      })
+      if (items.length > 0) return items
+    }
+    if (this.store.getEngineMode() === 'smart') {
+      const pool = this.store
+        .list({
+          workspaceId: params.workspaceId,
+          profile: this.profile,
+          personaId: params.personaId,
+          sessionId: params.sessionId,
+          scope: params.scope,
+          status: 'active',
+          limit: 25,
+        })
+        .filter(r => r.tier !== 'L0')
+      return this.intelligence.selectRelevantByLlm(params.query, pool)
+    }
+    return []
   }
 
   async search(options: SearchOptions): Promise<SearchResult[]> {
@@ -868,6 +933,9 @@ export class MemoryCortexService implements MemoryCortexApi {
 
   async drainBackgroundTasks(): Promise<void> {
     await this.distiller.drain()
+    if (this.backgroundTasks.size > 0) {
+      await Promise.allSettled([...this.backgroundTasks])
+    }
   }
 
   stats(): StoreStats {
@@ -957,7 +1025,7 @@ export class MemoryCortexService implements MemoryCortexApi {
     this._disposed = true
     this._webUiUrl = null
     this.distiller.markDisposed()
-    await this.distiller.drain()
+    await this.drainBackgroundTasks()
     this.intelligence.clearTrajectories()
     this.injector.clearSessionCache()
     this.store.close()

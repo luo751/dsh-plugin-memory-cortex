@@ -127,6 +127,16 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         approvedCount: number;
     }>;
     save(input: UpsertMemoryInput): Promise<UpsertMemoryResult>;
+    private readonly backgroundTasks;
+    /** Preview helper matching real recall behavior (local hybrid -> broad intent -> Smart fallback). */
+    recallFallbackForPreview(params: {
+        query: string;
+        workspaceId?: string;
+        personaId?: string;
+        sessionId?: string | null;
+        scope?: 'global' | 'workspace' | 'all';
+        limit?: number;
+    }): Promise<MemoryRecord[]>;
     search(options: SearchOptions): Promise<SearchResult[]>;
     correct(params: {
         targetId: string;

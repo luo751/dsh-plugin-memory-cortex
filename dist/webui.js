@@ -804,6 +804,17 @@ export class MemoryWebUiServer {
                         recordHits: false,
                     });
                     recalled = hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score, sessionTitles, activePersona));
+                    if (recalled.length === 0 && typeof this.service.recallFallbackForPreview === 'function') {
+                        const fallbackItems = await this.service.recallFallbackForPreview({
+                            query: q,
+                            workspaceId: isGlobalOnly ? undefined : folderKey,
+                            personaId: activePersona,
+                            sessionId: sessionParam,
+                            scope: isGlobalOnly ? 'global' : 'all',
+                            limit: 6,
+                        });
+                        recalled = fallbackItems.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, 0.15, sessionTitles, activePersona));
+                    }
                 }
                 sendJson(res, 200, {
                     activePersonaLabel,
