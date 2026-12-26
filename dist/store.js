@@ -2064,6 +2064,7 @@ export class MemoryStore {
         }
         let reindexed = 0;
         let skipped = 0;
+        let hadRemoteFailure = false;
         const updateStmt = this.db.prepare('UPDATE memories SET embedding = ? WHERE id = ?');
         const step = Math.max(10, Math.min(200, Math.floor(batchSize)));
         for (let i = 0; i < rows.length; i += step) {
@@ -2071,7 +2072,8 @@ export class MemoryStore {
                 return { reindexed, skipped: skipped + (rows.length - i) };
             const batch = rows.slice(i, i + step);
             const updates = [];
-            for (const r of batch) {
+            for (let j = 0; j < batch.length; j += 1) {
+                const r = batch[j];
                 let tags = [];
                 try {
                     const parsed = JSON.parse(r.tags_json);
@@ -2096,12 +2098,25 @@ export class MemoryStore {
                         ? await this.embedder.embedStrict(combined)
                         : await this.embedder.embed(combined);
                     if (this.closed)
-                        return { reindexed, skipped: skipped + (rows.length - i) };
+                        return { reindexed, skipped: skipped + (rows.length - i - j) };
                     updates.push({ id: r.id, blob: serializeEmbedding(vec) });
                 }
-                catch {
+                catch (err) {
+                    if (err instanceof Error && /blocked by strict privacy policy/i.test(err.message)) {
+                        skipped += 1;
+                        continue;
+                    }
+                    if (updates.length > 0 && !this.closed) {
+                        this.runInTransaction(() => {
+                            for (const u of updates) {
+                                updateStmt.run(u.blob, u.id);
+                            }
+                        });
+                        reindexed += updates.length;
+                    }
+                    hadRemoteFailure = true;
                     skipped += 1;
-                    return { reindexed, skipped: skipped + (rows.length - i - 1) };
+                    return { reindexed, skipped: skipped + (rows.length - (i + j + 1)) };
                 }
             }
             if (updates.length > 0 && !this.closed) {
@@ -2113,7 +2128,7 @@ export class MemoryStore {
                 reindexed += updates.length;
             }
         }
-        if (!this.closed && skipped === 0) {
+        if (!this.closed && !hadRemoteFailure) {
             this.setSetting('embedding_signature', sig);
         }
         return { reindexed, skipped };

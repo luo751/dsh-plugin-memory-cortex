@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import {
   MemoryCortexService,
@@ -330,6 +331,88 @@ describe('v1.18.0 Egress Privacy Guard & Workspace-Scoped JSON Export', () => {
       )
     } finally {
       await svc.dispose()
+    }
+  })
+
+  it('skips only secret-bearing records during remote reindex in reject mode and still persists signature', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'dsh-memory-reject-reindex-'))
+    const dbPath = join(tempDir, 'reject-reindex.sqlite')
+    const secret = 'sk-deepseek-9f8e7d6c5b4a3210fedcba9876543210'
+    const stubVec = Array.from({ length: 32 }, (_, i) => (i === 1 ? 1 : 0))
+    const receivedInputs: string[] = []
+    const stubServer = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { input: string }
+      receivedInputs.push(body.input)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ data: [{ embedding: stubVec }] }))
+    })
+    await new Promise<void>(resolve => stubServer.listen(0, '127.0.0.1', () => resolve()))
+    const livePort = (stubServer.address() as AddressInfo).port
+
+    try {
+      // Seed DB with 1 record containing a raw secret (bypassing guard via direct SQLite insert) and 1 clean record
+      const svcSeed = new MemoryCortexService(
+        resolveConfig({
+          dbPath,
+          metabolism: { maintenanceIntervalMs: 0 },
+          embedding: { provider: 'local-hash', dimensions: 256 },
+        }),
+      )
+      const clean = await svcSeed.save({
+        tier: 'L2',
+        category: 'fact',
+        scope: 'global',
+        title: '常规构建说明',
+        content: '本地开发使用 Node.js 22 运行自动化测试。',
+      })
+      const secretRow = await svcSeed.save({
+        tier: 'L2',
+        category: 'fact',
+        scope: 'global',
+        title: '旧版接口配置备注',
+        content: '这是一条待替换内容的旧记录。',
+      })
+      await svcSeed.dispose()
+
+      // Inject raw secret directly into DB to simulate legacy data written before strict privacy
+      const rawDb = new DatabaseSync(dbPath)
+      try {
+        rawDb
+          .prepare('UPDATE memories SET content = ?, created_at = ? WHERE id = ?')
+          .run(`legacy key=${secret}`, 1, secretRow.record.id)
+        rawDb
+          .prepare('UPDATE memories SET created_at = ? WHERE id = ?')
+          .run(2, clean.record.id)
+        rawDb.prepare('UPDATE memories SET embedding = NULL').run()
+      } finally {
+        rawDb.close()
+      }
+
+      const svcReject = new MemoryCortexService(
+        resolveConfig({
+          dbPath,
+          metabolism: { maintenanceIntervalMs: 0 },
+          privacy: { mode: 'reject', entropyThreshold: 3.6, customPatterns: [] },
+          embedding: {
+            provider: 'openai-compatible',
+            dimensions: 32,
+            endpoint: `http://127.0.0.1:${livePort}/v1/embeddings`,
+            model: 'stub-32d',
+          },
+        }),
+      )
+      const report = await svcReject.reindexEmbeddings()
+      assert.equal(report.reindexed, 1, 'Clean record must still be reindexed despite secret-bearing sibling')
+      assert.equal(report.skipped, 1, 'Secret-bearing record must be skipped individually')
+      assert.equal(receivedInputs.length, 1, 'Only clean record should be sent to remote embedding server')
+      assert.ok(!receivedInputs[0]!.includes(secret), 'Secret must never leave to remote embedding server')
+      assert.equal(svcReject.store.getSetting<string>('embedding_signature'), 'openai-compatible:stub-32d:32')
+      await svcReject.dispose()
+    } finally {
+      await new Promise<void>(resolve => stubServer.close(() => resolve()))
+      rmSync(tempDir, { recursive: true, force: true })
     }
   })
 })
