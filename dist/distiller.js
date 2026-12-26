@@ -1,3 +1,4 @@
+import { computeDuplicateSimilarity } from './metabolism.js';
 const TRIVIAL_UTTERANCE_RE = /^(?:好的|好|谢谢|多谢|收到|明白了|知道了|可以|行|继续|ok|okay|thanks|thank you|got it|sure|yes|no|lgtm|continue)[!！。.\s]*$/i;
 const CORE_IDENTITY_RE = /(?:(?:请?以后)?(?:请)?(?:叫我|称呼我(?:为)?)|我的名字(?:是|叫)|(?:以后)?我叫(?!什么|啥)|我对[^\n。！？!?]{1,16}过敏|我的忌口(?:是)?|call me\s+|address me as\s+|my name is\s+|i(?:'m| am) allergic to\s+)[^\n。！？!?]{1,140}/i;
 const FORGET_ZH_MEMORY_VERB_RE = /(?:忘掉|忘记|别再记(?:着|得)?|不要再记(?:着|得)?|以后别再提|别再提)(?:关于|有关)?\s*[「『"“']?([^，。！？!?\n」』"”']{2,40}?)[」』"”']?(?:的?记忆|的?记录|的?信息|的?事情?|这件事|这个|了吧|了|吧)?(?:[，。！？!?\s]|$)/i;
@@ -388,7 +389,15 @@ export class AsyncDistiller {
         if (shouldUseSmartLlm) {
             const llmCandidates = await this.extractLlmCandidates(payload, signal);
             if (llmCandidates.length > 0) {
-                candidates = llmCandidates;
+                const merged = [...llmCandidates];
+                for (const core of coreIdentityCandidates) {
+                    const coreText = `${core.title}\n${core.content}`;
+                    const alreadyCovered = llmCandidates.some(lc => computeDuplicateSimilarity(coreText, `${lc.title}\n${lc.content}`, null, null) >= 0.65);
+                    if (!alreadyCovered) {
+                        merged.unshift(core);
+                    }
+                }
+                candidates = merged;
             }
         }
         if (candidates.length === 0) {

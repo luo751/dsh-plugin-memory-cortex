@@ -1,6 +1,6 @@
 # DeepSeek Harness (DSH) 长期记忆插件：竞品深度调研与下一代架构设计方案
 
-> **版本**：v1.17.0  
+> **版本**：v1.18.1  
 > **目标产物**：`dsh-memory-cortex`（遵循 `@deepseek-ai/cordis` ~4.2.1 与 DSH `0.1.x ~ 0.4.0+` 运行时规范）  
 > **阶段状态**：已实现并上线发布；采用模块化目录结构（`src/store/{schema,search,maintenance,backup}.ts`、`src/webui-{styles,client-script,page,i18n}.ts`），包含内嵌设置面板、上下文压缩前抢救、渐进式披露 + 主题地图、联想记忆网络、近期会话摘要衔接、自然遗忘、避坑经验、规则冲突检测、无损 `v2` 单事务批量备份（含跨电脑同名工作区自动续接与合并重绑定）、切换向量模型后台自动重建索引，以及独立端口 CSRF / DNS-Rebinding 防护。
 

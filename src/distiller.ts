@@ -1,5 +1,6 @@
 import type { DistillConfig } from './config.js'
 import type { IntelligenceEngine } from './intelligence.js'
+import { computeDuplicateSimilarity } from './metabolism.js'
 import type { PrivacyGuard } from './privacy.js'
 import type { MemoryStore } from './store.js'
 import type {
@@ -438,7 +439,17 @@ export class AsyncDistiller {
     if (shouldUseSmartLlm) {
       const llmCandidates = await this.extractLlmCandidates(payload, signal)
       if (llmCandidates.length > 0) {
-        candidates = llmCandidates
+        const merged: DistilledCandidate[] = [...llmCandidates]
+        for (const core of coreIdentityCandidates) {
+          const coreText = `${core.title}\n${core.content}`
+          const alreadyCovered = llmCandidates.some(
+            lc => computeDuplicateSimilarity(coreText, `${lc.title}\n${lc.content}`, null, null) >= 0.65,
+          )
+          if (!alreadyCovered) {
+            merged.unshift(core)
+          }
+        }
+        candidates = merged
       }
     }
 

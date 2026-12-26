@@ -6,6 +6,7 @@ import { extractAsciiTokens } from './tokenizer.js'
 export interface EmbeddingProvider {
   readonly dimensions: number
   embed(text: string, signal?: AbortSignal): Promise<Float32Array>
+  embedStrict?(text: string, signal?: AbortSignal): Promise<Float32Array>
   embedSync?(text: string): Float32Array
 }
 
@@ -206,39 +207,51 @@ export class OpenAICompatibleEmbedder implements EmbeddingProvider {
     this.privacy = privacy
   }
 
-  async embed(text: string, signal?: AbortSignal): Promise<Float32Array> {
+  async embedStrict(text: string, signal?: AbortSignal): Promise<Float32Array> {
     let outboundText = text
     if (this.privacy) {
       const sanitized = this.privacy.sanitizeForEgress(text)
       if (this.privacy.getPolicy().mode === 'reject' && sanitized.totalRedactions > 0) {
-        return this.fallback.embedSync(sanitized.text)
+        throw new Error('Remote embedding blocked by strict privacy policy')
       }
       outboundText = sanitized.text
     }
+    const apiKey = this.apiKeyEnv ? process.env[this.apiKeyEnv] : undefined
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`
+    const res = await fetch(this.endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model: this.model, input: outboundText }),
+      signal,
+    })
+    if (!res.ok) {
+      throw new Error(`Remote embedding HTTP ${res.status}`)
+    }
+    const data = (await res.json()) as { data?: Array<{ embedding?: number[] }> }
+    const raw = data.data?.[0]?.embedding
+    if (!Array.isArray(raw) || raw.length === 0) {
+      throw new Error('Remote embedding returned empty vector')
+    }
+    const vec = new Float32Array(raw)
+    let normSq = 0
+    for (let i = 0; i < vec.length; i += 1) normSq += vec[i]! * vec[i]!
+    if (normSq > 0) {
+      const inv = 1 / Math.sqrt(normSq)
+      for (let i = 0; i < vec.length; i += 1) vec[i] = vec[i]! * inv
+    }
+    return vec
+  }
+
+  async embed(text: string, signal?: AbortSignal): Promise<Float32Array> {
+    let fallbackText = text
+    if (this.privacy) {
+      fallbackText = this.privacy.sanitizeForEgress(text).text
+    }
     try {
-      const apiKey = this.apiKeyEnv ? process.env[this.apiKeyEnv] : undefined
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-      if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`
-      const res = await fetch(this.endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ model: this.model, input: outboundText }),
-        signal,
-      })
-      if (!res.ok) return this.fallback.embedSync(outboundText)
-      const data = (await res.json()) as { data?: Array<{ embedding?: number[] }> }
-      const raw = data.data?.[0]?.embedding
-      if (!Array.isArray(raw) || raw.length === 0) return this.fallback.embedSync(outboundText)
-      const vec = new Float32Array(raw)
-      let normSq = 0
-      for (let i = 0; i < vec.length; i += 1) normSq += vec[i]! * vec[i]!
-      if (normSq > 0) {
-        const inv = 1 / Math.sqrt(normSq)
-        for (let i = 0; i < vec.length; i += 1) vec[i] = vec[i]! * inv
-      }
-      return vec
+      return await this.embedStrict(text, signal)
     } catch {
-      return this.fallback.embedSync(outboundText)
+      return this.fallback.embedSync(fallbackText)
     }
   }
 }

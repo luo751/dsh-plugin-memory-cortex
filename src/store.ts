@@ -2744,7 +2744,9 @@ export class MemoryStore {
           .filter(Boolean)
           .join('\n')
         try {
-          const vec = await this.embedder.embed(combined)
+          const vec = this.embedder.embedStrict
+            ? await this.embedder.embedStrict(combined)
+            : await this.embedder.embed(combined)
           if (this.closed) return { reindexed, skipped: skipped + (rows.length - i) }
           updates.push({ id: r.id, blob: serializeEmbedding(vec) })
         } catch {
@@ -2762,7 +2764,7 @@ export class MemoryStore {
       }
     }
 
-    if (!this.closed) {
+    if (!this.closed && skipped === 0) {
       this.setSetting('embedding_signature', sig)
     }
     return { reindexed, skipped }

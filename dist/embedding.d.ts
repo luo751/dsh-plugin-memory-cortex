@@ -4,6 +4,7 @@ import type { PrivacyGuard } from './privacy.js';
 export interface EmbeddingProvider {
     readonly dimensions: number;
     embed(text: string, signal?: AbortSignal): Promise<Float32Array>;
+    embedStrict?(text: string, signal?: AbortSignal): Promise<Float32Array>;
     embedSync?(text: string): Float32Array;
 }
 /**
@@ -29,6 +30,7 @@ export declare class OpenAICompatibleEmbedder implements EmbeddingProvider {
     private readonly fallback;
     private readonly privacy?;
     constructor(config: EmbeddingConfig, privacy?: PrivacyGuard);
+    embedStrict(text: string, signal?: AbortSignal): Promise<Float32Array>;
     embed(text: string, signal?: AbortSignal): Promise<Float32Array>;
 }
 export declare function createEmbeddingProvider(config: EmbeddingConfig, privacy?: PrivacyGuard): EmbeddingProvider;

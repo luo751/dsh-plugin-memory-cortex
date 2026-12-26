@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import {
   MemoryCortexService,
@@ -190,6 +193,142 @@ describe('v1.18.0 Egress Privacy Guard & Workspace-Scoped JSON Export', () => {
       assert.ok(jsonAll.includes('全局输出风格'))
     } finally {
       await webUi.stop()
+      await svc.dispose()
+    }
+  })
+
+  it('does not mark embedding_signature complete when remote embedding server is offline, and retries once online', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'dsh-memory-offline-emb-'))
+    const dbPath = join(tempDir, 'offline-emb.sqlite')
+
+    // Reserve an unused port by listening then immediately closing
+    const probe = createServer()
+    await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', () => resolve()))
+    const unusedPort = (probe.address() as AddressInfo).port
+    await new Promise<void>(resolve => probe.close(() => resolve()))
+
+    let stubServer: ReturnType<typeof createServer> | null = null
+    try {
+      // Seed DB with local-hash 256-dim embedding
+      const svcSeed = new MemoryCortexService(
+        resolveConfig({
+          dbPath,
+          metabolism: { maintenanceIntervalMs: 0 },
+          embedding: { provider: 'local-hash', dimensions: 256 },
+        }),
+      )
+      await svcSeed.save({
+        tier: 'L2',
+        category: 'fact',
+        scope: 'global',
+        title: '离线重试测试条目',
+        content: '远程向量服务恢复后必须重新计算真实向量。',
+      })
+      await svcSeed.dispose()
+
+      // Attempt reindex while remote endpoint is offline -> must skip, NOT persist signature
+      const svcOffline = new MemoryCortexService(
+        resolveConfig({
+          dbPath,
+          metabolism: { maintenanceIntervalMs: 0 },
+          embedding: {
+            provider: 'openai-compatible',
+            dimensions: 32,
+            endpoint: `http://127.0.0.1:${unusedPort}/v1/embeddings`,
+            model: 'stub-32d',
+          },
+        }),
+      )
+      const offlineReport = await svcOffline.reindexEmbeddings()
+      assert.equal(offlineReport.reindexed, 0)
+      assert.equal(offlineReport.skipped, 1)
+      assert.equal(svcOffline.store.getSetting<string>('embedding_signature'), null)
+      await svcOffline.dispose()
+
+      // Bring stub remote embedding server online -> reindex must now succeed and persist signature
+      const stubVec = Array.from({ length: 32 }, (_, i) => (i === 0 ? 1 : 0))
+      stubServer = createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ data: [{ embedding: stubVec }] }))
+      })
+      await new Promise<void>(resolve => stubServer!.listen(0, '127.0.0.1', () => resolve()))
+      const livePort = (stubServer.address() as AddressInfo).port
+
+      const svcOnline = new MemoryCortexService(
+        resolveConfig({
+          dbPath,
+          metabolism: { maintenanceIntervalMs: 0 },
+          embedding: {
+            provider: 'openai-compatible',
+            dimensions: 32,
+            endpoint: `http://127.0.0.1:${livePort}/v1/embeddings`,
+            model: 'stub-32d',
+          },
+        }),
+      )
+      const onlineReport = await svcOnline.reindexEmbeddings()
+      assert.equal(onlineReport.reindexed, 1)
+      assert.equal(onlineReport.skipped, 0)
+      assert.equal(svcOnline.store.getSetting<string>('embedding_signature'), 'openai-compatible:stub-32d:32')
+
+      // Subsequent run sees signature match and performs 0 redundant calls
+      const noopReport = await svcOnline.reindexEmbeddings()
+      assert.equal(noopReport.reindexed, 0)
+      assert.equal(noopReport.skipped, 0)
+      await svcOnline.dispose()
+    } finally {
+      if (stubServer) await new Promise<void>(resolve => stubServer!.close(() => resolve()))
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves local core identity L0 candidates in Smart mode even when LLM omits them', async () => {
+    const partialLlm: DistillLlmAdapter = {
+      async completeJson(systemPrompt) {
+        if (systemPrompt.includes('long-term memory distiller')) {
+          return JSON.stringify([
+            {
+              action: 'add',
+              tier: 'L1',
+              category: 'decision',
+              scope: 'workspace',
+              title: '迁移至 PostgreSQL 16',
+              content: '后端统一迁移到 PostgreSQL 16。',
+              summary: '后端迁移至 PostgreSQL 16',
+              tags: ['database', 'migration'],
+              confidence: 0.9,
+            },
+          ])
+        }
+        return '[]'
+      },
+    }
+
+    const svc = new MemoryCortexService(
+      resolveConfig({
+        dbPath: ':memory:',
+        metabolism: { maintenanceIntervalMs: 0 },
+        smart: { defaultMode: 'smart', maxCallTokens: 800, cooldownMs: 0, timeoutMs: 2000 },
+      }),
+      partialLlm,
+    )
+    try {
+      const res = await svc.distillTurn({
+        sessionId: 's-smart-core-id',
+        workspaceId: svc.workspaceId,
+        profile: svc.profile,
+        userText: '以后请叫我主人。另外最终决定：后端统一迁移到 PostgreSQL 16。',
+      })
+      assert.ok(res.persisted.length >= 2, 'Expected both core identity L0 and LLM decision to persist')
+      assert.ok(
+        res.persisted.some(p => p.record.tier === 'L0' && p.record.scope === 'global' && p.record.content.includes('主人')),
+        'Core identity L0 candidate must not be dropped by Smart LLM output',
+      )
+      assert.ok(
+        res.persisted.some(p => p.record.title.includes('PostgreSQL 16')),
+        'LLM-distilled project decision must also be persisted',
+      )
+    } finally {
       await svc.dispose()
     }
   })

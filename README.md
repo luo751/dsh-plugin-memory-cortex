@@ -9,7 +9,7 @@
 在 DeepSeek Harness 中打开 **插件 → 添加插件**，输入以下任一地址（仓库已包含预编译 `dist/`，开箱即用）：
 
 - `github:luo751/dsh-plugin-memory-cortex`（始终跟随最新 `main`）
-- `github:luo751/dsh-plugin-memory-cortex#v1.18.0`（推荐：锁定稳定 Release 版本）
+- `github:luo751/dsh-plugin-memory-cortex#v1.18.1`（推荐：锁定稳定 Release 版本）
 - `https://github.com/luo751/dsh-plugin-memory-cortex`
 
 启用后打开 **插件 → 我的 → `dsh-memory-cortex` → 设置** 即可使用。
