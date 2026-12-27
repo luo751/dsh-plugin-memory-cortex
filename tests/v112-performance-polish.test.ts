@@ -190,6 +190,44 @@ describe('v1.12.0 Performance, Caching & Tool Isolation Optimizations', () => {
     }
   })
 
+  it('blocks memory tools from mutating another workspace while allowing current and global records', async () => {
+    const svc = new MemoryCortexService(resolveConfig({ dbPath: ':memory:', metabolism: { maintenanceIntervalMs: 0 } }))
+    try {
+      const tools = createMemoryTools(svc)
+      const correctTool = tools.find(t => t.name === 'memory_correct')!
+      const forgetTool = tools.find(t => t.name === 'memory_forget')!
+      const foreignWorkspaceId = svc.resolveWorkspaceId('/repos/foreign-workspace')
+      const foreign = await svc.save({
+        title: '外部工作区记忆',
+        content: '这条记录不应被当前 workspace 的工具改写。',
+        scope: 'workspace',
+        workspaceId: foreignWorkspaceId,
+        sourceKind: 'user_confirmed',
+        confirmed: true,
+      })
+      const deniedCorrect = await correctTool.execute(
+        { targetId: foreign.record.id, newContent: '跨区覆盖', reason: '权限边界测试' },
+        { cwd: '/repos/current-workspace' },
+      ) as { activeId: string | null }
+      assert.equal(deniedCorrect.activeId, null)
+      const deniedForget = await forgetTool.execute(
+        { id: foreign.record.id, action: 'trash', reason: '权限边界测试' },
+        { cwd: '/repos/current-workspace' },
+      ) as { success: boolean }
+      assert.equal(deniedForget.success, false)
+      assert.equal(svc.getById(foreign.record.id)?.status, 'active')
+
+      const global = await svc.save({ title: '全局记忆', content: '当前工作区可访问 global。', scope: 'global' })
+      const globalCorrect = await correctTool.execute(
+        { targetId: global.record.id, newContent: '修改全局内容', reason: 'global 可见性测试' },
+        { cwd: '/repos/current-workspace' },
+      ) as { activeId: string | null }
+      assert.ok(globalCorrect.activeId)
+    } finally {
+      await svc.dispose()
+    }
+  })
+
   it('excludes self memory_* tool errors from Pitfall Vaccine and hides internal tags in Web UI', async () => {
     const cfg = resolveConfig({
       dbPath: ':memory:',

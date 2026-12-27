@@ -909,6 +909,8 @@ export class MemoryCortexService implements MemoryCortexApi {
     sourceKind?: MemorySourceKind
     confirmed?: boolean
   }): Promise<UpsertMemoryResult> {
+    const resolvedSourceKind = params.sourceKind ?? 'user_confirmed'
+    const resolvedConfirmed = params.confirmed ?? true
     const existing = this.store.resolveActiveReplacement(params.targetId) ?? this.store.getById(params.targetId)
     if (!existing) {
       throw new Error(`Cannot correct memory "${params.targetId}": record not found`)
@@ -939,11 +941,11 @@ export class MemoryCortexService implements MemoryCortexApi {
       supersedesId: existing.id,
       changeReason: params.reason,
       sourceSessionId: params.newSourceSessionId !== undefined ? params.newSourceSessionId : existing.sourceSessionId,
-      sourceKind: params.sourceKind ?? 'user_confirmed',
-      confirmed: params.confirmed ?? true,
-      lastValidatedAt: params.confirmed === false ? null : Date.now(),
-      allowScopeMigration: params.sourceKind === 'user_confirmed',
-      allowUnconfirmedSupersede: params.sourceKind === 'tool_result',
+      sourceKind: resolvedSourceKind,
+      confirmed: resolvedConfirmed,
+      lastValidatedAt: resolvedConfirmed ? Date.now() : null,
+      allowScopeMigration: resolvedSourceKind === 'user_confirmed',
+      allowUnconfirmedSupersede: resolvedSourceKind === 'tool_result',
       sessionOnly: params.newSessionOnly !== undefined ? params.newSessionOnly : existing.sessionOnly,
       paused: existing.paused,
       expiresAt: nextTier === 'L0' ? null : (params.newExpiresAt !== undefined ? params.newExpiresAt : existing.expiresAt),

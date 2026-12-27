@@ -58,6 +58,24 @@ describe('v1.18.0 Egress Privacy Guard & Workspace-Scoped JSON Export', () => {
     }
   })
 
+  it('uses one resolved correction source for confirmation and scope migration policy', async () => {
+    const svc = new MemoryCortexService(resolveConfig({ dbPath: ':memory:', metabolism: { maintenanceIntervalMs: 0 } }))
+    try {
+      const item = await svc.save({ title: '作用域迁移测试', content: '原本属于当前 workspace。', scope: 'workspace' })
+      const moved = await svc.correct({
+        targetId: item.record.id,
+        newContent: '用户确认后迁移到全局。',
+        newScope: 'global',
+        reason: '人工确认迁移',
+      })
+      assert.equal(moved.record.scope, 'global')
+      assert.equal(moved.record.sourceKind, 'user_confirmed')
+      assert.equal(moved.record.confirmed, true)
+    } finally {
+      await svc.dispose()
+    }
+  })
+
   it('sanitizes outbound Smart-mode LLM prompts in redact mode and blocks them outright in reject mode', async () => {
     const capturedPrompts: string[] = []
     const spyLlm: DistillLlmAdapter = {

@@ -16,6 +16,27 @@ function resolveExecSessionId(exec?: DshToolRunContext): string | null {
   return exec?.sessionId ?? exec?.agent?.session?.id ?? exec?.agent?.id ?? null
 }
 
+function canAccessMemory(
+  api: MemoryCortexApi,
+  id: string,
+  workspaceId: string,
+  sessionId: string | null,
+  includeTrashed = false,
+): boolean {
+  const record = api.getById(id)
+  // Missing IDs may be stale references; callers can safely create a fresh item in the current workspace.
+  if (!record) return true
+  if (!includeTrashed && record.status === 'trashed') return false
+  if (record.profile !== api.profile) return false
+  if (record.scope === 'workspace' && record.workspaceId !== workspaceId) return false
+  if (record.sessionOnly && record.sourceSessionId !== sessionId) return false
+  const session = sessionId ? api.getSessionSettings(sessionId) : null
+  if (session?.memoryPaused) return false
+  const activePersona = session?.personaOverride ?? api.getActivePersona()
+  if (activePersona !== 'all' && record.personaId !== 'all' && record.personaId !== activePersona) return false
+  return true
+}
+
 /**
  * Create the 4 compact, high-cohesion model-callable memory tools (<550 schema tokens total).
  * Strictly conforms to DSH 0.4.0 JSON Schema subset (object-rooted parameters/output,
@@ -382,6 +403,11 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
         throw new Error('memory_correct requires targetId and reason')
       }
       const action = args.action ?? 'supersede'
+      const sessionId = resolveExecSessionId(exec)
+      const workspaceId = resolveExecWorkspace(api, exec)
+      if (!canAccessMemory(api, args.targetId, workspaceId, sessionId)) {
+        return { action, activeId: null, previousId: args.targetId, revision: null }
+      }
       if (action === 'rollback') {
         const restored = api.rollback(args.targetId, args.reason)
         return {
@@ -489,11 +515,16 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
         },
       ],
     },
-    async execute(args) {
+    async execute(args, exec) {
       if (!args || typeof args.id !== 'string') {
         throw new Error('memory_forget requires string id')
       }
       const action = args.action ?? 'trash'
+      const sessionId = resolveExecSessionId(exec)
+      const workspaceId = resolveExecWorkspace(api, exec)
+      if (!canAccessMemory(api, args.id, workspaceId, sessionId, action === 'restore')) {
+        return { action, id: args.id, success: false }
+      }
       if (action === 'restore') {
         const restored = api.restore(args.id)
         return { action: 'restore', id: args.id, success: restored !== null }
