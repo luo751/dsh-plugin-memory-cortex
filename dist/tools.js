@@ -99,6 +99,9 @@ export function createMemoryTools(api) {
                 confidence: args.confidence,
                 ttlDays: args.ttlDays,
                 sourceSessionId: sessionId,
+                sourceKind: 'tool_result',
+                confirmed: false,
+                lastValidatedAt: null,
             });
             return {
                 outcome: res.outcome,

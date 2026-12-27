@@ -998,7 +998,10 @@ export class MemoryStore {
                     targetToSupersede = found;
                 }
                 else {
-                    throw new Error('Cannot supersede a memory outside this scope or with lower confirmation status');
+                    if (found && found.status === 'active' && found.profile === profile && found.scope === scope && found.workspace_id === workspaceId && !confirmed && found.confirmed) {
+                        throw new Error('An unconfirmed memory cannot replace a confirmed memory');
+                    }
+                    throw new Error('Cannot supersede a memory outside this scope');
                 }
             }
             else if (topicKey) {

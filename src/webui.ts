@@ -333,6 +333,13 @@ export class MemoryWebUiServer {
       paused: record.paused,
       sourceSessionId: record.sourceSessionId,
       sessionTitle,
+      sourceKind: record.sourceKind,
+      confirmed: record.confirmed,
+      provenanceLabel: record.confirmed
+        ? lang === 'en' ? 'Confirmed' : '已确认'
+        : record.sourceKind === 'legacy'
+          ? lang === 'en' ? 'Legacy record' : '旧记录'
+          : lang === 'en' ? 'Unconfirmed' : '未确认',
       scopeLabel: folderLabel,
       vitalityKind: vitality.kind,
       vitalityLabel: vitality.label,
@@ -811,6 +818,19 @@ export class MemoryWebUiServer {
           title: humanizeMaskedText(a.title, lang),
           detail: humanizeMaskedText(lang === 'en' ? a.detailEn : a.detailZh, lang),
           createdAt: a.createdAt,
+        }))
+        sendJson(res, 200, { items })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/api/memory-audit') {
+        const items = this.service.listMemoryAudit({ limit: 100 }).map(item => ({
+          ...item,
+          provenanceLabel: item.confirmed
+            ? lang === 'en' ? 'Confirmed' : '已确认'
+            : item.sourceKind === 'legacy'
+              ? lang === 'en' ? 'Legacy record' : '旧记录'
+              : lang === 'en' ? 'Unconfirmed' : '未确认',
         }))
         sendJson(res, 200, { items })
         return
@@ -1403,9 +1423,11 @@ export class MemoryWebUiServer {
             workspaceId:
               newScope === 'global'
                 ? 'global'
-                : existing.workspaceId !== 'global'
-                  ? existing.workspaceId
-                  : folderKey,
+                 : folderKey !== 'global'
+                   ? folderKey
+                   : existing.workspaceId !== 'global'
+                     ? existing.workspaceId
+                     : this.service.workspaceId,
             reason: 'Edited via visual panel',
           })
 
