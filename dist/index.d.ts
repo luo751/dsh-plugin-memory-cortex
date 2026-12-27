@@ -5,7 +5,7 @@ import { PromptInjector } from './injector.js';
 import { IntelligenceEngine } from './intelligence.js';
 import { PrivacyGuard } from './privacy.js';
 import { MemoryStore } from './store.js';
-import type { ActivityKind, ActivityLogEntry, AvailableModelInfo, ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemorySourceKind, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, RuntimeEmbeddingSettings, RuntimeEmbeddingStatus, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { ActivityKind, ActivityLogEntry, AvailableModelInfo, ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemorySourceKind, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, RuntimeEmbeddingSettings, RuntimeEmbeddingStatus, SoulProfile, SoulRapportMode, SoulSeedType, SoulTrait, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare const name = "memory-cortex";
 export { Config } from './config.js';
 export { computeProjectMemoryKey, computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
@@ -143,6 +143,29 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     listAvailableModels(force?: boolean): Promise<AvailableModelInfo[]>;
     getUiLanguage(): UiLanguage;
     setUiLanguage(lang: UiLanguage): UiLanguage;
+    getShowSoulTab(): boolean;
+    setShowSoulTab(enabled: boolean): boolean;
+    getSoulProfile(personaId?: string): SoulProfile;
+    updateSoulProfile(personaId: string, patch: {
+        enabled?: boolean;
+        seedType?: SoulSeedType;
+        customSeedText?: string;
+        rapportMode?: SoulRapportMode;
+        userPortrait?: string;
+        portraitLocked?: boolean;
+    }): SoulProfile;
+    addSoulTrait(personaId: string, text: string): SoulProfile;
+    removeSoulTrait(personaId: string, traitId: string): SoulProfile;
+    crystallizeSoul(personaId?: string, options?: {
+        force?: boolean;
+    }): {
+        profile: SoulProfile;
+        updated: boolean;
+        addedTraits: SoulTrait[];
+    };
+    regenerateSoulPortrait(personaId?: string, options?: {
+        useLlm?: boolean;
+    }): Promise<SoulProfile>;
     getActivePersona(): string;
     setActivePersona(personaId: string): PersonaMode;
     listPersonas(): PersonaMode[];

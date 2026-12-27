@@ -35,6 +35,7 @@ ${WEBUI_STYLES}
     <header class="topbar">
       <div class="nav-seg" role="tablist">
         <button id="navMemoriesBtn" class="nav-btn active" type="button" role="tab" aria-selected="true">${t['navMemories']}</button>
+        <button id="navSoulBtn" class="nav-btn" type="button" role="tab" aria-selected="false">${t['navSoul']}</button>
         <button id="navSettingsBtn" class="nav-btn" type="button" role="tab" aria-selected="false">
           <span id="navSettingsText">${t['navSettings']}</span>
           <span id="settingsAlertDot" class="alert-dot"></span>
@@ -162,7 +163,117 @@ ${WEBUI_STYLES}
       <main id="cardsContainer" class="cards-list"></main>
     </div>
 
-    <!-- VIEW 2: Official DSH Grouped Settings -->
+    <!-- VIEW 2: Evolving Soul -->
+    <div id="viewSoul" class="view-panel">
+      <div class="scope-bar">
+        <div class="config-group" style="width:100%;justify-content:space-between;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="control-label" id="soulConfigLabel">${t['focusLabel']}</span>
+            <select id="soulPersonaSelect" class="folder-select"></select>
+          </div>
+          <span id="soulStageBadge" class="badge badge-muted">${t['soulStageStranger']}</span>
+        </div>
+      </div>
+
+      <section class="settings-section">
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="soulEnableTitle">${t['soulEnableTitle']}</div>
+              <div class="setting-desc" id="soulEnableDesc">${t['soulEnableDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <div class="seg" id="soulRapportSeg">
+                <button type="button" id="soulModeNaturalBtn" class="seg-btn active">${t['soulGrowthNatural']}</button>
+                <button type="button" id="soulModeInstantBtn" class="seg-btn">${t['soulGrowthInstant']}</button>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="soulEnabledToggle" />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+          <div id="soulDisabledNote" style="padding:12px 16px;border-top:1px solid var(--border);font-size:12.5px;color:var(--text-muted);">${t['soulDisabledHint']}</div>
+          <div id="soulCoreWrap" style="display:none;padding:12px 16px;border-top:1px solid var(--border);">
+            <div class="form-label" id="soulSeedTitle" style="margin-bottom:8px;">${t['soulSeedTitle']}</div>
+            <div class="soul-seed-grid" id="soulSeedGrid"></div>
+            <div id="soulCustomSeedWrap" style="display:none;margin-top:10px;">
+              <input id="soulCustomSeedInput" class="form-input" type="text" placeholder="${t['soulCustomSeedPlaceholder']}" />
+            </div>
+            <div class="soul-stats-row">
+              <div class="soul-stat-box">
+                <div class="soul-stat-val" id="soulStatTurnsVal">0</div>
+                <div class="soul-stat-label" id="soulStatTurns">${t['soulStatTurns']}</div>
+              </div>
+              <div class="soul-stat-box">
+                <div class="soul-stat-val" id="soulStatPitfallsVal">0</div>
+                <div class="soul-stat-label" id="soulStatPitfalls">${t['soulStatPitfalls']}</div>
+              </div>
+              <div class="soul-stat-box">
+                <div class="soul-stat-val" id="soulStatDaysVal">1</div>
+                <div class="soul-stat-label" id="soulStatDays">${t['soulStatDays']}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section" id="soulTraitsSection" style="display:none;">
+        <h3 class="settings-section-title" id="soulTraitsTitle">${t['soulTraitsTitle']}</h3>
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-desc" id="soulTraitsDesc" style="margin:0;">${t['soulTraitsDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <button type="button" id="soulCrystallizeBtn" class="btn btn-sm">${t['soulCrystallizeBtn']}</button>
+            </div>
+          </div>
+          <div id="soulTraitsList"></div>
+          <div style="display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--border);">
+            <input id="soulTraitInput" class="form-input" type="text" placeholder="${t['soulTraitAddPlaceholder']}" style="flex:1;height:32px;" />
+            <button type="button" id="soulTraitAddBtn" class="btn btn-sm" style="height:32px;white-space:nowrap;">${t['soulTraitAddBtn']}</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section" id="soulPortraitSection" style="display:none;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin:0 0 7px 2px;">
+          <h3 class="settings-section-title" id="soulPortraitTitle" style="margin:0;">${t['soulPortraitTitle']}</h3>
+          <span id="soulPortraitLockedBadge" class="badge badge-muted" style="display:none;">${t['soulPortraitLockedBadge']}</span>
+        </div>
+        <div class="settings-card" style="padding:14px 16px;">
+          <div class="setting-desc" id="soulPortraitDesc" style="margin-bottom:8px;">${t['soulPortraitDesc']}</div>
+          <textarea id="soulPortraitInput" class="form-textarea" style="min-height:84px;" placeholder="${t['soulPortraitPlaceholder']}"></textarea>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+            <button type="button" id="soulPortraitRegenBtn" class="btn btn-sm">${t['soulPortraitRegenBtn']}</button>
+            <button type="button" id="soulPortraitSaveBtn" class="btn btn-primary btn-sm">${t['soulPortraitSaveBtn']}</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section" id="soulHighlightsSection" style="display:none;">
+        <h3 class="settings-section-title" id="soulHighlightsTitle">${t['soulHighlightsTitle']}</h3>
+        <div class="settings-card">
+          <div style="padding:12px 16px;">
+            <div class="setting-desc" id="soulHighlightsDesc" style="margin:0;">${t['soulHighlightsDesc']}</div>
+          </div>
+          <div id="soulHighlightsList"></div>
+          <div style="display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--border);flex-wrap:wrap;">
+            <input id="soulHighlightInput" class="form-input" type="text" placeholder="${t['soulHighlightPlaceholder']}" style="flex:1;min-width:180px;height:32px;" />
+            <select id="soulHighlightExpiry" class="folder-select" style="height:32px;">
+              <option value="0">${t['expiryPermanent']}</option>
+              <option value="1">${t['expiry1d']}</option>
+              <option value="3">3d</option>
+              <option value="7">${t['expiry7d']}</option>
+            </select>
+            <button type="button" id="soulHighlightAddBtn" class="btn btn-sm" style="height:32px;white-space:nowrap;">${t['soulHighlightAddBtn']}</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- VIEW 3: Official DSH Grouped Settings -->
     <div id="viewSettings" class="view-panel">
       <section class="settings-section">
         <h3 class="settings-section-title" id="settingsGeneralTitle">${t['settingsGeneralTitle']}</h3>
@@ -187,6 +298,18 @@ ${WEBUI_STYLES}
             <div class="setting-control">
               <label class="switch">
                 <input type="checkbox" id="referenceHistoryToggle" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="showSoulTabTitle">${t['showSoulTabTitle']}</div>
+              <div class="setting-desc" id="showSoulTabDesc">${t['showSoulTabDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <label class="switch">
+                <input type="checkbox" id="showSoulTabToggle" checked />
                 <span class="slider"></span>
               </label>
             </div>

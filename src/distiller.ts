@@ -2,6 +2,7 @@ import type { DistillConfig } from './config.js'
 import type { IntelligenceEngine } from './intelligence.js'
 import { computeDuplicateSimilarity } from './metabolism.js'
 import type { PrivacyGuard } from './privacy.js'
+import { detectSoulSignals } from './soul.js'
 import type { MemoryStore } from './store.js'
 import type {
   DistilledCandidate,
@@ -473,6 +474,52 @@ export class AsyncDistiller {
 
     // Check for failure -> recovery Pitfall Vaccine trajectory
     const reviewMode = this.store.getReviewBeforeSave()
+
+    // Track Soul growth signals silently (does NOT bump mutationVersion until milestone crystallization)
+    const soulConfigId =
+      (payload.sessionId ? this.store.getSession(payload.sessionId)?.personaOverride : null) ??
+      this.store.getActivePersona()
+    const soulBefore = this.store.getSoulProfile(soulConfigId)
+    if (soulBefore.enabled) {
+      const soulSignals = detectSoulSignals(userText)
+      this.store.recordSoulInteraction(soulConfigId, {
+        turns: 1,
+        positiveSignals: soulSignals.positivePraise ? 1 : 0,
+        lateNight: soulSignals.lateNight,
+        relaxed: soulSignals.relaxed,
+        technical: soulSignals.technical,
+        correction: soulSignals.correction,
+        humorHit: soulSignals.humorHit,
+        concisePraise: soulSignals.positivePraise && /简短|直给|精准|concise|spot on/i.test(userText),
+      })
+      if (soulSignals.highlightSnippet && !reviewMode) {
+        try {
+          const highlightRes = await this.store.upsertMemory({
+            tier: 'L2',
+            category: 'experience',
+            scope: 'workspace',
+            workspaceId: payload.workspaceId,
+            projectKey: payload.projectKey ?? null,
+            profile: payload.profile,
+            personaId: soulConfigId,
+            title: soulSignals.humorHit ? '轻松接梗瞬间' : '默契高光瞬间',
+            content: soulSignals.highlightSnippet,
+            summary: soulSignals.highlightSnippet,
+            tags: ['soul-highlight'],
+            confidence: 0.85,
+            importance: 1.0,
+            sourceSessionId: payload.sessionId ?? null,
+            sourceKind: 'inferred',
+            confirmed: false,
+            lastValidatedAt: null,
+          })
+          persisted.push(highlightRes)
+        } catch {
+          // ignore privacy rejection
+        }
+      }
+    }
+
     if (this.intelligence) {
       const pitfall = await this.intelligence.extractPitfallVaccine(payload)
       if (pitfall && !this.disposed && !this.store.isClosed) {
@@ -501,6 +548,9 @@ export class AsyncDistiller {
           } else {
             const pitfallRes = await this.store.upsertMemory(pitfallInput)
             persisted.push(pitfallRes)
+            if (soulBefore.enabled) {
+              this.store.recordSoulInteraction(soulConfigId, { jointPitfallFixes: 1 })
+            }
           }
         } catch {
           // Ignore privacy rejection or shutdown
@@ -595,6 +645,13 @@ export class AsyncDistiller {
         }
       } catch {
         // Privacy rejection or store shutdown on one candidate does not crash other candidates
+      }
+    }
+
+    if (soulBefore.enabled) {
+      const updatedSoul = this.store.getSoulProfile(soulConfigId)
+      if (updatedSoul.pendingTurns >= 12) {
+        this.store.crystallizeSoul(soulConfigId)
       }
     }
 

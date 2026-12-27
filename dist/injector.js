@@ -1,4 +1,5 @@
 import { computeEffectiveConfidence } from './metabolism.js';
+import { detectTurnMood, renderStaticSoulBlock } from './soul.js';
 import { estimateTokens, packWithinBudget, truncateToTokenBudget } from './tokenizer.js';
 const BROAD_INTENT_RULES = [
     {
@@ -149,6 +150,10 @@ export class PromptInjector {
         const cached = this.pinnedCache.get(cacheKey);
         if (cached !== undefined)
             return cached;
+        const soul = this.store.getSoulProfile(effectivePersona);
+        const soulBlock = soul.enabled
+            ? renderStaticSoulBlock(soul, this.store.getUiLanguage(), this.privacy)
+            : '';
         const records = this.store.list({
             workspaceId,
             projectKey,
@@ -159,7 +164,7 @@ export class PromptInjector {
             status: 'active',
             limit: 50,
         });
-        if (records.length === 0) {
+        if (records.length === 0 && !soulBlock) {
             if (this.pinnedCache.size >= 32) {
                 const oldest = this.pinnedCache.keys().next().value;
                 if (oldest !== undefined)
@@ -181,14 +186,17 @@ export class PromptInjector {
             score: rec.importance,
             line: `- [${rec.scope === 'workspace' ? 'Project' : 'Global'} Rule] ${this.safeLine(rec.title)}: ${this.safeLine(rec.summary)}`,
         }));
-        const packed = packWithinBudget(candidates, this.config.budgets.pinnedTokens, '## Persistent Memory Rules (L0 - Mandatory)');
+        const rulesText = candidates.length > 0
+            ? packWithinBudget(candidates, this.config.budgets.pinnedTokens, '## Persistent Memory Rules (L0 - Mandatory)').text
+            : '';
+        const combinedText = [rulesText, soulBlock].filter(Boolean).join('\n\n');
         if (this.pinnedCache.size >= 32) {
             const oldest = this.pinnedCache.keys().next().value;
             if (oldest !== undefined)
                 this.pinnedCache.delete(oldest);
         }
-        this.pinnedCache.set(cacheKey, packed.text);
-        return packed.text;
+        this.pinnedCache.set(cacheKey, combinedText);
+        return combinedText;
     }
     /**
      * Render L1 Project Working Memory (decisions, pitfalls, active todos) for `ctx.systemPrompt.context`.
@@ -335,6 +343,9 @@ export class PromptInjector {
         }
         const seenMap = this.sessionSeen.get(params.sessionId) ?? new Map();
         const effectivePersona = params.personaId ?? sess?.personaOverride ?? this.store.getActivePersona();
+        const soul = this.store.getSoulProfile(effectivePersona);
+        const turnMood = soul.enabled ? detectTurnMood(query) : 'neutral';
+        const isUrgent = soul.enabled && turnMood === 'urgent';
         const hits = await this.store.search({
             query,
             workspaceId: params.workspaceId,
@@ -406,6 +417,12 @@ export class PromptInjector {
             if (!isFresh(hit.record))
                 continue;
             const rec = hit.record;
+            if (isUrgent) {
+                if (rec.tags.includes('soul-highlight'))
+                    continue;
+                if (rec.category !== 'decision' && rec.category !== 'rule' && rec.category !== 'pitfall')
+                    continue;
+            }
             const recency = `${formatRelativeRecency(rec.updatedAt, now)}${formatExpiryHint(rec.expiresAt, now)}`;
             const expandFull = freshCandidates.length < 2 || rec.category === 'pitfall';
             let line;
@@ -442,6 +459,12 @@ export class PromptInjector {
             for (const rel of related) {
                 if (addedIds.has(rel.id) || !isFresh(rel))
                     continue;
+                if (isUrgent) {
+                    if (rel.tags.includes('soul-highlight'))
+                        continue;
+                    if (rel.category !== 'decision' && rel.category !== 'rule' && rel.category !== 'pitfall')
+                        continue;
+                }
                 const recency = formatRelativeRecency(rel.updatedAt, now);
                 freshCandidates.push({
                     item: rel,
@@ -454,8 +477,8 @@ export class PromptInjector {
                     break;
             }
         }
-        // Open-Loop Continuity: on turn 1 of a session, gently surface 1 recent unfinished todo
-        if (turn === 1) {
+        // Open-Loop Continuity: on turn 1 of a session, gently surface 1 recent unfinished todo (suppressed in urgent mode)
+        if (turn === 1 && !isUrgent) {
             const sevenDaysAgo = now - 7 * MS_PER_DAY;
             const openTodos = this.store
                 .list({
@@ -480,15 +503,36 @@ export class PromptInjector {
                 addedIds.add(topTodo.id);
             }
         }
+        // One-time post-expiry follow-up cue (Soul enabled, non-urgent mode, turns 1-2)
+        let followUpCandidateId = null;
+        if (soul.enabled && !isUrgent && turn <= 2) {
+            const followUp = this.store.findFollowUpCandidate(params.workspaceId, effectivePersona, now, params.projectKey);
+            if (followUp && !addedIds.has(followUp.id)) {
+                followUpCandidateId = followUp.id;
+                freshCandidates.push({
+                    item: followUp,
+                    score: 0.45,
+                    line: this.store.getUiLanguage() === 'en'
+                        ? `- [${followUp.id}|follow-up] Recent item just wrapped up: ${this.safeLine(followUp.title)}. Only ask lightly how it went if it fits naturally.`
+                        : `- [${followUp.id}|follow-up] 刚到期的小事：${this.safeLine(followUp.title)}。仅在语境合适时顺口问一句后续，不合适就别提。`,
+                });
+                addedIds.add(followUp.id);
+            }
+        }
         if (freshCandidates.length === 0) {
             return { text: null, injectedIds: [], estimatedTokens: 0 };
         }
         const header = hasIndexLine
             ? '<system-reminder name="memory-cortex-recall">\nRelevant memories (call memory_search with ids=[...] to expand any index/related item):'
             : '<system-reminder name="memory-cortex-recall">\nRelevant long-term memories recalled for this turn:';
-        const conversationalGuidance = this.store.getUiLanguage() === 'en'
-            ? '- Use relevant background naturally; do not announce that it came from memory or list unrelated facts.'
-            : '- 相关背景自然融入回答，不要说明“记忆里写着”，也不要罗列无关信息。';
+        const isEn = this.store.getUiLanguage() === 'en';
+        const conversationalGuidance = isUrgent
+            ? isEn
+                ? '- Urgent debugging context: skip small talk, go straight to root cause and the safest fix.'
+                : '- 当前处于紧急排障语境：省略寒暄与闲聊，直奔根因给最稳解法。'
+            : isEn
+                ? '- Use relevant background naturally; do not announce that it came from memory or list unrelated facts.'
+                : '- 相关背景自然融入回答，不要说明“记忆里写着”，也不要罗列无关信息。';
         const packed = packWithinBudget(freshCandidates, this.config.budgets.recallTokens, `${header}\n${conversationalGuidance}`, '</system-reminder>');
         if (packed.selected.length === 0) {
             return { text: null, injectedIds: [], estimatedTokens: 0 };
@@ -510,6 +554,12 @@ export class PromptInjector {
         this.sessionSeen.set(params.sessionId, seenMap);
         if (pitfallIds.length > 0) {
             this.store.incrementPreventedCount(pitfallIds, params.now);
+        }
+        if (followUpCandidateId && injectedIds.includes(followUpCandidateId)) {
+            this.store.markFollowUpDone(followUpCandidateId);
+        }
+        if (soul.enabled && injectedIds.length > 0) {
+            this.store.recordSoulInteraction(effectivePersona, { memoryHits: injectedIds.length }, now);
         }
         return {
             text: packed.text,

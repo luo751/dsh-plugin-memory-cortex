@@ -1,4 +1,5 @@
 import { computeDuplicateSimilarity } from './metabolism.js';
+import { detectSoulSignals } from './soul.js';
 const TRIVIAL_UTTERANCE_RE = /^(?:好的|好|谢谢|多谢|收到|明白了|知道了|可以|行|继续|ok|okay|thanks|thank you|got it|sure|yes|no|lgtm|continue)[!！。.\s]*$/i;
 const CORE_IDENTITY_RE = /(?:(?:请?以后)?(?:请)?(?:叫我|称呼我(?:为)?)|我的名字(?:是|叫)|(?:以后)?我叫(?!什么|啥)|我对[^\n。！？!?]{1,16}过敏|我的忌口(?:是)?|call me\s+|address me as\s+|my name is\s+|i(?:'m| am) allergic to\s+)[^\n。！？!?]{1,140}/i;
 const FORGET_ZH_MEMORY_VERB_RE = /(?:忘掉|忘记|别再记(?:着|得)?|不要再记(?:着|得)?|以后别再提|别再提)(?:关于|有关)?\s*[「『"“']?([^，。！？!?\n」』"”']{2,40}?)[」』"”']?(?:的?记忆|的?记录|的?信息|的?事情?|这件事|这个|了吧|了|吧)?(?:[，。！？!?\s]|$)/i;
@@ -425,6 +426,50 @@ export class AsyncDistiller {
         const persisted = [];
         // Check for failure -> recovery Pitfall Vaccine trajectory
         const reviewMode = this.store.getReviewBeforeSave();
+        // Track Soul growth signals silently (does NOT bump mutationVersion until milestone crystallization)
+        const soulConfigId = (payload.sessionId ? this.store.getSession(payload.sessionId)?.personaOverride : null) ??
+            this.store.getActivePersona();
+        const soulBefore = this.store.getSoulProfile(soulConfigId);
+        if (soulBefore.enabled) {
+            const soulSignals = detectSoulSignals(userText);
+            this.store.recordSoulInteraction(soulConfigId, {
+                turns: 1,
+                positiveSignals: soulSignals.positivePraise ? 1 : 0,
+                lateNight: soulSignals.lateNight,
+                relaxed: soulSignals.relaxed,
+                technical: soulSignals.technical,
+                correction: soulSignals.correction,
+                humorHit: soulSignals.humorHit,
+                concisePraise: soulSignals.positivePraise && /简短|直给|精准|concise|spot on/i.test(userText),
+            });
+            if (soulSignals.highlightSnippet && !reviewMode) {
+                try {
+                    const highlightRes = await this.store.upsertMemory({
+                        tier: 'L2',
+                        category: 'experience',
+                        scope: 'workspace',
+                        workspaceId: payload.workspaceId,
+                        projectKey: payload.projectKey ?? null,
+                        profile: payload.profile,
+                        personaId: soulConfigId,
+                        title: soulSignals.humorHit ? '轻松接梗瞬间' : '默契高光瞬间',
+                        content: soulSignals.highlightSnippet,
+                        summary: soulSignals.highlightSnippet,
+                        tags: ['soul-highlight'],
+                        confidence: 0.85,
+                        importance: 1.0,
+                        sourceSessionId: payload.sessionId ?? null,
+                        sourceKind: 'inferred',
+                        confirmed: false,
+                        lastValidatedAt: null,
+                    });
+                    persisted.push(highlightRes);
+                }
+                catch {
+                    // ignore privacy rejection
+                }
+            }
+        }
         if (this.intelligence) {
             const pitfall = await this.intelligence.extractPitfallVaccine(payload);
             if (pitfall && !this.disposed && !this.store.isClosed) {
@@ -454,6 +499,9 @@ export class AsyncDistiller {
                     else {
                         const pitfallRes = await this.store.upsertMemory(pitfallInput);
                         persisted.push(pitfallRes);
+                        if (soulBefore.enabled) {
+                            this.store.recordSoulInteraction(soulConfigId, { jointPitfallFixes: 1 });
+                        }
                     }
                 }
                 catch {
@@ -539,6 +587,12 @@ export class AsyncDistiller {
             }
             catch {
                 // Privacy rejection or store shutdown on one candidate does not crash other candidates
+            }
+        }
+        if (soulBefore.enabled) {
+            const updatedSoul = this.store.getSoulProfile(soulConfigId);
+            if (updatedSoul.pendingTurns >= 12) {
+                this.store.crystallizeSoul(soulConfigId);
             }
         }
         return { skipped: persisted.length === 0, persisted };

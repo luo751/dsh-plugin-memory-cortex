@@ -27,14 +27,22 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
     const tr = (key) => (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key;
 
     function switchView(nextView) {
-      state.activeView = nextView === 'settings' ? 'settings' : 'memories';
+      state.activeView = (nextView === 'settings' || nextView === 'soul') ? nextView : 'memories';
+      const isMemories = state.activeView === 'memories';
+      const isSoul = state.activeView === 'soul';
       const isSettings = state.activeView === 'settings';
-      $('viewMemories').classList.toggle('active', !isSettings);
+      $('viewMemories').classList.toggle('active', isMemories);
+      if ($('viewSoul')) $('viewSoul').classList.toggle('active', isSoul);
       $('viewSettings').classList.toggle('active', isSettings);
-      $('navMemoriesBtn').classList.toggle('active', !isSettings);
+      $('navMemoriesBtn').classList.toggle('active', isMemories);
+      if ($('navSoulBtn')) $('navSoulBtn').classList.toggle('active', isSoul);
       $('navSettingsBtn').classList.toggle('active', isSettings);
-      $('navMemoriesBtn').setAttribute('aria-selected', String(!isSettings));
+      $('navMemoriesBtn').setAttribute('aria-selected', String(isMemories));
+      if ($('navSoulBtn')) $('navSoulBtn').setAttribute('aria-selected', String(isSoul));
       $('navSettingsBtn').setAttribute('aria-selected', String(isSettings));
+      if (isSoul) {
+        loadSoulView().catch(err => showToast(err.message));
+      }
     }
 
     function getExamples() {
@@ -122,6 +130,11 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
         'settingsSemanticTitle','embeddingPresetLabel','embeddingPresetDesc',
         'embeddingEndpointLabel','embeddingModelLabel','embeddingApiKeyEnvLabel','embeddingDimLabel',
         'embeddingDetectBtn','embeddingSaveBtn','embeddingReindexBtn',
+        'showSoulTabTitle','showSoulTabDesc','soulEnableTitle','soulEnableDesc','soulSeedTitle',
+        'soulStatTurns','soulStatPitfalls','soulStatDays','soulTraitsTitle','soulTraitsDesc',
+        'soulCrystallizeBtn','soulTraitAddBtn','soulPortraitTitle','soulPortraitDesc',
+        'soulPortraitRegenBtn','soulPortraitSaveBtn','soulPortraitLockedBadge',
+        'soulHighlightsTitle','soulHighlightsDesc','soulHighlightAddBtn','soulDisabledNote',
         'tabPermanent','tabProject','tabExperience','tabPitfalls','tabTrash',
         'fieldGroupLabel','choicePermanent','choicePermanentSub','choiceProject','choiceProjectSub',
         'choiceExperience','choiceExperienceSub','choicePitfall','choicePitfallSub',
@@ -140,6 +153,7 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
         if (el) el.textContent = tr(id);
       }
       $('navMemoriesBtn').textContent = tr('navMemories');
+      if ($('navSoulBtn')) $('navSoulBtn').textContent = tr('navSoul');
       $('navSettingsText').textContent = tr('navSettings');
       $('usageSummaryBtn').textContent = tr('usageViewBtn');
       $('usageSummaryBtn').title = tr('usageBtnTitle');
@@ -167,6 +181,14 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
       const optOpenAi = $('embeddingOptOpenAi'); if (optOpenAi) optOpenAi.textContent = tr('embeddingPresetOpenAi');
       const epInput = $('embeddingEndpointInput'); if (epInput) epInput.placeholder = tr('embeddingEndpointPlaceholder');
       const keyInput = $('embeddingApiKeyEnvInput'); if (keyInput) keyInput.placeholder = tr('embeddingKeyEnvPlaceholder');
+      if ($('soulCustomSeedInput')) $('soulCustomSeedInput').placeholder = tr('soulCustomSeedPlaceholder');
+      if ($('soulTraitInput')) $('soulTraitInput').placeholder = tr('soulTraitAddPlaceholder');
+      if ($('soulPortraitInput')) $('soulPortraitInput').placeholder = tr('soulPortraitPlaceholder');
+      if ($('soulHighlightInput')) $('soulHighlightInput').placeholder = tr('soulHighlightPlaceholder');
+      if ($('soulModeNaturalBtn')) $('soulModeNaturalBtn').textContent = tr('soulGrowthNatural');
+      if ($('soulModeInstantBtn')) $('soulModeInstantBtn').textContent = tr('soulGrowthInstant');
+      if ($('soulConfigLabel')) $('soulConfigLabel').textContent = tr('focusLabel');
+      if (state.activeView === 'soul' && state.soulData) renderSoulView(state.soulData);
       syncEmbeddingUiVisibility();
       $('closePreviewBtn').textContent = tr('closeBtn');
       $('previewTestBtn').textContent = tr('previewTestBtn');
@@ -1762,7 +1784,15 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
         if ($('embeddingCurrentMeta')) {
           $('embeddingCurrentMeta').textContent = (s.model ? (s.model + ' · ') : '') + String(s.dimensions || 256);
         }
-        syncEmbeddingUiVisibility();
+        if ($('soulCustomSeedInput')) $('soulCustomSeedInput').placeholder = tr('soulCustomSeedPlaceholder');
+      if ($('soulTraitInput')) $('soulTraitInput').placeholder = tr('soulTraitAddPlaceholder');
+      if ($('soulPortraitInput')) $('soulPortraitInput').placeholder = tr('soulPortraitPlaceholder');
+      if ($('soulHighlightInput')) $('soulHighlightInput').placeholder = tr('soulHighlightPlaceholder');
+      if ($('soulModeNaturalBtn')) $('soulModeNaturalBtn').textContent = tr('soulGrowthNatural');
+      if ($('soulModeInstantBtn')) $('soulModeInstantBtn').textContent = tr('soulGrowthInstant');
+      if ($('soulConfigLabel')) $('soulConfigLabel').textContent = tr('focusLabel');
+      if (state.activeView === 'soul' && state.soulData) renderSoulView(state.soulData);
+      syncEmbeddingUiVisibility();
       } catch {}
     }
     if ($('embeddingPresetSelect')) {
@@ -1779,7 +1809,15 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
         } else if (preset === 'openai-compatible' && !$('embeddingEndpointInput').value.trim()) {
           $('embeddingEndpointInput').value = 'http://127.0.0.1:11434/v1/embeddings';
         }
-        syncEmbeddingUiVisibility();
+        if ($('soulCustomSeedInput')) $('soulCustomSeedInput').placeholder = tr('soulCustomSeedPlaceholder');
+      if ($('soulTraitInput')) $('soulTraitInput').placeholder = tr('soulTraitAddPlaceholder');
+      if ($('soulPortraitInput')) $('soulPortraitInput').placeholder = tr('soulPortraitPlaceholder');
+      if ($('soulHighlightInput')) $('soulHighlightInput').placeholder = tr('soulHighlightPlaceholder');
+      if ($('soulModeNaturalBtn')) $('soulModeNaturalBtn').textContent = tr('soulGrowthNatural');
+      if ($('soulModeInstantBtn')) $('soulModeInstantBtn').textContent = tr('soulGrowthInstant');
+      if ($('soulConfigLabel')) $('soulConfigLabel').textContent = tr('focusLabel');
+      if (state.activeView === 'soul' && state.soulData) renderSoulView(state.soulData);
+      syncEmbeddingUiVisibility();
       });
     }
     if ($('embeddingEndpointInput')) {
@@ -1854,7 +1892,272 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
       });
     }
 
+    // Soul view state & handlers
+    state.soulPersonaId = '';
+    state.soulData = null;
+    function getSoulStageText(stage) {
+      if (stage === 'close') return tr('soulStageClose');
+      if (stage === 'familiar') return tr('soulStageFamiliar');
+      return tr('soulStageStranger');
+    }
+    function syncSoulTabVisibility(show) {
+      const visible = show !== false;
+      if ($('navSoulBtn')) $('navSoulBtn').style.display = visible ? '' : 'none';
+      if ($('showSoulTabToggle')) $('showSoulTabToggle').checked = visible;
+      if (!visible && state.activeView === 'soul') switchView('memories');
+    }
+    function renderSoulView(data) {
+      state.soulData = data;
+      const p = data.profile || {};
+      const seeds = data.seeds || [];
+      const highlights = data.highlights || [];
+      const personas = (state.overview && state.overview.personas) || [];
+      const pSel = $('soulPersonaSelect');
+      if (pSel && personas.length > 0) {
+        pSel.innerHTML = personas.map(item =>
+          '<option value="' + escapeAttr(item.id) + '">' + escapeHtml(state.lang === 'en' ? item.nameEn : item.nameZh) + '</option>'
+        ).join('');
+        pSel.value = p.personaId || state.soulPersonaId || personas[0].id;
+      }
+      if ($('soulStageBadge')) $('soulStageBadge').textContent = getSoulStageText(p.rapportStage);
+      if ($('soulEnabledToggle')) $('soulEnabledToggle').checked = Boolean(p.enabled);
+      if ($('soulRapportSeg')) $('soulRapportSeg').style.display = p.enabled ? '' : 'none';
+      if ($('soulModeNaturalBtn')) $('soulModeNaturalBtn').classList.toggle('active', p.rapportMode !== 'instant_close');
+      if ($('soulModeInstantBtn')) $('soulModeInstantBtn').classList.toggle('active', p.rapportMode === 'instant_close');
+      if ($('soulDisabledNote')) {
+        $('soulDisabledNote').style.display = p.enabled ? 'none' : 'block';
+        $('soulDisabledNote').textContent = tr('soulDisabledHint');
+      }
+      if ($('soulCoreWrap')) $('soulCoreWrap').style.display = p.enabled ? 'block' : 'none';
+      if ($('soulTraitsSection')) $('soulTraitsSection').style.display = p.enabled ? 'block' : 'none';
+      if ($('soulPortraitSection')) $('soulPortraitSection').style.display = p.enabled ? 'block' : 'none';
+      if ($('soulHighlightsSection')) $('soulHighlightsSection').style.display = p.enabled ? 'block' : 'none';
+
+      if ($('soulStatTurnsVal')) $('soulStatTurnsVal').textContent = String(p.interactionTurns || 0);
+      if ($('soulStatPitfallsVal')) $('soulStatPitfallsVal').textContent = String(p.jointPitfallFixes || 0);
+      if ($('soulStatDaysVal')) {
+        const days = Math.max(1, Math.floor((Date.now() - (p.createdAt || Date.now())) / 86400000) + 1);
+        $('soulStatDaysVal').textContent = String(days);
+      }
+
+      if ($('soulSeedGrid')) {
+        $('soulSeedGrid').innerHTML = seeds.map(s =>
+          '<button type="button" class="soul-seed-card' + (p.seedType === s.id ? ' selected' : '') + '" data-seed-id="' + escapeAttr(s.id) + '">' +
+            '<div class="soul-seed-name">' + escapeHtml(state.lang === 'en' ? s.nameEn : s.nameZh) + '</div>' +
+            '<div class="soul-seed-desc">' + escapeHtml(state.lang === 'en' ? s.descEn : s.descZh) + '</div>' +
+          '</button>'
+        ).join('');
+        $('soulSeedGrid').querySelectorAll('[data-seed-id]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            try {
+              const sid = btn.getAttribute('data-seed-id');
+              const res = await api('/api/soul', {
+                method: 'POST',
+                body: JSON.stringify({ personaId: p.personaId, seedType: sid })
+              });
+              renderSoulView({ ...data, profile: res.profile });
+              showToast(tr('soulToastSaved'));
+            } catch (err) { showToast(err.message); }
+          });
+        });
+      }
+      if ($('soulCustomSeedWrap')) $('soulCustomSeedWrap').style.display = p.seedType === 'custom' ? 'block' : 'none';
+      if ($('soulCustomSeedInput')) $('soulCustomSeedInput').value = p.customSeedText || '';
+
+      if ($('soulTraitsList')) {
+        const traits = p.traits || [];
+        if (traits.length === 0) {
+          $('soulTraitsList').innerHTML = '<div style="padding:12px 16px;border-top:1px solid var(--border);font-size:12.5px;color:var(--text-muted);">' + escapeHtml(tr('soulTraitsEmpty')) + '</div>';
+        } else {
+          $('soulTraitsList').innerHTML = traits.map(t =>
+            '<div class="soul-item-row">' +
+              '<div class="soul-item-main">' +
+                '<div>' + escapeHtml(t.text) + '</div>' +
+                '<div class="soul-item-meta">' +
+                  '<span class="badge badge-muted">' + escapeHtml(t.origin === 'manual' ? tr('soulBadgeManual') : tr('soulBadgeEvolved')) + '</span>' +
+                  (t.reason ? '<span>' + escapeHtml(t.reason) + '</span>' : '') +
+                  '<span>' + escapeHtml(formatTime(t.createdAt)) + '</span>' +
+                '</div>' +
+              '</div>' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-del-trait="' + escapeAttr(t.id) + '">' + escapeHtml(tr('btnDelete')) + '</button>' +
+            '</div>'
+          ).join('');
+          $('soulTraitsList').querySelectorAll('[data-del-trait]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+              try {
+                const tid = btn.getAttribute('data-del-trait');
+                const res = await api('/api/soul/traits/' + encodeURIComponent(tid) + '?persona=' + encodeURIComponent(p.personaId), { method: 'DELETE' });
+                renderSoulView({ ...data, profile: res.profile });
+                showToast(tr('soulToastTraitRemoved'));
+              } catch (err) { showToast(err.message); }
+            });
+          });
+        }
+      }
+
+      if ($('soulPortraitInput')) $('soulPortraitInput').value = p.userPortrait || '';
+      if ($('soulPortraitLockedBadge')) $('soulPortraitLockedBadge').style.display = p.portraitLocked ? '' : 'none';
+
+      if ($('soulHighlightsList')) {
+        if (highlights.length === 0) {
+          $('soulHighlightsList').innerHTML = '<div style="padding:12px 16px;border-top:1px solid var(--border);font-size:12.5px;color:var(--text-muted);">' + escapeHtml(tr('soulHighlightsEmpty')) + '</div>';
+        } else {
+          $('soulHighlightsList').innerHTML = highlights.map(h =>
+            '<div class="soul-item-row">' +
+              '<div class="soul-item-main">' +
+                '<div><strong>' + escapeHtml(h.title) + '</strong></div>' +
+                '<div style="color:var(--text-secondary);margin-top:2px;">' + escapeHtml(h.content) + '</div>' +
+                '<div class="soul-item-meta">' +
+                  (h.expiresAt ? '<span class="badge badge-muted">' + escapeHtml(h.followupDone ? tr('soulFollowUpDone') : tr('soulFollowUpPending')) + '</span>' : '') +
+                  '<span>' + escapeHtml(formatTime(h.createdAt)) + '</span>' +
+                '</div>' +
+              '</div>' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-del-hl="' + escapeAttr(h.id) + '">' + escapeHtml(tr('btnDelete')) + '</button>' +
+            '</div>'
+          ).join('');
+          $('soulHighlightsList').querySelectorAll('[data-del-hl]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+              try {
+                const hid = btn.getAttribute('data-del-hl');
+                await api('/api/memories/' + encodeURIComponent(hid), { method: 'DELETE' });
+                await loadSoulView();
+              } catch (err) { showToast(err.message); }
+            });
+          });
+        }
+      }
+    }
+    async function loadSoulView() {
+      const pid = state.soulPersonaId || (state.overview && state.overview.activePersona) || 'general';
+      state.soulPersonaId = pid;
+      const folder = state.activeFolder || 'global';
+      const data = await api('/api/soul?persona=' + encodeURIComponent(pid) + '&folder=' + encodeURIComponent(folder));
+      syncSoulTabVisibility(data.showSoulTab);
+      renderSoulView(data);
+    }
+    if ($('navSoulBtn')) $('navSoulBtn').addEventListener('click', () => switchView('soul'));
+    if ($('showSoulTabToggle')) {
+      $('showSoulTabToggle').addEventListener('change', async (e) => {
+        const next = Boolean(e.target.checked);
+        try {
+          await api('/api/settings/soul-tab', { method: 'POST', body: JSON.stringify({ enabled: next }) });
+          syncSoulTabVisibility(next);
+        } catch (err) {
+          e.target.checked = !next;
+          showToast(err.message);
+        }
+      });
+    }
+    if ($('soulPersonaSelect')) {
+      $('soulPersonaSelect').addEventListener('change', (e) => {
+        state.soulPersonaId = e.target.value;
+        loadSoulView().catch(err => showToast(err.message));
+      });
+    }
+    if ($('soulEnabledToggle')) {
+      $('soulEnabledToggle').addEventListener('change', async (e) => {
+        const enabled = Boolean(e.target.checked);
+        try {
+          const pid = state.soulPersonaId || 'general';
+          const res = await api('/api/soul', { method: 'POST', body: JSON.stringify({ personaId: pid, enabled }) });
+          renderSoulView({ ...state.soulData, profile: res.profile });
+          showToast(tr('soulToastSaved'));
+        } catch (err) {
+          e.target.checked = !enabled;
+          showToast(err.message);
+        }
+      });
+    }
+    if ($('soulModeNaturalBtn')) {
+      $('soulModeNaturalBtn').addEventListener('click', async () => {
+        try {
+          const res = await api('/api/soul', { method: 'POST', body: JSON.stringify({ personaId: state.soulPersonaId || 'general', rapportMode: 'natural' }) });
+          renderSoulView({ ...state.soulData, profile: res.profile });
+          showToast(tr('soulToastSaved'));
+        } catch (err) { showToast(err.message); }
+      });
+    }
+    if ($('soulModeInstantBtn')) {
+      $('soulModeInstantBtn').addEventListener('click', async () => {
+        try {
+          const res = await api('/api/soul', { method: 'POST', body: JSON.stringify({ personaId: state.soulPersonaId || 'general', rapportMode: 'instant_close' }) });
+          renderSoulView({ ...state.soulData, profile: res.profile });
+          showToast(tr('soulToastSaved'));
+        } catch (err) { showToast(err.message); }
+      });
+    }
+    if ($('soulCustomSeedInput')) {
+      $('soulCustomSeedInput').addEventListener('change', async (e) => {
+        try {
+          const res = await api('/api/soul', { method: 'POST', body: JSON.stringify({ personaId: state.soulPersonaId || 'general', customSeedText: e.target.value }) });
+          renderSoulView({ ...state.soulData, profile: res.profile });
+          showToast(tr('soulToastSaved'));
+        } catch (err) { showToast(err.message); }
+      });
+    }
+    if ($('soulCrystallizeBtn')) {
+      $('soulCrystallizeBtn').addEventListener('click', async () => {
+        try {
+          const res = await api('/api/soul/crystallize', { method: 'POST', body: JSON.stringify({ personaId: state.soulPersonaId || 'general' }) });
+          renderSoulView({ ...state.soulData, profile: res.profile });
+          showToast(tr('soulToastCrystallized'));
+        } catch (err) { showToast(err.message); }
+      });
+    }
+    if ($('soulTraitAddBtn')) {
+      $('soulTraitAddBtn').addEventListener('click', async () => {
+        const text = ($('soulTraitInput').value || '').trim();
+        if (!text) return;
+        try {
+          const res = await api('/api/soul/traits', { method: 'POST', body: JSON.stringify({ personaId: state.soulPersonaId || 'general', text }) });
+          $('soulTraitInput').value = '';
+          renderSoulView({ ...state.soulData, profile: res.profile });
+          showToast(tr('soulToastTraitAdded'));
+        } catch (err) { showToast(err.message); }
+      });
+    }
+    if ($('soulPortraitSaveBtn')) {
+      $('soulPortraitSaveBtn').addEventListener('click', async () => {
+        try {
+          const res = await api('/api/soul', { method: 'POST', body: JSON.stringify({ personaId: state.soulPersonaId || 'general', userPortrait: $('soulPortraitInput').value, portraitLocked: true }) });
+          renderSoulView({ ...state.soulData, profile: res.profile });
+          showToast(tr('soulToastPortraitSaved'));
+        } catch (err) { showToast(err.message); }
+      });
+    }
+    if ($('soulPortraitRegenBtn')) {
+      $('soulPortraitRegenBtn').addEventListener('click', async () => {
+        try {
+          const res = await api('/api/soul/portrait', { method: 'POST', body: JSON.stringify({ personaId: state.soulPersonaId || 'general', useLlm: true }) });
+          renderSoulView({ ...state.soulData, profile: res.profile });
+          showToast(tr('soulToastPortraitUpdated'));
+        } catch (err) { showToast(err.message); }
+      });
+    }
+    if ($('soulHighlightAddBtn')) {
+      $('soulHighlightAddBtn').addEventListener('click', async () => {
+        const content = ($('soulHighlightInput').value || '').trim();
+        if (!content) return;
+        try {
+          await api('/api/soul/highlights', {
+            method: 'POST',
+            body: JSON.stringify({
+              personaId: state.soulPersonaId || 'general',
+              folderKey: state.activeFolder || 'global',
+              content,
+              ttlDays: Number($('soulHighlightExpiry').value) || 0
+            })
+          });
+          $('soulHighlightInput').value = '';
+          showToast(tr('soulToastHighlightAdded'));
+          await loadSoulView();
+        } catch (err) { showToast(err.message); }
+      });
+    }
+
     applyStaticTranslations();
-    refreshAll().catch(err => showToast(err.message));
+    refreshAll().then(() => {
+      if (state.overview && state.overview.showSoulTab === false) syncSoulTabVisibility(false);
+    }).catch(err => showToast(err.message));
     loadEmbeddingSettings();`
 }

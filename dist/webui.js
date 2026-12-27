@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { computeEffectiveConfidence } from './metabolism.js';
 import { PrivacyInterceptError } from './privacy.js';
+import { SOUL_SEEDS } from './soul.js';
 import { estimateTokens } from './tokenizer.js';
 import { renderWebUiHtml } from './webui-page.js';
 function recordToGroup(record) {
@@ -479,6 +480,7 @@ export class MemoryWebUiServer {
             engineMode: this.service.getEngineMode(),
             masterEnabled,
             referenceChatHistory: this.service.getReferenceChatHistory(),
+            showSoulTab: this.service.getShowSoulTab(),
             pausedCount,
             usage: {
                 totalCalls: usageFull.totalCalls,
@@ -868,6 +870,152 @@ export class MemoryWebUiServer {
             if (method === 'POST' && pathname === '/api/embedding/reindex') {
                 const report = await this.service.reindexEmbeddings();
                 sendJson(res, 200, report);
+                return;
+            }
+            if (method === 'POST' && pathname === '/api/settings/soul-tab') {
+                const body = await readJsonBody(req);
+                const enabled = Boolean(body['enabled']);
+                const next = this.service.setShowSoulTab(enabled);
+                sendJson(res, 200, { showSoulTab: next });
+                return;
+            }
+            if (method === 'GET' && pathname === '/api/soul') {
+                const personaId = (parsedUrl.searchParams.get('persona') ?? '').trim() || this.service.getActivePersona();
+                const folderKey = this.resolveFolderKey(parsedUrl.searchParams.get('folder'));
+                const isGlobalOnly = folderKey === 'global';
+                const projectKey = isGlobalOnly ? null : this.resolveFolderProjectKey(folderKey);
+                const profile = this.service.getSoulProfile(personaId);
+                const highlights = this.service
+                    .list({
+                    workspaceId: isGlobalOnly ? undefined : folderKey,
+                    projectKey,
+                    personaId,
+                    status: 'active',
+                    scope: isGlobalOnly ? 'global' : 'all',
+                    includePaused: true,
+                    includeExpired: true,
+                    limit: 60,
+                })
+                    .filter(r => r.tags.includes('soul-highlight') || (r.expiresAt != null && !r.followupDone))
+                    .slice(0, 20)
+                    .map(r => ({
+                    id: r.id,
+                    title: humanizeMaskedText(r.title, lang),
+                    content: humanizeMaskedText(r.content, lang),
+                    isHighlight: r.tags.includes('soul-highlight'),
+                    expiresAt: r.expiresAt,
+                    followupDone: Boolean(r.followupDone),
+                    createdAt: r.createdAt,
+                }));
+                sendJson(res, 200, {
+                    profile,
+                    showSoulTab: this.service.getShowSoulTab(),
+                    seeds: SOUL_SEEDS.map(s => ({
+                        id: s.id,
+                        nameZh: s.nameZh,
+                        nameEn: s.nameEn,
+                        descZh: s.descZh,
+                        descEn: s.descEn,
+                    })),
+                    highlights,
+                });
+                return;
+            }
+            if (method === 'POST' && pathname === '/api/soul') {
+                const body = await readJsonBody(req);
+                const personaId = typeof body['personaId'] === 'string' && body['personaId'].trim()
+                    ? body['personaId'].trim()
+                    : this.service.getActivePersona();
+                const profile = this.service.updateSoulProfile(personaId, {
+                    enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : undefined,
+                    seedType: body['seedType'] === 'partner' ||
+                        body['seedType'] === 'witty_friend' ||
+                        body['seedType'] === 'gentle_confidant' ||
+                        body['seedType'] === 'custom'
+                        ? body['seedType']
+                        : undefined,
+                    customSeedText: typeof body['customSeedText'] === 'string' ? body['customSeedText'] : undefined,
+                    rapportMode: body['rapportMode'] === 'natural' || body['rapportMode'] === 'instant_close'
+                        ? body['rapportMode']
+                        : undefined,
+                    userPortrait: typeof body['userPortrait'] === 'string' ? body['userPortrait'] : undefined,
+                    portraitLocked: typeof body['portraitLocked'] === 'boolean' ? body['portraitLocked'] : undefined,
+                });
+                sendJson(res, 200, { profile });
+                return;
+            }
+            if (method === 'POST' && pathname === '/api/soul/crystallize') {
+                const body = await readJsonBody(req);
+                const personaId = typeof body['personaId'] === 'string' && body['personaId'].trim()
+                    ? body['personaId'].trim()
+                    : this.service.getActivePersona();
+                const result = this.service.crystallizeSoul(personaId, { force: true });
+                sendJson(res, 200, result);
+                return;
+            }
+            if (method === 'POST' && pathname === '/api/soul/portrait') {
+                const body = await readJsonBody(req);
+                const personaId = typeof body['personaId'] === 'string' && body['personaId'].trim()
+                    ? body['personaId'].trim()
+                    : this.service.getActivePersona();
+                const profile = await this.service.regenerateSoulPortrait(personaId, {
+                    useLlm: Boolean(body['useLlm']),
+                });
+                sendJson(res, 200, { profile });
+                return;
+            }
+            if (method === 'POST' && pathname === '/api/soul/traits') {
+                const body = await readJsonBody(req);
+                const personaId = typeof body['personaId'] === 'string' && body['personaId'].trim()
+                    ? body['personaId'].trim()
+                    : this.service.getActivePersona();
+                const text = typeof body['text'] === 'string' ? body['text'].trim() : '';
+                if (!text) {
+                    sendJson(res, 400, { message: lang === 'en' ? 'Trait text cannot be empty.' : '请先填写性格印记内容。' });
+                    return;
+                }
+                const profile = this.service.addSoulTrait(personaId, text);
+                sendJson(res, 201, { profile });
+                return;
+            }
+            const soulTraitMatch = pathname.match(/^\/api\/soul\/traits\/([^/]+)$/);
+            if (soulTraitMatch && method === 'DELETE') {
+                const traitId = decodeURIComponent(soulTraitMatch[1]);
+                const personaId = (parsedUrl.searchParams.get('persona') ?? '').trim() || this.service.getActivePersona();
+                const profile = this.service.removeSoulTrait(personaId, traitId);
+                sendJson(res, 200, { profile });
+                return;
+            }
+            if (method === 'POST' && pathname === '/api/soul/highlights') {
+                const body = await readJsonBody(req);
+                const content = typeof body['content'] === 'string' ? body['content'].trim() : '';
+                if (!content) {
+                    sendJson(res, 400, { message: lang === 'en' ? 'Content cannot be empty.' : '请先填写内容。' });
+                    return;
+                }
+                const personaId = typeof body['personaId'] === 'string' && body['personaId'].trim()
+                    ? body['personaId'].trim()
+                    : this.service.getActivePersona();
+                const folderKey = this.resolveFolderKey(typeof body['folderKey'] === 'string' ? body['folderKey'] : undefined);
+                const isGlobal = folderKey === 'global';
+                const rawTtl = Number(body['ttlDays']);
+                const ttlDays = Number.isFinite(rawTtl) && rawTtl > 0 ? Math.round(rawTtl) : null;
+                const title = deriveFriendlyTitle(typeof body['title'] === 'string' ? body['title'] : undefined, content);
+                const saved = await this.service.save({
+                    tier: 'L2',
+                    category: 'experience',
+                    scope: isGlobal ? 'global' : 'workspace',
+                    workspaceId: isGlobal ? 'global' : folderKey,
+                    projectKey: isGlobal ? null : this.resolveFolderProjectKey(folderKey),
+                    personaId,
+                    title,
+                    content,
+                    tags: ['soul-highlight'],
+                    ttlDays,
+                    sourceKind: 'user_confirmed',
+                    confirmed: true,
+                });
+                sendJson(res, 201, { id: saved.record.id, item: saved.record });
                 return;
             }
             if (method === 'GET' && pathname === '/api/usage') {

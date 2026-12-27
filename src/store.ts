@@ -78,6 +78,21 @@ import type {
 } from './types.js'
 
 import { stripBoilerplateForDedup } from './metabolism.js'
+import {
+  computeRapportStage,
+  createDefaultSoulProfile,
+  createEmptySoulSignals,
+  synthesizeSoulTraits,
+  synthesizeUserPortrait,
+} from './soul.js'
+import type {
+  SoulInteractionDelta,
+  SoulProfile,
+  SoulRapportMode,
+  SoulSeedType,
+  SoulSignals,
+  SoulTrait,
+} from './types.js'
 
 /**
  * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
@@ -96,6 +111,7 @@ export class MemoryStore {
   private cachedReviewBeforeSave: boolean
   private cachedMasterEnabled: boolean
   private cachedReferenceChatHistory = true
+  private cachedShowSoulTab = true
   private cachedSmartModel: { provider: string; model: string } | null = null
   private _mutationVersion = 0
   private txDepth = 0
@@ -267,6 +283,10 @@ export class MemoryStore {
     const refHistory = this.getSetting<boolean>('reference_chat_history')
     if (typeof refHistory === 'boolean') {
       this.cachedReferenceChatHistory = refHistory
+    }
+    const showSoul = this.getSetting<boolean>('show_soul_tab')
+    if (typeof showSoul === 'boolean') {
+      this.cachedShowSoulTab = showSoul
     }
     const smartModel = this.getSetting<{ provider?: unknown; model?: unknown }>('smart_model')
     if (
@@ -468,6 +488,352 @@ export class MemoryStore {
       detailEn: next ? 'Recent session reference enabled' : 'Recent session reference disabled',
     })
     return next
+  }
+
+  getShowSoulTab(): boolean {
+    return this.cachedShowSoulTab
+  }
+
+  setShowSoulTab(enabled: boolean): boolean {
+    const next = Boolean(enabled)
+    this.cachedShowSoulTab = next
+    this.setSetting('show_soul_tab', next)
+    return next
+  }
+
+  private rowToSoulProfile(row: Record<string, unknown>): SoulProfile {
+    let traits: SoulTrait[] = []
+    let dismissedTraitKeys: string[] = []
+    let signals: SoulSignals = createEmptySoulSignals()
+    try {
+      const p = JSON.parse(String(row['traits_json'] ?? '[]')) as unknown
+      if (Array.isArray(p)) {
+        traits = p.filter((x): x is SoulTrait => Boolean(x && typeof x === 'object' && typeof (x as SoulTrait).text === 'string'))
+      }
+    } catch {
+      traits = []
+    }
+    try {
+      const d = JSON.parse(String(row['dismissed_trait_keys_json'] ?? '[]')) as unknown
+      if (Array.isArray(d)) dismissedTraitKeys = d.filter((x): x is string => typeof x === 'string')
+    } catch {
+      dismissedTraitKeys = []
+    }
+    try {
+      const s = JSON.parse(String(row['signals_json'] ?? '{}')) as unknown
+      if (s && typeof s === 'object') {
+        const obj = s as Partial<SoulSignals>
+        signals = {
+          directTurns: Number(obj.directTurns ?? 0),
+          lateNightTurns: Number(obj.lateNightTurns ?? 0),
+          relaxedTurns: Number(obj.relaxedTurns ?? 0),
+          technicalTurns: Number(obj.technicalTurns ?? 0),
+          correctionCount: Number(obj.correctionCount ?? 0),
+          humorHits: Number(obj.humorHits ?? 0),
+          concisePraise: Number(obj.concisePraise ?? 0),
+        }
+      }
+    } catch {
+      signals = createEmptySoulSignals()
+    }
+    const seedRaw = String(row['seed_type'] ?? 'partner')
+    const seedType: SoulSeedType =
+      seedRaw === 'witty_friend' || seedRaw === 'gentle_confidant' || seedRaw === 'custom' ? seedRaw : 'partner'
+    const rapportMode: SoulRapportMode = row['rapport_mode'] === 'instant_close' ? 'instant_close' : 'natural'
+    const stageRaw = String(row['rapport_stage'] ?? 'stranger')
+    const rapportStage = stageRaw === 'close' || stageRaw === 'familiar' ? stageRaw : 'stranger'
+    return {
+      personaId: String(row['persona_id']),
+      enabled: Boolean(row['enabled']),
+      seedType,
+      customSeedText: String(row['custom_seed_text'] ?? ''),
+      rapportMode,
+      rapportStage,
+      interactionTurns: Number(row['interaction_turns'] ?? 0),
+      pendingTurns: Number(row['pending_turns'] ?? 0),
+      positiveSignals: Number(row['positive_signals'] ?? 0),
+      jointPitfallFixes: Number(row['joint_pitfall_fixes'] ?? 0),
+      memoryHits: Number(row['memory_hits'] ?? 0),
+      traits,
+      dismissedTraitKeys,
+      userPortrait: String(row['user_portrait'] ?? ''),
+      portraitLocked: Boolean(row['portrait_locked']),
+      signals,
+      lastCrystallizedAt: row['last_crystallized_at'] != null ? Number(row['last_crystallized_at']) : null,
+      createdAt: Number(row['created_at'] ?? Date.now()),
+      updatedAt: Number(row['updated_at'] ?? Date.now()),
+    }
+  }
+
+  private persistSoulProfile(profile: SoulProfile): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO soul_profiles (
+           persona_id, enabled, seed_type, custom_seed_text, rapport_mode, rapport_stage,
+           interaction_turns, pending_turns, positive_signals, joint_pitfall_fixes, memory_hits,
+           traits_json, dismissed_trait_keys_json, user_portrait, portrait_locked,
+           signals_json, last_crystallized_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        profile.personaId,
+        profile.enabled ? 1 : 0,
+        profile.seedType,
+        profile.customSeedText,
+        profile.rapportMode,
+        profile.rapportStage,
+        profile.interactionTurns,
+        profile.pendingTurns,
+        profile.positiveSignals,
+        profile.jointPitfallFixes,
+        profile.memoryHits,
+        JSON.stringify(profile.traits),
+        JSON.stringify(profile.dismissedTraitKeys),
+        profile.userPortrait,
+        profile.portraitLocked ? 1 : 0,
+        JSON.stringify(profile.signals),
+        profile.lastCrystallizedAt,
+        profile.createdAt,
+        profile.updatedAt,
+      )
+  }
+
+  getSoulProfile(personaId?: string): SoulProfile {
+    this.assertOpen()
+    const id = personaId?.trim() || this.cachedActivePersona || 'general'
+    const row = this.db.prepare('SELECT * FROM soul_profiles WHERE persona_id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined
+    if (!row) return createDefaultSoulProfile(id)
+    return this.rowToSoulProfile(row)
+  }
+
+  listEnabledSoulIds(): string[] {
+    this.assertOpen()
+    const rows = this.db.prepare('SELECT persona_id FROM soul_profiles WHERE enabled = 1').all() as Array<{
+      persona_id: string
+    }>
+    return rows.map(r => r.persona_id)
+  }
+
+  updateSoulProfile(
+    personaId: string,
+    patch: {
+      enabled?: boolean
+      seedType?: SoulSeedType
+      customSeedText?: string
+      rapportMode?: SoulRapportMode
+      userPortrait?: string
+      portraitLocked?: boolean
+    },
+    now = Date.now(),
+  ): SoulProfile {
+    this.assertOpen()
+    const current = this.getSoulProfile(personaId)
+    const nextSeed = patch.seedType ?? current.seedType
+    const nextMode = patch.rapportMode ?? current.rapportMode
+    const safeCustomSeed =
+      patch.customSeedText !== undefined
+        ? this.privacy.sanitize(patch.customSeedText.trim(), 'redact').text.slice(0, 240)
+        : current.customSeedText
+    const safePortrait =
+      patch.userPortrait !== undefined
+        ? this.privacy.sanitize(patch.userPortrait.trim(), 'redact').text.slice(0, 260)
+        : current.userPortrait
+
+    const next: SoulProfile = {
+      ...current,
+      enabled: patch.enabled ?? current.enabled,
+      seedType: nextSeed,
+      customSeedText: safeCustomSeed,
+      rapportMode: nextMode,
+      rapportStage: computeRapportStage({
+        rapportMode: nextMode,
+        interactionTurns: current.interactionTurns,
+        positiveSignals: current.positiveSignals,
+        jointPitfallFixes: current.jointPitfallFixes,
+        memoryHits: current.memoryHits,
+      }),
+      userPortrait: safePortrait,
+      portraitLocked: patch.portraitLocked ?? (patch.userPortrait !== undefined ? true : current.portraitLocked),
+      updatedAt: now,
+    }
+    this.persistSoulProfile(next)
+    this.bumpMutation()
+    return next
+  }
+
+  addSoulTrait(personaId: string, text: string, now = Date.now()): SoulProfile {
+    this.assertOpen()
+    const clean = this.privacy.sanitize(text.trim(), 'redact').text.slice(0, 140)
+    if (!clean) return this.getSoulProfile(personaId)
+    const current = this.getSoulProfile(personaId)
+    const id = `trait_${now.toString(36)}_${randomBytes(2).toString('hex')}`
+    const trait: SoulTrait = {
+      id,
+      key: id,
+      text: clean,
+      origin: 'manual',
+      createdAt: now,
+    }
+    const next: SoulProfile = {
+      ...current,
+      traits: [...current.traits.slice(-5), trait],
+      updatedAt: now,
+    }
+    this.persistSoulProfile(next)
+    this.bumpMutation()
+    return next
+  }
+
+  removeSoulTrait(personaId: string, traitId: string, now = Date.now()): SoulProfile {
+    this.assertOpen()
+    const current = this.getSoulProfile(personaId)
+    const target = current.traits.find(t => t.id === traitId)
+    if (!target) return current
+    const dismissed =
+      target.origin === 'evolved' && !current.dismissedTraitKeys.includes(target.key)
+        ? [...current.dismissedTraitKeys, target.key]
+        : current.dismissedTraitKeys
+    const next: SoulProfile = {
+      ...current,
+      traits: current.traits.filter(t => t.id !== traitId),
+      dismissedTraitKeys: dismissed,
+      updatedAt: now,
+    }
+    this.persistSoulProfile(next)
+    this.bumpMutation()
+    return next
+  }
+
+  /**
+   * Quietly accumulate interaction signals WITHOUT bumping `mutationVersion`,
+   * keeping `renderPinnedSection` byte-identical for prefix caching between milestones.
+   */
+  recordSoulInteraction(personaId: string, delta: SoulInteractionDelta, now = Date.now()): SoulProfile {
+    this.assertOpen()
+    const current = this.getSoulProfile(personaId)
+    if (!current.enabled) return current
+    const turns = Math.max(0, Math.round(delta.turns ?? 0))
+    const signals: SoulSignals = {
+      directTurns: current.signals.directTurns + turns,
+      lateNightTurns: current.signals.lateNightTurns + (delta.lateNight ? 1 : 0),
+      relaxedTurns: current.signals.relaxedTurns + (delta.relaxed ? 1 : 0),
+      technicalTurns: current.signals.technicalTurns + (delta.technical ? 1 : 0),
+      correctionCount: current.signals.correctionCount + (delta.correction ? 1 : 0),
+      humorHits: current.signals.humorHits + (delta.humorHit ? 1 : 0),
+      concisePraise: current.signals.concisePraise + (delta.concisePraise ? 1 : 0),
+    }
+    const next: SoulProfile = {
+      ...current,
+      interactionTurns: current.interactionTurns + turns,
+      pendingTurns: current.pendingTurns + turns,
+      positiveSignals: current.positiveSignals + Math.max(0, Math.round(delta.positiveSignals ?? 0)),
+      jointPitfallFixes: current.jointPitfallFixes + Math.max(0, Math.round(delta.jointPitfallFixes ?? 0)),
+      memoryHits: current.memoryHits + Math.max(0, Math.round(delta.memoryHits ?? 0)),
+      signals,
+      updatedAt: now,
+    }
+    this.persistSoulProfile(next)
+    return next
+  }
+
+  /**
+   * Milestone crystallization: promote rapport stage, synthesize new traits,
+   * refresh unlocked user portrait, reset pendingTurns, and bump `mutationVersion`
+   * ONLY when visible state actually changes (or `force: true`).
+   */
+  crystallizeSoul(
+    personaId?: string,
+    options?: { force?: boolean; now?: number },
+  ): { profile: SoulProfile; updated: boolean; addedTraits: SoulTrait[] } {
+    this.assertOpen()
+    const now = options?.now ?? Date.now()
+    const current = this.getSoulProfile(personaId)
+    if (!current.enabled && !options?.force) {
+      return { profile: current, updated: false, addedTraits: [] }
+    }
+    const memories = this.list({
+      profile: this.config.profile,
+      personaId: current.personaId,
+      status: 'active',
+      includePaused: false,
+      limit: 120,
+      now,
+    })
+    const nextStage = computeRapportStage(current)
+    const { nextTraits, added } = synthesizeSoulTraits(current, memories, this.cachedUiLanguage, now)
+    const nextPortrait = current.portraitLocked
+      ? current.userPortrait
+      : synthesizeUserPortrait(memories, this.cachedUiLanguage, this.privacy)
+    const changed =
+      Boolean(options?.force) ||
+      nextStage !== current.rapportStage ||
+      added.length > 0 ||
+      nextPortrait !== current.userPortrait
+
+    const next: SoulProfile = {
+      ...current,
+      rapportStage: nextStage,
+      traits: nextTraits,
+      userPortrait: nextPortrait,
+      pendingTurns: 0,
+      lastCrystallizedAt: now,
+      updatedAt: now,
+    }
+    this.persistSoulProfile(next)
+    if (changed) {
+      this.bumpMutation()
+      if (added.length > 0 || nextStage !== current.rapportStage) {
+        this.logActivity(
+          {
+            kind: 'updated',
+            title: '默契加深',
+            detailZh:
+              added.length > 0
+                ? `默契加深：长出了 ${added.length} 条新的相处习惯`
+                : '默契加深：相处阶段已自然推进',
+            detailEn:
+              added.length > 0
+                ? `Rapport grew: ${added.length} new habit(s) formed`
+                : 'Rapport grew: relationship stage moved forward',
+          },
+          now,
+        )
+      }
+    }
+    return { profile: next, updated: changed, addedTraits: added }
+  }
+
+  /** Find 1 memory that expired within the last 48 hours and has not yet been followed up. */
+  findFollowUpCandidate(
+    workspaceId: string,
+    personaId: string,
+    now = Date.now(),
+    projectKey?: string | null,
+  ): MemoryRecord | null {
+    this.assertOpen()
+    const cutoff = now - 48 * 3_600_000
+    const row = this.db
+      .prepare(
+        `SELECT * FROM memories
+         WHERE profile = ? AND status = 'active' AND COALESCE(paused, 0) = 0
+           AND COALESCE(followup_done, 0) = 0
+           AND expires_at IS NOT NULL AND expires_at <= ? AND expires_at >= ?
+           AND (persona_id = 'all' OR persona_id = ?)
+           AND (scope = 'global' OR workspace_id = ? OR (scope = 'workspace' AND ? IS NOT NULL AND project_key = ? AND COALESCE(session_only, 0) = 0))
+         ORDER BY expires_at DESC LIMIT 1`,
+      )
+      .get(this.config.profile, now, cutoff, personaId, workspaceId, projectKey ?? null, projectKey ?? null) as
+      | RawMemoryRow
+      | undefined
+    return row ? rowToRecord(row) : null
+  }
+
+  /** Mark a memory's post-expiry follow-up cue as delivered (does NOT bump mutationVersion). */
+  markFollowUpDone(id: string): void {
+    this.assertOpen()
+    this.db.prepare('UPDATE memories SET followup_done = 1 WHERE id = ?').run(id)
   }
 
   logActivity(
@@ -2859,7 +3225,7 @@ export class MemoryStore {
 
   runMaintenance(now = Date.now()): MaintenanceReport {
     this.assertOpen()
-    return executeMaintenance(
+    const report = executeMaintenance(
       {
         db: this.db,
         config: this.config,
@@ -2871,6 +3237,13 @@ export class MemoryStore {
       },
       now,
     )
+    for (const pid of this.listEnabledSoulIds()) {
+      const sp = this.getSoulProfile(pid)
+      if (sp.pendingTurns >= 6) {
+        this.crystallizeSoul(pid, { now })
+      }
+    }
+    return report
   }
 
   /** Update timestamps for a record (primarily used for deterministic decay testing & migration). */

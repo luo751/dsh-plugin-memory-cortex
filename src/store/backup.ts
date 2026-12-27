@@ -4,7 +4,7 @@ import type { Config } from '../config.js'
 import type { EmbeddingProvider } from '../embedding.js'
 import { mergeTags } from '../metabolism.js'
 import type { PrivacyGuard } from '../privacy.js'
-import type { UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from '../types.js'
+import type { SoulProfile, SoulTrait, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from '../types.js'
 import {
   buildAutoSummary,
   extractCrossPlatformFolderName,
@@ -117,6 +117,62 @@ export function executeExportJson(ctx: StoreBackupContext, workspaceId?: string)
       lastSeenAt: Number(w.last_seen_at),
     }))
 
+  const soulRows = ctx.db
+    .prepare('SELECT * FROM soul_profiles ORDER BY persona_id ASC')
+    .all() as Array<Record<string, unknown>>
+  const soulProfiles = soulRows.map(r => {
+    let traits: SoulTrait[] = []
+    let dismissedTraitKeys: string[] = []
+    let signals: Record<string, number> = {}
+    try {
+      const p = JSON.parse(String(r['traits_json'] ?? '[]')) as unknown
+      if (Array.isArray(p)) {
+        traits = p
+          .filter((x): x is SoulTrait => Boolean(x && typeof x === 'object' && typeof (x as SoulTrait).text === 'string'))
+          .map(t => ({
+            ...t,
+            text: ctx.privacy.sanitizeForEgress(t.text).text,
+            reason: t.reason ? ctx.privacy.sanitizeForEgress(t.reason).text : undefined,
+          }))
+      }
+    } catch {
+      traits = []
+    }
+    try {
+      const d = JSON.parse(String(r['dismissed_trait_keys_json'] ?? '[]')) as unknown
+      if (Array.isArray(d)) dismissedTraitKeys = d.filter((x): x is string => typeof x === 'string')
+    } catch {
+      dismissedTraitKeys = []
+    }
+    try {
+      const s = JSON.parse(String(r['signals_json'] ?? '{}')) as unknown
+      if (s && typeof s === 'object') signals = s as Record<string, number>
+    } catch {
+      signals = {}
+    }
+    return {
+      personaId: String(r['persona_id']),
+      enabled: Boolean(r['enabled']),
+      seedType: String(r['seed_type'] ?? 'partner'),
+      customSeedText: ctx.privacy.sanitizeForEgress(String(r['custom_seed_text'] ?? '')).text,
+      rapportMode: String(r['rapport_mode'] ?? 'natural'),
+      rapportStage: String(r['rapport_stage'] ?? 'stranger'),
+      interactionTurns: Number(r['interaction_turns'] ?? 0),
+      pendingTurns: Number(r['pending_turns'] ?? 0),
+      positiveSignals: Number(r['positive_signals'] ?? 0),
+      jointPitfallFixes: Number(r['joint_pitfall_fixes'] ?? 0),
+      memoryHits: Number(r['memory_hits'] ?? 0),
+      traits,
+      dismissedTraitKeys,
+      userPortrait: ctx.privacy.sanitizeForEgress(String(r['user_portrait'] ?? '')).text,
+      portraitLocked: Boolean(r['portrait_locked']),
+      signals,
+      lastCrystallizedAt: r['last_crystallized_at'] != null ? Number(r['last_crystallized_at']) : null,
+      createdAt: Number(r['created_at'] ?? Date.now()),
+      updatedAt: Number(r['updated_at'] ?? Date.now()),
+    }
+  })
+
   return JSON.stringify(
     {
       format: 'dsh-memory-cortex/v2',
@@ -125,6 +181,7 @@ export function executeExportJson(ctx: StoreBackupContext, workspaceId?: string)
       count: rows.length,
       workspaces,
       personas,
+      soulProfiles,
       links,
       memories: rows,
     },
@@ -146,6 +203,7 @@ export async function executeImportJson(
     id?: string
     preventedCount?: number
     hitCount?: number
+    followupDone?: boolean
   }
   type ImportWorkspaceItem = {
     workspaceId?: string
@@ -170,6 +228,7 @@ export async function executeImportJson(
     memories?: ImportMemoryItem[]
     workspaces?: ImportWorkspaceItem[]
     personas?: ImportPersonaItem[]
+    soulProfiles?: Array<Partial<SoulProfile>>
     links?: ImportLinkItem[]
   }
   if (!Array.isArray(parsed.memories)) {
@@ -313,7 +372,7 @@ export async function executeImportJson(
     // 3. Batch upsert memories inside the single outer transaction
     const idMap = new Map<string, string>()
     const metaUpdateStmt = ctx.db.prepare(
-      'UPDATE memories SET prevented_count = MAX(prevented_count, ?), hit_count = MAX(hit_count, ?), paused = ? WHERE id = ?',
+      'UPDATE memories SET prevented_count = MAX(prevented_count, ?), hit_count = MAX(hit_count, ?), paused = ?, followup_done = MAX(followup_done, ?) WHERE id = ?',
     )
 
     for (let i = 0; i < validItems.length; i += 1) {
@@ -344,12 +403,14 @@ export async function executeImportJson(
       if (
         (typeof item.preventedCount === 'number' && item.preventedCount > 0) ||
         (typeof item.hitCount === 'number' && item.hitCount > 0) ||
-        item.paused === true
+        item.paused === true ||
+        item.followupDone === true
       ) {
         metaUpdateStmt.run(
           Math.max(0, Math.round(item.preventedCount ?? 0)),
           Math.max(0, Math.round(item.hitCount ?? 0)),
           item.paused ? 1 : 0,
+          item.followupDone ? 1 : 0,
           res.record.id,
         )
       }
@@ -365,6 +426,58 @@ export async function executeImportJson(
         if (src === dst) continue
         const weight = typeof l.weight === 'number' && Number.isFinite(l.weight) ? Math.max(0.1, l.weight) : 1.0
         ctx.linkMemories(src, dst, weight)
+        restoredMeta = true
+      }
+    }
+
+    // 5. Restore soul profiles (sanitized)
+    if (Array.isArray(parsed.soulProfiles) && parsed.soulProfiles.length > 0) {
+      const upsertSoul = ctx.db.prepare(
+        `INSERT OR REPLACE INTO soul_profiles (
+           persona_id, enabled, seed_type, custom_seed_text, rapport_mode, rapport_stage,
+           interaction_turns, pending_turns, positive_signals, joint_pitfall_fixes, memory_hits,
+           traits_json, dismissed_trait_keys_json, user_portrait, portrait_locked,
+           signals_json, last_crystallized_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      for (const sp of parsed.soulProfiles) {
+        if (!sp || typeof sp.personaId !== 'string' || !sp.personaId.trim()) continue
+        const safeSeedText = ctx.privacy.sanitize(String(sp.customSeedText ?? ''), 'redact').text
+        const safePortrait = ctx.privacy.sanitize(String(sp.userPortrait ?? ''), 'redact').text
+        const safeTraits = Array.isArray(sp.traits)
+          ? sp.traits
+              .filter((t): t is SoulTrait => Boolean(t && typeof t === 'object' && typeof t.text === 'string'))
+              .map(t => ({
+                ...t,
+                text: ctx.privacy.sanitize(t.text, 'redact').text,
+                reason: t.reason ? ctx.privacy.sanitize(t.reason, 'redact').text : undefined,
+              }))
+          : []
+        const dismissed = Array.isArray(sp.dismissedTraitKeys)
+          ? sp.dismissedTraitKeys.filter((k): k is string => typeof k === 'string')
+          : []
+        const nowTs = Date.now()
+        upsertSoul.run(
+          sp.personaId.trim(),
+          sp.enabled ? 1 : 0,
+          typeof sp.seedType === 'string' ? sp.seedType : 'partner',
+          safeSeedText,
+          sp.rapportMode === 'instant_close' ? 'instant_close' : 'natural',
+          sp.rapportStage === 'close' || sp.rapportStage === 'familiar' ? sp.rapportStage : 'stranger',
+          Math.max(0, Math.round(Number(sp.interactionTurns ?? 0))),
+          Math.max(0, Math.round(Number(sp.pendingTurns ?? 0))),
+          Math.max(0, Math.round(Number(sp.positiveSignals ?? 0))),
+          Math.max(0, Math.round(Number(sp.jointPitfallFixes ?? 0))),
+          Math.max(0, Math.round(Number(sp.memoryHits ?? 0))),
+          JSON.stringify(safeTraits),
+          JSON.stringify(dismissed),
+          safePortrait,
+          sp.portraitLocked ? 1 : 0,
+          JSON.stringify(sp.signals && typeof sp.signals === 'object' ? sp.signals : {}),
+          typeof sp.lastCrystallizedAt === 'number' ? sp.lastCrystallizedAt : null,
+          typeof sp.createdAt === 'number' ? sp.createdAt : nowTs,
+          typeof sp.updatedAt === 'number' ? sp.updatedAt : nowTs,
+        )
         restoredMeta = true
       }
     }

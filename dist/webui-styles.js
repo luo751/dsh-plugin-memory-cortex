@@ -778,6 +778,86 @@ export const WEBUI_STYLES = `    :root {
       flex: 1 1 240px;
       min-width: 0;
     }
+
+    /* Evolving Soul View */
+    .soul-stats-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .soul-stat-box {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .soul-stat-val {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    .soul-stat-label {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    .soul-seed-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .soul-seed-card {
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      transition: border-color 0.12s, background 0.12s;
+    }
+    .soul-seed-card:hover {
+      border-color: var(--border-strong);
+      background: var(--surface-hover);
+    }
+    .soul-seed-card.selected {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .soul-seed-name {
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .soul-seed-desc {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 3px;
+      line-height: 1.4;
+    }
+    .soul-item-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 16px;
+      border-top: 1px solid var(--border);
+    }
+    .soul-item-main {
+      flex: 1;
+      min-width: 0;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .soul-item-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 4px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
     .setting-title {
       font-size: 13px;
       font-weight: 500;

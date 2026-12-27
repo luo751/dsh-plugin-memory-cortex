@@ -5,6 +5,7 @@ import { createEmbeddingProvider, OpenAICompatibleEmbedder } from './embedding.j
 import { collectBroadIntentMemories, detectBroadIntent, PromptInjector } from './injector.js';
 import { IntelligenceEngine } from './intelligence.js';
 import { PrivacyGuard } from './privacy.js';
+import { synthesizeUserPortrait } from './soul.js';
 import { MemoryStore } from './store.js';
 import { estimateTokens } from './tokenizer.js';
 import { TurnCapture } from './turn-capture.js';
@@ -561,6 +562,69 @@ export class MemoryCortexService {
     }
     setUiLanguage(lang) {
         return this.store.setUiLanguage(lang);
+    }
+    getShowSoulTab() {
+        return this.store.getShowSoulTab();
+    }
+    setShowSoulTab(enabled) {
+        return this.store.setShowSoulTab(enabled);
+    }
+    getSoulProfile(personaId) {
+        return this.store.getSoulProfile(personaId);
+    }
+    updateSoulProfile(personaId, patch) {
+        return this.store.updateSoulProfile(personaId, patch);
+    }
+    addSoulTrait(personaId, text) {
+        return this.store.addSoulTrait(personaId, text);
+    }
+    removeSoulTrait(personaId, traitId) {
+        return this.store.removeSoulTrait(personaId, traitId);
+    }
+    crystallizeSoul(personaId, options) {
+        return this.store.crystallizeSoul(personaId, options);
+    }
+    async regenerateSoulPortrait(personaId, options) {
+        const targetId = personaId?.trim() || this.getActivePersona();
+        const current = this.store.getSoulProfile(targetId);
+        const memories = this.store.list({
+            profile: this.profile,
+            personaId: targetId,
+            status: 'active',
+            includePaused: false,
+            limit: 120,
+        });
+        const lang = this.store.getUiLanguage();
+        let portrait = synthesizeUserPortrait(memories, lang, this.privacy);
+        if (options?.useLlm && this.store.getEngineMode() === 'smart' && this.llmAdapter) {
+            const snippet = memories
+                .slice(0, 20)
+                .map(m => `- ${m.title}: ${m.summary}`)
+                .join('\n');
+            const safeSnippet = this.privacy.sanitizeForEgress(snippet);
+            if (!(this.privacy.getPolicy().mode === 'reject' && safeSnippet.totalRedactions > 0) && safeSnippet.text) {
+                const sysPrompt = lang === 'en'
+                    ? 'Write a warm, grounded 2-3 sentence portrait of how the user likes to work and communicate, in plain English. Return JSON: {"portrait":"..."}.'
+                    : '用自然、克制、有质感的大白话写一段 80~140 字的相处侧写（涵盖技术熟悉领域、偏好的方案风格与相处习惯），不要用客服腔和专业术语。仅返回 JSON：{"portrait":"..."}。';
+                const raw = await this.intelligence.invokeBoundedSmartJson(sysPrompt, safeSnippet.text, Date.now(), 'distill');
+                if (raw) {
+                    try {
+                        const parsed = JSON.parse(raw);
+                        if (typeof parsed.portrait === 'string' && parsed.portrait.trim().length >= 16) {
+                            portrait = this.privacy.sanitize(parsed.portrait.trim(), 'redact').text.slice(0, 260);
+                        }
+                    }
+                    catch {
+                        // Fall back silently to local portrait
+                    }
+                }
+            }
+        }
+        return this.store.updateSoulProfile(targetId, {
+            ...current,
+            userPortrait: portrait,
+            portraitLocked: false,
+        });
     }
     getActivePersona() {
         return this.store.getActivePersona();

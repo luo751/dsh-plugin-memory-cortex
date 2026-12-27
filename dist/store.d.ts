@@ -2,6 +2,7 @@ import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
 import type { PrivacyGuard } from './privacy.js';
 import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, LlmUsagePurpose, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, RuntimeEmbeddingSettings, RuntimeEmbeddingStatus, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo, HistoricalReference, MemoryAuditEntry } from './types.js';
+import type { SoulInteractionDelta, SoulProfile, SoulRapportMode, SoulSeedType, SoulTrait } from './types.js';
 /**
  * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
  */
@@ -19,6 +20,7 @@ export declare class MemoryStore {
     private cachedReviewBeforeSave;
     private cachedMasterEnabled;
     private cachedReferenceChatHistory;
+    private cachedShowSoulTab;
     private cachedSmartModel;
     private _mutationVersion;
     private txDepth;
@@ -70,6 +72,44 @@ export declare class MemoryStore {
     setMasterEnabled(enabled: boolean): boolean;
     getReferenceChatHistory(): boolean;
     setReferenceChatHistory(enabled: boolean): boolean;
+    getShowSoulTab(): boolean;
+    setShowSoulTab(enabled: boolean): boolean;
+    private rowToSoulProfile;
+    private persistSoulProfile;
+    getSoulProfile(personaId?: string): SoulProfile;
+    listEnabledSoulIds(): string[];
+    updateSoulProfile(personaId: string, patch: {
+        enabled?: boolean;
+        seedType?: SoulSeedType;
+        customSeedText?: string;
+        rapportMode?: SoulRapportMode;
+        userPortrait?: string;
+        portraitLocked?: boolean;
+    }, now?: number): SoulProfile;
+    addSoulTrait(personaId: string, text: string, now?: number): SoulProfile;
+    removeSoulTrait(personaId: string, traitId: string, now?: number): SoulProfile;
+    /**
+     * Quietly accumulate interaction signals WITHOUT bumping `mutationVersion`,
+     * keeping `renderPinnedSection` byte-identical for prefix caching between milestones.
+     */
+    recordSoulInteraction(personaId: string, delta: SoulInteractionDelta, now?: number): SoulProfile;
+    /**
+     * Milestone crystallization: promote rapport stage, synthesize new traits,
+     * refresh unlocked user portrait, reset pendingTurns, and bump `mutationVersion`
+     * ONLY when visible state actually changes (or `force: true`).
+     */
+    crystallizeSoul(personaId?: string, options?: {
+        force?: boolean;
+        now?: number;
+    }): {
+        profile: SoulProfile;
+        updated: boolean;
+        addedTraits: SoulTrait[];
+    };
+    /** Find 1 memory that expired within the last 48 hours and has not yet been followed up. */
+    findFollowUpCandidate(workspaceId: string, personaId: string, now?: number, projectKey?: string | null): MemoryRecord | null;
+    /** Mark a memory's post-expiry follow-up cue as delivered (does NOT bump mutationVersion). */
+    markFollowUpDone(id: string): void;
     logActivity(entry: {
         kind: ActivityKind;
         title: string;

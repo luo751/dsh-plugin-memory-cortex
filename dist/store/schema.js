@@ -52,6 +52,7 @@ export function rowToRecord(row) {
         lastAccessedAt: row.last_accessed_at,
         trashedAt: row.trashed_at,
         expiresAt: row.expires_at != null ? Number(row.expires_at) : null,
+        followupDone: Boolean(row.followup_done),
     };
 }
 export function rowToRevision(row) {
@@ -282,6 +283,28 @@ export function initStoreSchema(db, dbPath) {
     CREATE INDEX IF NOT EXISTS idx_llm_usage_created
       ON llm_usage_log (created_at DESC);
 
+    CREATE TABLE IF NOT EXISTS soul_profiles (
+      persona_id TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      seed_type TEXT NOT NULL DEFAULT 'partner',
+      custom_seed_text TEXT NOT NULL DEFAULT '',
+      rapport_mode TEXT NOT NULL DEFAULT 'natural',
+      rapport_stage TEXT NOT NULL DEFAULT 'stranger',
+      interaction_turns INTEGER NOT NULL DEFAULT 0,
+      pending_turns INTEGER NOT NULL DEFAULT 0,
+      positive_signals INTEGER NOT NULL DEFAULT 0,
+      joint_pitfall_fixes INTEGER NOT NULL DEFAULT 0,
+      memory_hits INTEGER NOT NULL DEFAULT 0,
+      traits_json TEXT NOT NULL DEFAULT '[]',
+      dismissed_trait_keys_json TEXT NOT NULL DEFAULT '[]',
+      user_portrait TEXT NOT NULL DEFAULT '',
+      portrait_locked INTEGER NOT NULL DEFAULT 0,
+      signals_json TEXT NOT NULL DEFAULT '{}',
+      last_crystallized_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
     CREATE VIRTUAL TABLE IF NOT EXISTS fts_unicode USING fts5(
       memory_id UNINDEXED,
       title,
@@ -360,6 +383,31 @@ export function migrateStoreSchema(db) {
     }
     if (!colSet.has('project_key'))
         db.exec('ALTER TABLE memories ADD COLUMN project_key TEXT;');
+    if (!colSet.has('followup_done'))
+        db.exec('ALTER TABLE memories ADD COLUMN followup_done INTEGER NOT NULL DEFAULT 0;');
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS soul_profiles (
+      persona_id TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      seed_type TEXT NOT NULL DEFAULT 'partner',
+      custom_seed_text TEXT NOT NULL DEFAULT '',
+      rapport_mode TEXT NOT NULL DEFAULT 'natural',
+      rapport_stage TEXT NOT NULL DEFAULT 'stranger',
+      interaction_turns INTEGER NOT NULL DEFAULT 0,
+      pending_turns INTEGER NOT NULL DEFAULT 0,
+      positive_signals INTEGER NOT NULL DEFAULT 0,
+      joint_pitfall_fixes INTEGER NOT NULL DEFAULT 0,
+      memory_hits INTEGER NOT NULL DEFAULT 0,
+      traits_json TEXT NOT NULL DEFAULT '[]',
+      dismissed_trait_keys_json TEXT NOT NULL DEFAULT '[]',
+      user_portrait TEXT NOT NULL DEFAULT '',
+      portrait_locked INTEGER NOT NULL DEFAULT 0,
+      signals_json TEXT NOT NULL DEFAULT '{}',
+      last_crystallized_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+  `);
     const pendingCols = db.prepare('PRAGMA table_info(pending_reviews)').all();
     const pendingSet = new Set(pendingCols.map(c => c.name));
     if (!pendingSet.has('topic_key'))

@@ -40,6 +40,7 @@ export interface RawMemoryRow {
     last_accessed_at: number;
     trashed_at: number | null;
     expires_at?: number | null;
+    followup_done?: number | null;
 }
 export interface RawRevisionRow {
     id: number;

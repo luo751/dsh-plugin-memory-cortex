@@ -158,6 +158,7 @@ export interface MemoryRecord {
     readonly lastAccessedAt: number;
     readonly trashedAt: number | null;
     readonly expiresAt: number | null;
+    readonly followupDone?: boolean;
 }
 /** Audit trail entry for memory mutations. */
 export interface MemoryRevision {
@@ -655,6 +656,60 @@ export interface RuntimeEmbeddingStatus extends RuntimeEmbeddingSettings {
     readonly isLocalEndpoint: boolean;
     readonly signature: string;
 }
+export type SoulSeedType = 'partner' | 'witty_friend' | 'gentle_confidant' | 'custom';
+export type SoulRapportMode = 'natural' | 'instant_close';
+export type SoulRapportStage = 'stranger' | 'familiar' | 'close';
+export type TurnMood = 'urgent' | 'relaxed' | 'neutral';
+export interface SoulTrait {
+    readonly id: string;
+    readonly key: string;
+    readonly text: string;
+    readonly origin: 'evolved' | 'manual';
+    readonly reason?: string;
+    readonly createdAt: number;
+}
+export interface SoulSignals {
+    directTurns: number;
+    lateNightTurns: number;
+    relaxedTurns: number;
+    technicalTurns: number;
+    correctionCount: number;
+    humorHits: number;
+    concisePraise: number;
+}
+export interface SoulProfile {
+    readonly personaId: string;
+    readonly enabled: boolean;
+    readonly seedType: SoulSeedType;
+    readonly customSeedText: string;
+    readonly rapportMode: SoulRapportMode;
+    readonly rapportStage: SoulRapportStage;
+    readonly interactionTurns: number;
+    readonly pendingTurns: number;
+    readonly positiveSignals: number;
+    readonly jointPitfallFixes: number;
+    readonly memoryHits: number;
+    readonly traits: readonly SoulTrait[];
+    readonly dismissedTraitKeys: readonly string[];
+    readonly userPortrait: string;
+    readonly portraitLocked: boolean;
+    readonly signals: SoulSignals;
+    readonly lastCrystallizedAt: number | null;
+    readonly createdAt: number;
+    readonly updatedAt: number;
+}
+export interface SoulInteractionDelta {
+    readonly turns?: number;
+    readonly positiveSignals?: number;
+    readonly jointPitfallFixes?: number;
+    readonly memoryHits?: number;
+    readonly lateNight?: boolean;
+    readonly relaxed?: boolean;
+    readonly technical?: boolean;
+    readonly correction?: boolean;
+    readonly humorHit?: boolean;
+    readonly concisePraise?: boolean;
+}
 /** Public Cordis service contract exposed as `ctx.memoryCortex`. */
 export interface MemoryCortexApi {
     readonly disposed: boolean;
@@ -748,6 +803,29 @@ export interface MemoryCortexApi {
     listAvailableModels(force?: boolean): Promise<AvailableModelInfo[]>;
     getUiLanguage(): UiLanguage;
     setUiLanguage(lang: UiLanguage): UiLanguage;
+    getShowSoulTab(): boolean;
+    setShowSoulTab(enabled: boolean): boolean;
+    getSoulProfile(personaId?: string): SoulProfile;
+    updateSoulProfile(personaId: string, patch: {
+        enabled?: boolean;
+        seedType?: SoulSeedType;
+        customSeedText?: string;
+        rapportMode?: SoulRapportMode;
+        userPortrait?: string;
+        portraitLocked?: boolean;
+    }): SoulProfile;
+    addSoulTrait(personaId: string, text: string): SoulProfile;
+    removeSoulTrait(personaId: string, traitId: string): SoulProfile;
+    crystallizeSoul(personaId?: string, options?: {
+        force?: boolean;
+    }): {
+        profile: SoulProfile;
+        updated: boolean;
+        addedTraits: SoulTrait[];
+    };
+    regenerateSoulPortrait(personaId?: string, options?: {
+        useLlm?: boolean;
+    }): Promise<SoulProfile>;
     getActivePersona(): string;
     setActivePersona(personaId: string): PersonaMode;
     listPersonas(): PersonaMode[];
