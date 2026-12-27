@@ -278,29 +278,50 @@ function cleanSnippet(text: string, maxLen: number): string {
   return single.length <= maxLen ? single : `${single.slice(0, maxLen - 1)}…`
 }
 
+const PERSONAL_OR_META_TAG_RE =
+  /^(?:姓名|名字|称呼|称谓|身份|班级|学号|宿舍|寝室|学校|大学|学院|专业|年级|室友|舍友|同学|家人|父母|老家|家乡|地址|个人信息|个人资料|偏好|习惯|风格|语气|规矩|规则|通用|其他|待办|日常|聊天|闲聊|name|identity|profile|addressing|preference|habit|rule|style|tone|class|student|dorm|school|university|major|todo|general|other|chat)$/i
+
 /** Zero-token local synthesis of the 80-160 character "AI's Portrait of You". */
 export function synthesizeUserPortrait(
   memories: readonly MemoryRecord[],
   lang: UiLanguage,
   privacy: PrivacyGuard,
 ): string {
-  const rules = memories.filter(m => m.tier === 'L0' && m.status === 'active' && !m.paused)
-  const decisions = memories.filter(m => m.category === 'decision' && m.status === 'active' && !m.paused)
-  const pitfalls = memories.filter(m => m.category === 'pitfall' && m.status === 'active' && !m.paused)
-  const highlights = memories.filter(m => m.tags.includes('soul-highlight') && m.status === 'active' && !m.paused)
+  const active = memories.filter(m => m.status === 'active' && !m.paused)
+  const rules = active.filter(m => m.tier === 'L0' && !m.tags.includes('user-profile'))
+  const decisions = active.filter(m => m.category === 'decision')
+  const pitfalls = active.filter(m => m.category === 'pitfall')
+  const highlights = active.filter(m => m.tags.includes('soul-highlight'))
+
+  const identityMemoryText = active
+    .filter(m => m.tier === 'L0' && m.tags.includes('user-profile'))
+    .map(m => `${m.title}\n${m.content}`)
+    .join('\n')
+    .toLowerCase()
+
+  const topicMemories = active.filter(
+    m =>
+      !m.tags.includes('user-profile') &&
+      !m.tags.includes('soul-highlight') &&
+      (m.category === 'decision' || m.category === 'pitfall' || m.category === 'experience'),
+  )
 
   const tagCounts = new Map<string, number>()
-  for (const m of memories) {
-    for (const t of m.tags) {
+  for (const m of topicMemories) {
+    for (const rawTag of m.tags) {
+      const t = rawTag.trim()
       if (
         !t ||
+        t.length > 20 ||
         t.startsWith('auto-') ||
         t.startsWith('tpl:') ||
         t === 'soul-highlight' ||
         t === 'habit-observed' ||
         t === 'pitfall-vaccine' ||
         t === 'tool' ||
-        t === 'user-profile'
+        t === 'user-profile' ||
+        PERSONAL_OR_META_TAG_RE.test(t) ||
+        (identityMemoryText && identityMemoryText.includes(t.toLowerCase()))
       ) {
         continue
       }

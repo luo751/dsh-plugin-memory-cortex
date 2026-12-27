@@ -247,6 +247,25 @@ describe('v1.21.0 Evolving Soul (性格养成与活人感)', () => {
         })
         assert.equal(traitRes.status, 201)
 
+        // Personal/identity tags must never leak into technical domain sentence in local portrait
+        await svc.save({
+          tier: 'L0',
+          category: 'rule',
+          scope: 'global',
+          personaId: 'general',
+          title: '个人称呼与班级',
+          content: '我叫刘俊豪，平时称呼我为阿豪。',
+          tags: ['user-profile', '班级', '称呼', '刘俊豪'],
+        })
+        await svc.save({
+          tier: 'L2',
+          category: 'experience',
+          scope: 'global',
+          personaId: 'general',
+          title: '学校信息备注',
+          content: '平时上课在三号教学楼。',
+          tags: ['班级', '称呼', '刘俊豪'],
+        })
         const portraitRes = await fetch(`${url}/api/soul/portrait`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'dsh-memory-cortex' },
@@ -255,6 +274,9 @@ describe('v1.21.0 Evolving Soul (性格养成与活人感)', () => {
         assert.equal(portraitRes.status, 200)
         const portraitData = (await portraitRes.json()) as { profile: { userPortrait: string } }
         assert.ok(portraitData.profile.userPortrait.length >= 10)
+        assert.ok(!portraitData.profile.userPortrait.includes('班级'), 'Personal tag 班级 must not appear as tech domain')
+        assert.ok(!portraitData.profile.userPortrait.includes('称呼'), 'Personal tag 称呼 must not appear as tech domain')
+        assert.ok(!portraitData.profile.userPortrait.includes('刘俊豪'), 'User name must not appear as tech domain')
 
         // Manual edit locks portrait against crystallizeSoul overwrite
         const lockRes = await fetch(`${url}/api/soul`, {
