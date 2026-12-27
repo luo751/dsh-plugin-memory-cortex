@@ -101,6 +101,34 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
       assert.equal(created.item.vitalityLabel, '正常')
       assert.equal(created.item.personaLabel, null, 'Active config badge must not repeat redundantly on cards')
 
+      const inferredSaved = await cortex.save({ title: '待确认偏好', content: '自动推断出的偏好内容。', category: 'preference', scope: 'workspace', workspaceId: ov.currentFolderKey, sourceKind: 'inferred', confirmed: false })
+      const inferredListRes = await fetch(`${baseUrl}/api/memories?folder=${encodeURIComponent(ov.currentFolderKey)}&q=${encodeURIComponent('自动推断出的偏好内容')}`)
+      const inferredList = (await inferredListRes.json()) as { items: Array<{ id: string; confirmed: boolean; provenanceLabel: string }> }
+      const inferred = inferredList.items.find(item => item.id === inferredSaved.record.id)!
+      assert.equal(inferred.confirmed, false)
+      assert.equal(inferred.provenanceLabel, '未确认')
+      const confirmRes = await fetch(`${baseUrl}/api/memories/${encodeURIComponent(inferred.id)}/confirm`, { method: 'POST' })
+      assert.equal(confirmRes.status, 200)
+      const confirmed = (await confirmRes.json()) as { item: { confirmed: boolean; sourceKind: string } }
+      assert.equal(confirmed.item.confirmed, true)
+      assert.equal(confirmed.item.sourceKind, 'user_confirmed')
+
+      cortex.registerSession({ sessionId: 'ui-history-session', workspaceId: ov.currentFolderKey, title: '旧会话' })
+      cortex.updateSessionSummary('ui-history-session', '讨论了历史摘要转长期记忆。', ov.currentFolderKey)
+      const refsRes = await fetch(`${baseUrl}/api/historical-references?folder=${encodeURIComponent(ov.currentFolderKey)}`)
+      assert.equal(refsRes.status, 200)
+      const refs = (await refsRes.json()) as { items: Array<{ sessionId: string; workspaceId: string; summary: string }> }
+      const ref = refs.items.find(x => x.sessionId === 'ui-history-session')!
+      assert.ok(ref)
+      const promoteRes = await fetch(`${baseUrl}/api/historical-references/save`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: ref.sessionId, workspaceId: ref.workspaceId, expectedSummary: ref.summary, memory: { title: '历史摘要记忆', content: ref.summary } }),
+      })
+      assert.equal(promoteRes.status, 201)
+      const promoted = (await promoteRes.json()) as { item: { sourceKind: string; confirmed: boolean } }
+      assert.equal(promoted.item.sourceKind, 'session_summary')
+      assert.equal(promoted.item.confirmed, true)
+
       // 4. Edit memory (`PUT /api/memories/:id`) -> creates version 2
       const editRes = await fetch(`${baseUrl}/api/memories/${encodeURIComponent(created.item.id)}`, {
         method: 'PUT',

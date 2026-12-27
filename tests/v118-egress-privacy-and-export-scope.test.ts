@@ -76,6 +76,32 @@ describe('v1.18.0 Egress Privacy Guard & Workspace-Scoped JSON Export', () => {
     }
   })
 
+  it('aggregates deferred turns before persisting and keeps explicit distillation immediate', async () => {
+    const svc = new MemoryCortexService(resolveConfig({ dbPath: ':memory:', metabolism: { maintenanceIntervalMs: 0 } }))
+    try {
+      const base = { sessionId: 'aggregate-session', workspaceId: svc.workspaceId, profile: svc.profile, deferPersistence: true }
+      const first = await svc.distillTurn({ ...base, userText: '最终决定：项目使用 pnpm 安装依赖。' })
+      const second = await svc.distillTurn({ ...base, userText: '最终决定：项目使用 pnpm 安装依赖并锁定版本。' })
+      assert.equal(first.reason, 'deferred-turn-aggregation')
+      assert.equal(second.reason, 'deferred-turn-aggregation')
+      assert.equal(svc.list({ status: 'active', category: 'decision' }).length, 0)
+
+      const third = await svc.distillTurn({ ...base, userText: '最终决定：项目使用 pnpm 安装依赖，锁定版本并提交 lockfile。' })
+      assert.equal(third.skipped, false)
+      assert.ok(svc.list({ status: 'active', category: 'decision' }).length >= 1)
+
+      const immediate = new MemoryCortexService(resolveConfig({ dbPath: ':memory:', metabolism: { maintenanceIntervalMs: 0 } }))
+      try {
+        const result = await immediate.distillTurn({ sessionId: 'immediate', workspaceId: immediate.workspaceId, profile: immediate.profile, userText: '最终决定：测试项目默认使用 pnpm 安装依赖。' })
+        assert.equal(result.skipped, false)
+      } finally {
+        await immediate.dispose()
+      }
+    } finally {
+      await svc.dispose()
+    }
+  })
+
   it('sanitizes outbound Smart-mode LLM prompts in redact mode and blocks them outright in reject mode', async () => {
     const capturedPrompts: string[] = []
     const spyLlm: DistillLlmAdapter = {

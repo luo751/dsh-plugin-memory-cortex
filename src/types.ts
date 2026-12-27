@@ -165,6 +165,7 @@ export interface MemoryRecord {
   readonly category: MemoryCategory
   readonly scope: MemoryScope
   readonly workspaceId: string
+  readonly projectKey: string | null
   readonly profile: string
   readonly personaId: string
   readonly topicKey: string | null
@@ -216,6 +217,7 @@ export interface UpsertMemoryInput {
   category?: MemoryCategory
   scope?: MemoryScope
   workspaceId?: string
+  projectKey?: string | null
   profile?: string
   personaId?: string
   topicKey?: string | null
@@ -262,6 +264,7 @@ export interface RedactionFinding {
 export interface SearchOptions {
   readonly query: string
   readonly workspaceId?: string
+  readonly projectKey?: string | null
   readonly profile?: string
   readonly personaId?: string
   readonly tiers?: readonly MemoryTier[]
@@ -338,6 +341,8 @@ export interface DistillTurnPayload {
   readonly assistantText?: string
   readonly toolSummaries?: readonly string[]
   readonly toolSteps?: readonly ToolStepRecord[]
+  readonly deferPersistence?: boolean
+  readonly forcePersistence?: boolean
 }
 
 /** Candidate structured memory produced by distillation. */
@@ -669,16 +674,41 @@ export interface DshWorkspaceRegistryService {
   listWorkspaces?(): unknown
 }
 
+export type EmbeddingPreset = 'local' | 'ollama-bge-m3' | 'ollama-nomic' | 'openai-compatible'
+
+export interface RuntimeEmbeddingSettings {
+  readonly provider: 'local-hash' | 'openai-compatible'
+  readonly preset: EmbeddingPreset
+  readonly endpoint: string
+  readonly model: string
+  readonly apiKeyEnv: string
+  readonly dimensions: number
+}
+
+export interface RuntimeEmbeddingStatus extends RuntimeEmbeddingSettings {
+  readonly isLocalEndpoint: boolean
+  readonly signature: string
+}
+
 /** Public Cordis service contract exposed as `ctx.memoryCortex`. */
 export interface MemoryCortexApi {
   readonly disposed: boolean
   readonly workspaceId: string
+  readonly projectMemoryKey: string
   readonly profile: string
   readonly webUiUrl: string | null
   resolveWorkspaceId(cwd?: string): string
+  resolveProjectMemoryKey(cwd?: string): string
   registerWorkspace(cwd: string): string
   listWorkspaces(): WorkspaceFolderInfo[]
   mergeWorkspace(fromWorkspaceId: string, toWorkspaceId: string): { movedMemories: number; movedSessions: number }
+  getEmbeddingSettings(): RuntimeEmbeddingStatus
+  updateEmbeddingSettings(next: Partial<RuntimeEmbeddingSettings>): RuntimeEmbeddingStatus
+  detectEmbeddingDimensions(probe: { endpoint: string; model?: string; apiKeyEnv?: string }): Promise<{
+    ok: boolean
+    dimensions?: number
+    error?: string
+  }>
   reindexEmbeddings(): Promise<{ reindexed: number; skipped: number }>
   registerSession(input: {
     sessionId: string

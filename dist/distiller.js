@@ -233,6 +233,7 @@ export class AsyncDistiller {
     privacy;
     activeTasks = new Set();
     disposed = false;
+    deferredTurns = new Map();
     constructor(config, store, llmAdapter, intelligence, privacy) {
         this.config = config;
         this.store = store;
@@ -273,6 +274,26 @@ export class AsyncDistiller {
         }
         const userText = payload.userText.trim();
         const assistantText = payload.assistantText?.trim() ?? '';
+        if (payload.deferPersistence && payload.sessionId && !payload.forcePersistence) {
+            const current = this.deferredTurns.get(payload.sessionId) ?? { count: 0, userText: [], assistantText: [] };
+            current.count += 1;
+            if (userText)
+                current.userText.push(userText);
+            if (assistantText)
+                current.assistantText.push(assistantText);
+            this.deferredTurns.set(payload.sessionId, current);
+            const compactSummary = buildLocalSessionSummary(userText, assistantText);
+            if (compactSummary)
+                this.store.updateSessionSummary(payload.sessionId, compactSummary, payload.workspaceId);
+            if (current.count < 3)
+                return { skipped: true, reason: 'deferred-turn-aggregation', persisted: [] };
+            this.deferredTurns.delete(payload.sessionId);
+            payload = {
+                ...payload,
+                userText: current.userText.join('\n'),
+                assistantText: current.assistantText.join('\n'),
+            };
+        }
         // Always observe user style/habit feedback signals first (even on short complaints like "太长了，说重点")
         if (this.intelligence && userText.length >= 3) {
             this.intelligence.observeUserHabits(userText, payload.profile, payload.workspaceId);

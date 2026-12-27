@@ -40,6 +40,7 @@ export function collectBroadIntentMemories(store, profile, params) {
         return store
             .list({
             workspaceId: params.workspaceId,
+            projectKey: params.projectKey,
             profile,
             personaId: params.personaId,
             sessionId: params.sessionId,
@@ -53,6 +54,7 @@ export function collectBroadIntentMemories(store, profile, params) {
     }
     return store.list({
         workspaceId: params.workspaceId,
+        projectKey: params.projectKey,
         profile,
         personaId: params.personaId,
         sessionId: params.sessionId,
@@ -134,7 +136,7 @@ export class PromptInjector {
      * Filters by active Focus Mode (`persona_id IN ('all', activePersona)`) while preserving
      * deterministic lexicographic-tie ordering so each Focus Mode stays byte-identical for KV-Cache stability.
      */
-    renderPinnedSection(workspaceId, personaId, sessionId) {
+    renderPinnedSection(workspaceId, personaId, sessionId, projectKey) {
         if (this.store.isClosed)
             return '';
         if (!this.store.getMasterEnabled())
@@ -143,12 +145,13 @@ export class PromptInjector {
         if (sess?.memoryPaused)
             return '';
         const effectivePersona = personaId ?? sess?.personaOverride ?? this.store.getActivePersona();
-        const cacheKey = `${this.store.mutationVersion}:${workspaceId}:${effectivePersona}:${sessionId ?? ''}`;
+        const cacheKey = `${this.store.mutationVersion}:${workspaceId}:${projectKey ?? ''}:${effectivePersona}:${sessionId ?? ''}`;
         const cached = this.pinnedCache.get(cacheKey);
         if (cached !== undefined)
             return cached;
         const records = this.store.list({
             workspaceId,
+            projectKey,
             profile: this.config.profile,
             personaId: effectivePersona,
             sessionId: sessionId ?? null,
@@ -190,7 +193,7 @@ export class PromptInjector {
     /**
      * Render L1 Project Working Memory (decisions, pitfalls, active todos) for `ctx.systemPrompt.context`.
      */
-    renderWorkingContext(workspaceId, now = Date.now(), personaId, sessionId) {
+    renderWorkingContext(workspaceId, now = Date.now(), personaId, sessionId, projectKey) {
         if (this.store.isClosed)
             return '';
         if (!this.store.getMasterEnabled())
@@ -202,6 +205,7 @@ export class PromptInjector {
         const records = this.store
             .list({
             workspaceId,
+            projectKey,
             profile: this.config.profile,
             personaId: effectivePersona,
             sessionId: sessionId ?? null,
@@ -235,6 +239,7 @@ export class PromptInjector {
             const l2Items = this.store
                 .list({
                 workspaceId,
+                projectKey,
                 profile: this.config.profile,
                 personaId: effectivePersona,
                 sessionId: sessionId ?? null,
@@ -299,7 +304,9 @@ export class PromptInjector {
                         line: `- [历史摘要|${formatRelativeRecency(s.lastSeenAt, now)}|session=${s.sessionId}] ${body}`,
                     };
                 });
-                const packedSessions = packWithinBudget(sessCandidates, Math.min(120, remForSessions), '## Recent Sessions');
+                const packedSessions = packWithinBudget(sessCandidates, Math.min(120, remForSessions), this.store.getUiLanguage() === 'en'
+                    ? '## Recent Sessions (read-only historical references; never save automatically)'
+                    : '## Recent Sessions（历史会话只读引用；不得自动保存为长期记忆）');
                 if (packedSessions.text) {
                     workingText = workingText ? `${workingText}\n\n${packedSessions.text}` : packedSessions.text;
                 }
@@ -331,6 +338,7 @@ export class PromptInjector {
         const hits = await this.store.search({
             query,
             workspaceId: params.workspaceId,
+            projectKey: params.projectKey,
             profile: this.config.profile,
             personaId: effectivePersona,
             sessionId: params.sessionId,
@@ -352,6 +360,7 @@ export class PromptInjector {
                 const intentItems = collectBroadIntentMemories(this.store, this.config.profile, {
                     intent,
                     workspaceId: params.workspaceId,
+                    projectKey: params.projectKey,
                     personaId: effectivePersona,
                     sessionId: params.sessionId,
                     now,
@@ -369,6 +378,7 @@ export class PromptInjector {
             const pool = this.store
                 .list({
                 workspaceId: params.workspaceId,
+                projectKey: params.projectKey,
                 profile: this.config.profile,
                 personaId: effectivePersona,
                 sessionId: params.sessionId,
@@ -423,6 +433,7 @@ export class PromptInjector {
         if (recallEntries.length > 0 && freshCandidates.length < this.config.budgets.maxRecallItems) {
             const related = this.store.getRelatedMemories(recallEntries[0].record.id, {
                 workspaceId: params.workspaceId,
+                projectKey: params.projectKey,
                 personaId: effectivePersona,
                 sessionId: params.sessionId,
                 limit: 2,
@@ -475,7 +486,10 @@ export class PromptInjector {
         const header = hasIndexLine
             ? '<system-reminder name="memory-cortex-recall">\nRelevant memories (call memory_search with ids=[...] to expand any index/related item):'
             : '<system-reminder name="memory-cortex-recall">\nRelevant long-term memories recalled for this turn:';
-        const packed = packWithinBudget(freshCandidates, this.config.budgets.recallTokens, header, '</system-reminder>');
+        const conversationalGuidance = this.store.getUiLanguage() === 'en'
+            ? '- Use relevant background naturally; do not announce that it came from memory or list unrelated facts.'
+            : '- 相关背景自然融入回答，不要说明“记忆里写着”，也不要罗列无关信息。';
+        const packed = packWithinBudget(freshCandidates, this.config.budgets.recallTokens, `${header}\n${conversationalGuidance}`, '</system-reminder>');
         if (packed.selected.length === 0) {
             return { text: null, injectedIds: [], estimatedTokens: 0 };
         }

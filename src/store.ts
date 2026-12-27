@@ -19,9 +19,15 @@ import {
 import { executeHybridSearch } from './store/search.js'
 import { executeBucketedTidy, executeMaintenance } from './store/maintenance.js'
 import { executeExportJson, executeImportJson } from './store/backup.js'
-import type { Config } from './config.js'
+import type { Config, EmbeddingConfig } from './config.js'
 import { resolveDefaultDbPath } from './config.js'
-import { cosineSimilarity, deserializeEmbedding, serializeEmbedding, type EmbeddingProvider } from './embedding.js'
+import {
+  cosineSimilarity,
+  createEmbeddingProvider,
+  deserializeEmbedding,
+  serializeEmbedding,
+  type EmbeddingProvider,
+} from './embedding.js'
 import {
   computeDuplicateSimilarity,
   mergeTags,
@@ -37,6 +43,7 @@ import type {
   ActivityKind,
   ActivityLogEntry,
   ChatSessionInfo,
+  EmbeddingPreset,
   EngineMode,
   HabitSuggestion,
   LlmModelUsageSummary,
@@ -56,6 +63,8 @@ import type {
   RedactionFinding,
   RevisionAction,
   RuleConflict,
+  RuntimeEmbeddingSettings,
+  RuntimeEmbeddingStatus,
   SearchOptions,
   SearchResult,
   StoreStats,
@@ -78,7 +87,8 @@ export class MemoryStore {
   private readonly db: DatabaseSync
   private readonly config: Config
   private readonly privacy: PrivacyGuard
-  private readonly embedder: EmbeddingProvider
+  private embedder: EmbeddingProvider
+  private activeEmbeddingConfig: EmbeddingConfig
   private closed = false
   private cachedEngineMode: EngineMode
   private cachedActivePersona: string
@@ -112,6 +122,7 @@ export class MemoryStore {
     this.config = config
     this.privacy = privacy
     this.embedder = embedder
+    this.activeEmbeddingConfig = { ...config.embedding }
     this.dbPath = resolveDefaultDbPath(config.dbPath)
     this.cachedEngineMode = config.smart.defaultMode
     this.cachedActivePersona = 'general'
@@ -270,6 +281,135 @@ export class MemoryStore {
         model: smartModel.model.trim(),
       }
     }
+    const embCfg = this.getSetting<Partial<RuntimeEmbeddingSettings>>('embedding_runtime_config')
+    if (embCfg && (embCfg.provider === 'local-hash' || embCfg.provider === 'openai-compatible')) {
+      const dim =
+        typeof embCfg.dimensions === 'number' && Number.isFinite(embCfg.dimensions)
+          ? Math.max(32, Math.min(4096, Math.round(embCfg.dimensions)))
+          : embCfg.provider === 'local-hash'
+            ? 256
+            : 1024
+      const endpoint = typeof embCfg.endpoint === 'string' ? embCfg.endpoint.trim() : ''
+      if (embCfg.provider === 'local-hash' || /^https?:\/\//i.test(endpoint)) {
+        this.activeEmbeddingConfig = {
+          provider: embCfg.provider,
+          dimensions: dim,
+          endpoint: embCfg.provider === 'openai-compatible' ? endpoint : undefined,
+          model: typeof embCfg.model === 'string' && embCfg.model.trim() ? embCfg.model.trim() : undefined,
+          apiKeyEnv: typeof embCfg.apiKeyEnv === 'string' && embCfg.apiKeyEnv.trim() ? embCfg.apiKeyEnv.trim() : undefined,
+        }
+        this.embedder = createEmbeddingProvider(this.activeEmbeddingConfig, this.privacy)
+      }
+    }
+  }
+
+  private inferEmbeddingPreset(cfg: EmbeddingConfig): EmbeddingPreset {
+    if (cfg.provider !== 'openai-compatible') return 'local'
+    const ep = (cfg.endpoint ?? '').toLowerCase()
+    const model = (cfg.model ?? '').toLowerCase()
+    const isLocalOllama = ep.includes('127.0.0.1:11434') || ep.includes('localhost:11434')
+    if (isLocalOllama && model.includes('bge-m3')) return 'ollama-bge-m3'
+    if (isLocalOllama && model.includes('nomic')) return 'ollama-nomic'
+    return 'openai-compatible'
+  }
+
+  private isLocalEmbeddingEndpoint(provider: string, endpoint?: string): boolean {
+    if (provider !== 'openai-compatible') return true
+    if (!endpoint) return false
+    return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(endpoint.trim())
+  }
+
+  getEmbeddingSettings(): RuntimeEmbeddingStatus {
+    const saved = this.getSetting<Partial<RuntimeEmbeddingSettings>>('embedding_runtime_config')
+    const cfg = this.activeEmbeddingConfig
+    const provider = cfg.provider
+    const preset: EmbeddingPreset =
+      saved?.preset === 'local' ||
+      saved?.preset === 'ollama-bge-m3' ||
+      saved?.preset === 'ollama-nomic' ||
+      saved?.preset === 'openai-compatible'
+        ? saved.preset
+        : this.inferEmbeddingPreset(cfg)
+    const endpoint = cfg.endpoint ?? ''
+    const model = cfg.model ?? ''
+    const apiKeyEnv = cfg.apiKeyEnv ?? ''
+    const dimensions = this.embedder.dimensions
+    const signature = `${provider}:${model || 'local'}:${dimensions}`
+    return {
+      provider,
+      preset,
+      endpoint,
+      model,
+      apiKeyEnv,
+      dimensions,
+      isLocalEndpoint: this.isLocalEmbeddingEndpoint(provider, endpoint),
+      signature,
+    }
+  }
+
+  setEmbeddingSettings(next: Partial<RuntimeEmbeddingSettings>): RuntimeEmbeddingStatus {
+    const current = this.getEmbeddingSettings()
+    const preset: EmbeddingPreset =
+      next.preset === 'local' ||
+      next.preset === 'ollama-bge-m3' ||
+      next.preset === 'ollama-nomic' ||
+      next.preset === 'openai-compatible'
+        ? next.preset
+        : next.provider === 'local-hash'
+          ? 'local'
+          : next.provider === 'openai-compatible'
+            ? 'openai-compatible'
+            : current.preset
+
+    let provider: 'local-hash' | 'openai-compatible' = preset === 'local' ? 'local-hash' : 'openai-compatible'
+    if (next.provider === 'local-hash' || next.provider === 'openai-compatible') {
+      provider = next.provider
+    }
+
+    let endpoint = typeof next.endpoint === 'string' ? next.endpoint.trim() : current.endpoint
+    let model = typeof next.model === 'string' ? next.model.trim() : current.model
+    const apiKeyEnv = typeof next.apiKeyEnv === 'string' ? next.apiKeyEnv.trim() : current.apiKeyEnv
+
+    if (preset === 'ollama-bge-m3') {
+      if (!endpoint) endpoint = 'http://127.0.0.1:11434/v1/embeddings'
+      if (!model) model = 'bge-m3'
+    } else if (preset === 'ollama-nomic') {
+      if (!endpoint) endpoint = 'http://127.0.0.1:11434/v1/embeddings'
+      if (!model) model = 'nomic-embed-text'
+    }
+
+    if (provider === 'openai-compatible') {
+      if (!/^https?:\/\//i.test(endpoint)) {
+        throw new Error('Endpoint must start with http:// or https://')
+      }
+      if (!model) {
+        model = 'bge-m3'
+      }
+    }
+
+    const defaultDim = provider === 'local-hash' ? 256 : preset === 'ollama-nomic' ? 768 : 1024
+    const rawDim = typeof next.dimensions === 'number' && Number.isFinite(next.dimensions) ? next.dimensions : defaultDim
+    const dimensions = Math.max(32, Math.min(4096, Math.round(rawDim)))
+
+    const persisted: RuntimeEmbeddingSettings = {
+      provider,
+      preset,
+      endpoint: provider === 'openai-compatible' ? endpoint : '',
+      model: provider === 'openai-compatible' ? model : '',
+      apiKeyEnv: provider === 'openai-compatible' ? apiKeyEnv : '',
+      dimensions,
+    }
+    this.setSetting('embedding_runtime_config', persisted)
+    this.activeEmbeddingConfig = {
+      provider: persisted.provider,
+      dimensions: persisted.dimensions,
+      endpoint: persisted.endpoint || undefined,
+      model: persisted.model || undefined,
+      apiKeyEnv: persisted.apiKeyEnv || undefined,
+    }
+    this.embedder = createEmbeddingProvider(this.activeEmbeddingConfig, this.privacy)
+    this.bumpMutation()
+    return this.getEmbeddingSettings()
   }
 
   getSmartModel(): { provider: string; model: string } | null {
@@ -567,13 +707,14 @@ export class MemoryStore {
     this.assertOpen()
     const profile = input.profile ?? this.config.profile
     const scope: MemoryScope = input.scope ?? 'workspace'
-    const workspaceId = scope === 'global' ? 'global' : (input.workspaceId ?? 'global')
+  const workspaceId = scope === 'global' ? 'global' : (input.workspaceId ?? 'global')
     const tier: MemoryTier = input.tier ?? 'L2'
     const category = input.category ?? 'experience'
     const personaId = input.personaId ?? 'all'
     const samePersona = (a: string, b: string): boolean =>
       a === b || ((a === 'all' || a === 'general') && (b === 'all' || b === 'general'))
     const topicKey = input.topicKey?.trim() ? input.topicKey.trim().toLowerCase() : null
+    const projectKey = input.projectKey?.trim() || null
     const sourceKind = input.sourceKind ?? (input.sourceSessionId ? 'session_summary' : 'inferred')
 
     // Always apply privacy guard before queueing so secrets never sit in review queue
@@ -638,9 +779,9 @@ export class MemoryStore {
       .prepare(
         `INSERT INTO pending_reviews (
           id, profile, workspace_id, tier, category, scope, persona_id,
-           title, content, pitfall_trigger, pitfall_fix, tags_json, confidence, source_session_id,
-           topic_key, supersedes_id, session_only, source_kind, target_revision, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              title, content, pitfall_trigger, pitfall_fix, tags_json, confidence, source_session_id,
+              topic_key, supersedes_id, session_only, source_kind, target_revision, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1368,7 +1509,8 @@ export class MemoryStore {
     const workspaceId = scope === 'global' ? 'global' : (input.workspaceId ?? 'global')
     const profile = input.profile ?? this.config.profile
     const personaId = input.personaId?.trim() || this.cachedActivePersona || 'general'
-    const topicKey = input.topicKey?.trim() ? input.topicKey.trim().toLowerCase() : null
+      const topicKey = input.topicKey?.trim() ? input.topicKey.trim().toLowerCase() : null
+    const projectKey = input.projectKey?.trim() || null
     const sourceKind: MemorySourceKind = input.sourceKind ?? 'user_confirmed'
     const confirmed = input.confirmed ?? sourceKind === 'user_confirmed'
     const lastValidatedAt = input.lastValidatedAt === undefined ? (confirmed ? now : null) : input.lastValidatedAt
@@ -1592,7 +1734,7 @@ export class MemoryStore {
           this.db
             .prepare(
               `UPDATE memories
-               SET tier = ?, scope = ?, workspace_id = ?, importance = ?,
+       SET tier = ?, scope = ?, workspace_id = ?, importance = ?, project_key = COALESCE(?, project_key),
                    title = ?, content = ?, summary = ?, pitfall_trigger = ?, pitfall_fix = ?,
                    tags_json = ?, cjk_grams = ?,
                     confidence = ?, hit_count = hit_count + 1,
@@ -1608,6 +1750,7 @@ export class MemoryStore {
               nextScope,
               nextWorkspaceId,
               nextImportance,
+              projectKey,
               richerTitle,
               richerContent,
               richerSummary,
@@ -1682,8 +1825,8 @@ export class MemoryStore {
              confidence, importance, hit_count, revision, status,
              supersedes_id, superseded_by, change_reason, source_session_id, session_only, paused,
               redaction_count, created_at, updated_at, last_accessed_at, trashed_at, expires_at,
-              source_kind, confirmed, last_validated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+              source_kind, confirmed, last_validated_at, project_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
         )
         .run(
           newId,
@@ -1719,6 +1862,7 @@ export class MemoryStore {
           sourceKind,
           confirmed ? 1 : 0,
           lastValidatedAt,
+          projectKey,
         )
 
       // Auto-link with up to 3 recent active memories in the same session or sharing a visible tag
@@ -2201,6 +2345,7 @@ export class MemoryStore {
     memoryId: string,
     options?: {
       workspaceId?: string
+      projectKey?: string | null
       personaId?: string
       sessionId?: string | null
       limit?: number
@@ -2217,7 +2362,10 @@ export class MemoryStore {
       const rec = this.getById(lr.target_id)
       if (!rec || rec.status !== 'active' || rec.paused) continue
       if (rec.expiresAt != null && rec.expiresAt <= now) continue
-      if (options?.workspaceId && rec.scope === 'workspace' && rec.workspaceId !== options.workspaceId) continue
+      const sharedProjectMatch = Boolean(
+        options?.projectKey && rec.projectKey === options.projectKey && !rec.sessionOnly && rec.category !== 'todo',
+      )
+      if (options?.workspaceId && rec.scope === 'workspace' && rec.workspaceId !== options.workspaceId && !sharedProjectMatch) continue
       if (options?.personaId && options.personaId !== 'all' && rec.personaId !== 'all' && rec.personaId !== options.personaId) continue
       if (rec.sessionOnly && rec.sourceSessionId !== (options?.sessionId ?? null)) continue
       results.push(rec)
@@ -2228,6 +2376,7 @@ export class MemoryStore {
 
   list(filter?: {
     workspaceId?: string
+    projectKey?: string | null
     profile?: string
     personaId?: string
     tier?: MemoryTier
@@ -2288,12 +2437,22 @@ export class MemoryStore {
     } else if (filter?.scope === 'workspace') {
       where.push("scope = 'workspace'")
       if (filter.workspaceId) {
-        where.push('workspace_id = ?')
-        params.push(filter.workspaceId)
+        if (filter.projectKey) {
+          where.push("(workspace_id = ? OR (project_key = ? AND COALESCE(session_only, 0) = 0 AND category != 'todo'))")
+          params.push(filter.workspaceId, filter.projectKey)
+        } else {
+          where.push('workspace_id = ?')
+          params.push(filter.workspaceId)
+        }
       }
     } else if (filter?.workspaceId) {
-      where.push("(scope = 'global' OR workspace_id = ?)")
-      params.push(filter.workspaceId)
+      if (filter.projectKey) {
+        where.push("(scope = 'global' OR workspace_id = ? OR (scope = 'workspace' AND project_key = ? AND COALESCE(session_only, 0) = 0 AND category != 'todo'))")
+        params.push(filter.workspaceId, filter.projectKey)
+      } else {
+        where.push("(scope = 'global' OR workspace_id = ?)")
+        params.push(filter.workspaceId)
+      }
     }
 
     params.push(limit)
@@ -2826,7 +2985,7 @@ export class MemoryStore {
    */
   async reindexEmbeddingsIfNeeded(batchSize = 80): Promise<{ reindexed: number; skipped: number }> {
     if (this.closed) return { reindexed: 0, skipped: 0 }
-    const sig = `${this.config.embedding.provider}:${this.config.embedding.model ?? 'local'}:${this.embedder.dimensions}`
+    const sig = `${this.activeEmbeddingConfig.provider}:${this.activeEmbeddingConfig.model ?? 'local'}:${this.embedder.dimensions}`
     const expectedBytes = this.embedder.dimensions * 4
     const prevSig = this.getSetting<string>('embedding_signature')
 

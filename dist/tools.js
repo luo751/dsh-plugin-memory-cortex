@@ -2,10 +2,14 @@ function resolveExecWorkspace(api, exec) {
     const cwd = exec?.cwd ?? exec?.agent?.session?.cwd;
     return cwd ? api.resolveWorkspaceId(cwd) : api.workspaceId;
 }
+function resolveExecProjectKey(api, exec) {
+    const cwd = exec?.cwd ?? exec?.agent?.session?.cwd;
+    return cwd ? api.resolveProjectMemoryKey(cwd) : api.projectMemoryKey;
+}
 function resolveExecSessionId(exec) {
     return exec?.sessionId ?? exec?.agent?.session?.id ?? exec?.agent?.id ?? null;
 }
-function canAccessMemory(api, id, workspaceId, sessionId, includeTrashed = false) {
+function canAccessMemory(api, id, workspaceId, sessionId, includeTrashed = false, projectKey) {
     const record = api.getById(id);
     // Missing IDs may be stale references; callers can safely create a fresh item in the current workspace.
     if (!record)
@@ -14,7 +18,8 @@ function canAccessMemory(api, id, workspaceId, sessionId, includeTrashed = false
         return false;
     if (record.profile !== api.profile)
         return false;
-    if (record.scope === 'workspace' && record.workspaceId !== workspaceId)
+    const sharedProjectMatch = Boolean(projectKey && record.projectKey === projectKey && !record.sessionOnly && record.category !== 'todo');
+    if (record.scope === 'workspace' && record.workspaceId !== workspaceId && !sharedProjectMatch)
         return false;
     if (record.sessionOnly && record.sourceSessionId !== sessionId)
         return false;
@@ -114,6 +119,7 @@ export function createMemoryTools(api) {
                 category: args.category,
                 scope: args.scope,
                 workspaceId: resolveExecWorkspace(api, exec),
+                projectKey: args.scope !== 'global' && args.category !== 'todo' ? resolveExecProjectKey(api, exec) : null,
                 personaId: activeConfig,
                 topicKey: args.topicKey ?? null,
                 tags: args.tags,
@@ -210,6 +216,7 @@ export function createMemoryTools(api) {
             }
             const activeConfig = sessionSettings?.personaOverride ?? api.getActivePersona();
             const workspaceId = resolveExecWorkspace(api, exec);
+            const projectKey = resolveExecProjectKey(api, exec);
             // Progressive disclosure detail fetch by IDs
             if (args && Array.isArray(args.ids) && args.ids.length > 0) {
                 const now = Date.now();
@@ -218,7 +225,8 @@ export function createMemoryTools(api) {
                         return false;
                     if (r.expiresAt != null && r.expiresAt <= now)
                         return false;
-                    if (r.scope === 'workspace' && r.workspaceId !== workspaceId)
+                    const sharedProjectMatch = Boolean(projectKey && r.projectKey === projectKey && !r.sessionOnly && r.category !== 'todo');
+                    if (r.scope === 'workspace' && r.workspaceId !== workspaceId && !sharedProjectMatch)
                         return false;
                     if (activeConfig !== 'all' && r.personaId !== 'all' && r.personaId !== activeConfig)
                         return false;
@@ -250,6 +258,7 @@ export function createMemoryTools(api) {
             const results = await api.search({
                 query: args.query,
                 workspaceId,
+                projectKey,
                 personaId: activeConfig,
                 sessionId,
                 tiers: args.tier ? [args.tier] : undefined,
@@ -325,7 +334,8 @@ export function createMemoryTools(api) {
             const action = args.action ?? 'supersede';
             const sessionId = resolveExecSessionId(exec);
             const workspaceId = resolveExecWorkspace(api, exec);
-            if (!canAccessMemory(api, args.targetId, workspaceId, sessionId)) {
+            const projectKey = resolveExecProjectKey(api, exec);
+            if (!canAccessMemory(api, args.targetId, workspaceId, sessionId, false, projectKey)) {
                 return { action, activeId: null, previousId: args.targetId, revision: null };
             }
             if (action === 'rollback') {
@@ -430,7 +440,8 @@ export function createMemoryTools(api) {
             const action = args.action ?? 'trash';
             const sessionId = resolveExecSessionId(exec);
             const workspaceId = resolveExecWorkspace(api, exec);
-            if (!canAccessMemory(api, args.id, workspaceId, sessionId, action === 'restore')) {
+            const projectKey = resolveExecProjectKey(api, exec);
+            if (!canAccessMemory(api, args.id, workspaceId, sessionId, action === 'restore', projectKey)) {
                 return { action, id: args.id, success: false };
             }
             if (action === 'restore') {

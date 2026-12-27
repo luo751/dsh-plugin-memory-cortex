@@ -5,10 +5,10 @@ import { PromptInjector } from './injector.js';
 import { IntelligenceEngine } from './intelligence.js';
 import { PrivacyGuard } from './privacy.js';
 import { MemoryStore } from './store.js';
-import type { ActivityKind, ActivityLogEntry, AvailableModelInfo, ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemorySourceKind, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { ActivityKind, ActivityLogEntry, AvailableModelInfo, ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemorySourceKind, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, RuntimeEmbeddingSettings, RuntimeEmbeddingStatus, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare const name = "memory-cortex";
 export { Config } from './config.js';
-export { computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
+export { computeProjectMemoryKey, computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
 export { PrivacyGuard, PrivacyInterceptError, shannonEntropy } from './privacy.js';
 export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, computeJaccardSimilarity, estimateTokens, packWithinBudget, truncateToTokenBudget, } from './tokenizer.js';
 export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
@@ -32,6 +32,7 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     readonly intelligence: IntelligenceEngine;
     readonly distiller: AsyncDistiller;
     readonly workspaceId: string;
+    readonly projectMemoryKey: string;
     readonly profile: string;
     private readonly llmAdapter?;
     private _disposed;
@@ -50,11 +51,23 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     setWebUiUrl(url: string | null): void;
     registerWorkspace(cwd: string): string;
     resolveWorkspaceId(cwd?: string): string;
+    resolveProjectMemoryKey(cwd?: string): string;
     listWorkspaces(): WorkspaceFolderInfo[];
     mergeWorkspace(fromWorkspaceId: string, toWorkspaceId: string): {
         movedMemories: number;
         movedSessions: number;
     };
+    getEmbeddingSettings(): RuntimeEmbeddingStatus;
+    updateEmbeddingSettings(next: Partial<RuntimeEmbeddingSettings>): RuntimeEmbeddingStatus;
+    detectEmbeddingDimensions(probe: {
+        endpoint: string;
+        model?: string;
+        apiKeyEnv?: string;
+    }): Promise<{
+        ok: boolean;
+        dimensions?: number;
+        error?: string;
+    }>;
     reindexEmbeddings(): Promise<{
         reindexed: number;
         skipped: number;
@@ -238,11 +251,12 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         imported: number;
         skipped: number;
     }>;
-    renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string): string;
-    renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string): string;
+    renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null): string;
+    renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null): string;
     buildRecallReminder(params: {
         sessionId: string;
         workspaceId: string;
+        projectKey?: string | null;
         query: string;
         turn?: number;
         personaId?: string;

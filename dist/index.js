@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { Config, computeWorkspaceId, resolveConfig } from './config.js';
+import { Config, computeProjectMemoryKey, computeWorkspaceId, resolveConfig } from './config.js';
 import { AsyncDistiller } from './distiller.js';
-import { createEmbeddingProvider } from './embedding.js';
+import { createEmbeddingProvider, OpenAICompatibleEmbedder } from './embedding.js';
 import { collectBroadIntentMemories, detectBroadIntent, PromptInjector } from './injector.js';
 import { IntelligenceEngine } from './intelligence.js';
 import { PrivacyGuard } from './privacy.js';
@@ -12,7 +12,7 @@ import { createMemoryTools } from './tools.js';
 import { MemoryWebUiServer } from './webui.js';
 export const name = 'memory-cortex';
 export { Config } from './config.js';
-export { computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
+export { computeProjectMemoryKey, computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
 export { PrivacyGuard, PrivacyInterceptError, shannonEntropy } from './privacy.js';
 export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, computeJaccardSimilarity, estimateTokens, packWithinBudget, truncateToTokenBudget, } from './tokenizer.js';
 export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
@@ -259,6 +259,7 @@ export class MemoryCortexService {
     intelligence;
     distiller;
     workspaceId;
+    projectMemoryKey;
     profile;
     llmAdapter;
     _disposed = false;
@@ -276,6 +277,7 @@ export class MemoryCortexService {
         this.profile = config.profile;
         this.llmAdapter = llmAdapter;
         const initialDir = config.workspaceRoot ?? process.cwd();
+        this.projectMemoryKey = computeProjectMemoryKey(initialDir);
         const isInternal = initialDir.replace(/\\/g, '/').toLowerCase().includes('/.dsh/profiles/') ||
             (Boolean(process.env['DSH_HOME']?.trim()) &&
                 initialDir
@@ -345,11 +347,48 @@ export class MemoryCortexService {
             return this.workspaceId;
         return this.registerWorkspace(cwd);
     }
+    resolveProjectMemoryKey(cwd) {
+        return cwd && cwd.trim() ? computeProjectMemoryKey(cwd) : this.projectMemoryKey;
+    }
     listWorkspaces() {
         return this.store.listWorkspaces();
     }
     mergeWorkspace(fromWorkspaceId, toWorkspaceId) {
         return this.store.mergeWorkspace(fromWorkspaceId, toWorkspaceId);
+    }
+    getEmbeddingSettings() {
+        return this.store.getEmbeddingSettings();
+    }
+    updateEmbeddingSettings(next) {
+        return this.store.setEmbeddingSettings(next);
+    }
+    async detectEmbeddingDimensions(probe) {
+        const endpoint = typeof probe.endpoint === 'string' ? probe.endpoint.trim() : '';
+        if (!/^https?:\/\//i.test(endpoint)) {
+            return { ok: false, error: 'Endpoint must start with http:// or https://' };
+        }
+        const model = probe.model?.trim() || 'bge-m3';
+        const apiKeyEnv = probe.apiKeyEnv?.trim() || undefined;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        timer.unref?.();
+        try {
+            const temp = new OpenAICompatibleEmbedder({
+                provider: 'openai-compatible',
+                endpoint,
+                model,
+                apiKeyEnv,
+                dimensions: 256,
+            }, this.privacy);
+            const vec = await temp.embedStrict('dimension probe', controller.signal);
+            return { ok: true, dimensions: vec.length };
+        }
+        catch (err) {
+            return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+        finally {
+            clearTimeout(timer);
+        }
     }
     async reindexEmbeddings() {
         return this.store.reindexEmbeddingsIfNeeded();
@@ -618,9 +657,17 @@ export class MemoryCortexService {
         return { approvedCount };
     }
     async save(input) {
+        const resolvedProjectKey = input.scope === 'global' || input.sessionOnly || input.category === 'todo'
+            ? null
+            : input.projectKey !== undefined
+                ? input.projectKey
+                : !input.workspaceId || input.workspaceId === this.workspaceId
+                    ? this.projectMemoryKey
+                    : null;
         const res = await this.store.upsertMemory({
             ...input,
             workspaceId: input.scope === 'global' ? 'global' : (input.workspaceId ?? this.workspaceId),
+            projectKey: resolvedProjectKey,
             profile: input.profile ?? this.profile,
         });
         if (!input.skipConflictCheck && !input.supersedesId && res.outcome === 'created') {
@@ -699,9 +746,15 @@ export class MemoryCortexService {
         return [];
     }
     async search(options) {
+        const resolvedProjectKey = options.projectKey !== undefined
+            ? options.projectKey
+            : options.workspaceId && options.workspaceId !== this.workspaceId
+                ? null
+                : this.projectMemoryKey;
         return this.store.search({
             ...options,
             workspaceId: options.workspaceId ?? this.workspaceId,
+            projectKey: resolvedProjectKey,
             profile: options.profile ?? this.profile,
         });
     }
@@ -736,6 +789,7 @@ export class MemoryCortexService {
             supersedesId: existing.id,
             changeReason: params.reason,
             sourceSessionId: params.newSourceSessionId !== undefined ? params.newSourceSessionId : existing.sourceSessionId,
+            projectKey: existing.projectKey,
             sourceKind: resolvedSourceKind,
             confirmed: resolvedConfirmed,
             lastValidatedAt: resolvedConfirmed ? Date.now() : null,
@@ -863,14 +917,26 @@ export class MemoryCortexService {
     async importJson(jsonText) {
         return this.store.importJson(jsonText);
     }
-    renderPinnedSection(workspaceId, personaId, sessionId) {
-        return this.injector.renderPinnedSection(workspaceId ?? this.workspaceId, personaId, sessionId);
+    renderPinnedSection(workspaceId, personaId, sessionId, projectKey) {
+        const targetWs = workspaceId ?? this.workspaceId;
+        const resolvedProjectKey = projectKey !== undefined ? projectKey : targetWs === this.workspaceId ? this.projectMemoryKey : null;
+        return this.injector.renderPinnedSection(targetWs, personaId, sessionId, resolvedProjectKey);
     }
-    renderWorkingContext(workspaceId, personaId, sessionId) {
-        return this.injector.renderWorkingContext(workspaceId ?? this.workspaceId, undefined, personaId, sessionId);
+    renderWorkingContext(workspaceId, personaId, sessionId, projectKey) {
+        const targetWs = workspaceId ?? this.workspaceId;
+        const resolvedProjectKey = projectKey !== undefined ? projectKey : targetWs === this.workspaceId ? this.projectMemoryKey : null;
+        return this.injector.renderWorkingContext(targetWs, undefined, personaId, sessionId, resolvedProjectKey);
     }
     async buildRecallReminder(params) {
-        return this.injector.buildRecallReminder(params);
+        const resolvedProjectKey = params.projectKey !== undefined
+            ? params.projectKey
+            : params.workspaceId === this.workspaceId
+                ? this.projectMemoryKey
+                : null;
+        return this.injector.buildRecallReminder({
+            ...params,
+            projectKey: resolvedProjectKey,
+        });
     }
     async dispose() {
         if (this._disposed)
@@ -1027,7 +1093,7 @@ export async function apply(ctx, rawConfig) {
                         try {
                             const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd;
                             const sessionId = asmCtx.session?.id ?? asmCtx.agent?.session?.id;
-                            return service.renderPinnedSection(service.resolveWorkspaceId(cwd), undefined, sessionId);
+                            return service.renderPinnedSection(service.resolveWorkspaceId(cwd), undefined, sessionId, service.resolveProjectMemoryKey(cwd));
                         }
                         catch {
                             return '';
@@ -1043,7 +1109,7 @@ export async function apply(ctx, rawConfig) {
                         try {
                             const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd;
                             const sessionId = asmCtx.session?.id ?? asmCtx.agent?.session?.id;
-                            return service.renderWorkingContext(service.resolveWorkspaceId(cwd), undefined, sessionId);
+                            return service.renderWorkingContext(service.resolveWorkspaceId(cwd), undefined, sessionId, service.resolveProjectMemoryKey(cwd));
                         }
                         catch {
                             return '';
@@ -1315,6 +1381,7 @@ export async function apply(ctx, rawConfig) {
             const recall = await service.buildRecallReminder({
                 sessionId,
                 workspaceId,
+                projectKey: service.resolveProjectMemoryKey(payload.agent?.session?.cwd),
                 query: queryText,
                 turn: payload.turn,
             });
@@ -1383,6 +1450,7 @@ export async function apply(ctx, rawConfig) {
                     profile: service.profile,
                     userText: info.userText,
                     assistantText: info.assistantText,
+                    forcePersistence: true,
                 });
                 service.logActivity({
                     kind: 'saved',
@@ -1430,7 +1498,7 @@ export async function apply(ctx, rawConfig) {
         try {
             if (service.disposed || !config.distill.enabled || !service.getMasterEnabled())
                 return;
-            service.enqueueDistill(payload);
+            service.enqueueDistill({ ...payload, deferPersistence: true });
         }
         catch {
             // Never throw

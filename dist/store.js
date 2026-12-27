@@ -7,7 +7,7 @@ import { executeHybridSearch } from './store/search.js';
 import { executeBucketedTidy, executeMaintenance } from './store/maintenance.js';
 import { executeExportJson, executeImportJson } from './store/backup.js';
 import { resolveDefaultDbPath } from './config.js';
-import { deserializeEmbedding, serializeEmbedding } from './embedding.js';
+import { createEmbeddingProvider, deserializeEmbedding, serializeEmbedding, } from './embedding.js';
 import { computeDuplicateSimilarity, mergeTags, reinforceConfidence, } from './metabolism.js';
 import { buildCjkGrams, computeFingerprint, extractSimilarityShingles, } from './tokenizer.js';
 import { stripBoilerplateForDedup } from './metabolism.js';
@@ -20,6 +20,7 @@ export class MemoryStore {
     config;
     privacy;
     embedder;
+    activeEmbeddingConfig;
     closed = false;
     cachedEngineMode;
     cachedActivePersona;
@@ -52,6 +53,7 @@ export class MemoryStore {
         this.config = config;
         this.privacy = privacy;
         this.embedder = embedder;
+        this.activeEmbeddingConfig = { ...config.embedding };
         this.dbPath = resolveDefaultDbPath(config.dbPath);
         this.cachedEngineMode = config.smart.defaultMode;
         this.cachedActivePersona = 'general';
@@ -173,6 +175,132 @@ export class MemoryStore {
                 model: smartModel.model.trim(),
             };
         }
+        const embCfg = this.getSetting('embedding_runtime_config');
+        if (embCfg && (embCfg.provider === 'local-hash' || embCfg.provider === 'openai-compatible')) {
+            const dim = typeof embCfg.dimensions === 'number' && Number.isFinite(embCfg.dimensions)
+                ? Math.max(32, Math.min(4096, Math.round(embCfg.dimensions)))
+                : embCfg.provider === 'local-hash'
+                    ? 256
+                    : 1024;
+            const endpoint = typeof embCfg.endpoint === 'string' ? embCfg.endpoint.trim() : '';
+            if (embCfg.provider === 'local-hash' || /^https?:\/\//i.test(endpoint)) {
+                this.activeEmbeddingConfig = {
+                    provider: embCfg.provider,
+                    dimensions: dim,
+                    endpoint: embCfg.provider === 'openai-compatible' ? endpoint : undefined,
+                    model: typeof embCfg.model === 'string' && embCfg.model.trim() ? embCfg.model.trim() : undefined,
+                    apiKeyEnv: typeof embCfg.apiKeyEnv === 'string' && embCfg.apiKeyEnv.trim() ? embCfg.apiKeyEnv.trim() : undefined,
+                };
+                this.embedder = createEmbeddingProvider(this.activeEmbeddingConfig, this.privacy);
+            }
+        }
+    }
+    inferEmbeddingPreset(cfg) {
+        if (cfg.provider !== 'openai-compatible')
+            return 'local';
+        const ep = (cfg.endpoint ?? '').toLowerCase();
+        const model = (cfg.model ?? '').toLowerCase();
+        const isLocalOllama = ep.includes('127.0.0.1:11434') || ep.includes('localhost:11434');
+        if (isLocalOllama && model.includes('bge-m3'))
+            return 'ollama-bge-m3';
+        if (isLocalOllama && model.includes('nomic'))
+            return 'ollama-nomic';
+        return 'openai-compatible';
+    }
+    isLocalEmbeddingEndpoint(provider, endpoint) {
+        if (provider !== 'openai-compatible')
+            return true;
+        if (!endpoint)
+            return false;
+        return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(endpoint.trim());
+    }
+    getEmbeddingSettings() {
+        const saved = this.getSetting('embedding_runtime_config');
+        const cfg = this.activeEmbeddingConfig;
+        const provider = cfg.provider;
+        const preset = saved?.preset === 'local' ||
+            saved?.preset === 'ollama-bge-m3' ||
+            saved?.preset === 'ollama-nomic' ||
+            saved?.preset === 'openai-compatible'
+            ? saved.preset
+            : this.inferEmbeddingPreset(cfg);
+        const endpoint = cfg.endpoint ?? '';
+        const model = cfg.model ?? '';
+        const apiKeyEnv = cfg.apiKeyEnv ?? '';
+        const dimensions = this.embedder.dimensions;
+        const signature = `${provider}:${model || 'local'}:${dimensions}`;
+        return {
+            provider,
+            preset,
+            endpoint,
+            model,
+            apiKeyEnv,
+            dimensions,
+            isLocalEndpoint: this.isLocalEmbeddingEndpoint(provider, endpoint),
+            signature,
+        };
+    }
+    setEmbeddingSettings(next) {
+        const current = this.getEmbeddingSettings();
+        const preset = next.preset === 'local' ||
+            next.preset === 'ollama-bge-m3' ||
+            next.preset === 'ollama-nomic' ||
+            next.preset === 'openai-compatible'
+            ? next.preset
+            : next.provider === 'local-hash'
+                ? 'local'
+                : next.provider === 'openai-compatible'
+                    ? 'openai-compatible'
+                    : current.preset;
+        let provider = preset === 'local' ? 'local-hash' : 'openai-compatible';
+        if (next.provider === 'local-hash' || next.provider === 'openai-compatible') {
+            provider = next.provider;
+        }
+        let endpoint = typeof next.endpoint === 'string' ? next.endpoint.trim() : current.endpoint;
+        let model = typeof next.model === 'string' ? next.model.trim() : current.model;
+        const apiKeyEnv = typeof next.apiKeyEnv === 'string' ? next.apiKeyEnv.trim() : current.apiKeyEnv;
+        if (preset === 'ollama-bge-m3') {
+            if (!endpoint)
+                endpoint = 'http://127.0.0.1:11434/v1/embeddings';
+            if (!model)
+                model = 'bge-m3';
+        }
+        else if (preset === 'ollama-nomic') {
+            if (!endpoint)
+                endpoint = 'http://127.0.0.1:11434/v1/embeddings';
+            if (!model)
+                model = 'nomic-embed-text';
+        }
+        if (provider === 'openai-compatible') {
+            if (!/^https?:\/\//i.test(endpoint)) {
+                throw new Error('Endpoint must start with http:// or https://');
+            }
+            if (!model) {
+                model = 'bge-m3';
+            }
+        }
+        const defaultDim = provider === 'local-hash' ? 256 : preset === 'ollama-nomic' ? 768 : 1024;
+        const rawDim = typeof next.dimensions === 'number' && Number.isFinite(next.dimensions) ? next.dimensions : defaultDim;
+        const dimensions = Math.max(32, Math.min(4096, Math.round(rawDim)));
+        const persisted = {
+            provider,
+            preset,
+            endpoint: provider === 'openai-compatible' ? endpoint : '',
+            model: provider === 'openai-compatible' ? model : '',
+            apiKeyEnv: provider === 'openai-compatible' ? apiKeyEnv : '',
+            dimensions,
+        };
+        this.setSetting('embedding_runtime_config', persisted);
+        this.activeEmbeddingConfig = {
+            provider: persisted.provider,
+            dimensions: persisted.dimensions,
+            endpoint: persisted.endpoint || undefined,
+            model: persisted.model || undefined,
+            apiKeyEnv: persisted.apiKeyEnv || undefined,
+        };
+        this.embedder = createEmbeddingProvider(this.activeEmbeddingConfig, this.privacy);
+        this.bumpMutation();
+        return this.getEmbeddingSettings();
     }
     getSmartModel() {
         return this.cachedSmartModel ? { ...this.cachedSmartModel } : null;
@@ -399,6 +527,7 @@ export class MemoryStore {
         const personaId = input.personaId ?? 'all';
         const samePersona = (a, b) => a === b || ((a === 'all' || a === 'general') && (b === 'all' || b === 'general'));
         const topicKey = input.topicKey?.trim() ? input.topicKey.trim().toLowerCase() : null;
+        const projectKey = input.projectKey?.trim() || null;
         const sourceKind = input.sourceKind ?? (input.sourceSessionId ? 'session_summary' : 'inferred');
         // Always apply privacy guard before queueing so secrets never sit in review queue
         const titleSanitized = this.privacy.sanitize(input.title.trim(), 'redact').text;
@@ -451,9 +580,9 @@ export class MemoryStore {
         this.db
             .prepare(`INSERT INTO pending_reviews (
           id, profile, workspace_id, tier, category, scope, persona_id,
-           title, content, pitfall_trigger, pitfall_fix, tags_json, confidence, source_session_id,
-           topic_key, supersedes_id, session_only, source_kind, target_revision, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+              title, content, pitfall_trigger, pitfall_fix, tags_json, confidence, source_session_id,
+              topic_key, supersedes_id, session_only, source_kind, target_revision, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             .run(id, profile, workspaceId, tier, category, scope, personaId, titleSanitized, contentSanitized, triggerSanitized, fixSanitized, JSON.stringify(tags), confidence, input.sourceSessionId ?? null, topicKey, input.supersedesId ?? null, input.sessionOnly ? 1 : 0, sourceKind, targetRevision ?? exactTopicTarget?.revision ?? null, now);
         return {
             id,
@@ -955,6 +1084,7 @@ export class MemoryStore {
         const profile = input.profile ?? this.config.profile;
         const personaId = input.personaId?.trim() || this.cachedActivePersona || 'general';
         const topicKey = input.topicKey?.trim() ? input.topicKey.trim().toLowerCase() : null;
+        const projectKey = input.projectKey?.trim() || null;
         const sourceKind = input.sourceKind ?? 'user_confirmed';
         const confirmed = input.confirmed ?? sourceKind === 'user_confirmed';
         const lastValidatedAt = input.lastValidatedAt === undefined ? (confirmed ? now : null) : input.lastValidatedAt;
@@ -1134,7 +1264,7 @@ export class MemoryStore {
                                     : resolvedExpiresAt;
                     this.db
                         .prepare(`UPDATE memories
-               SET tier = ?, scope = ?, workspace_id = ?, importance = ?,
+       SET tier = ?, scope = ?, workspace_id = ?, importance = ?, project_key = COALESCE(?, project_key),
                    title = ?, content = ?, summary = ?, pitfall_trigger = ?, pitfall_fix = ?,
                    tags_json = ?, cjk_grams = ?,
                     confidence = ?, hit_count = hit_count + 1,
@@ -1144,7 +1274,7 @@ export class MemoryStore {
                updated_at = ?, last_accessed_at = ?, redaction_count = redaction_count + ?,
                 expires_at = ?
                WHERE id = ?`)
-                        .run(nextTier, nextScope, nextWorkspaceId, nextImportance, richerTitle, richerContent, richerSummary, richerTrigger, richerFix, JSON.stringify(mergedTags), richerGrams, newConf, confirmed ? 1 : 0, sourceKind, confirmed ? 1 : 0, confirmed ? 1 : 0, lastValidatedAt, now, now, totalRedactions, nextExpiresAt, mergeTarget.id);
+                        .run(nextTier, nextScope, nextWorkspaceId, nextImportance, projectKey, richerTitle, richerContent, richerSummary, richerTrigger, richerFix, JSON.stringify(mergedTags), richerGrams, newConf, confirmed ? 1 : 0, sourceKind, confirmed ? 1 : 0, confirmed ? 1 : 0, lastValidatedAt, now, now, totalRedactions, nextExpiresAt, mergeTarget.id);
                     this.indexFts({
                         id: mergeTarget.id,
                         title: richerTitle,
@@ -1193,9 +1323,9 @@ export class MemoryStore {
              confidence, importance, hit_count, revision, status,
              supersedes_id, superseded_by, change_reason, source_session_id, session_only, paused,
               redaction_count, created_at, updated_at, last_accessed_at, trashed_at, expires_at,
-              source_kind, confirmed, last_validated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`)
-                .run(newId, tier, category, scope, workspaceId, profile, personaId, topicKey, titleSan.text, contentSan.text, summarySan.text, pitfallTriggerSan?.text ?? null, pitfallFixSan?.text ?? null, JSON.stringify(cleanTags), cjkGrams, fingerprint, embeddingBlob, confidence, importance, nextRevision, supersedesId, changeReason, input.sourceSessionId ?? null, input.sessionOnly ? 1 : 0, input.paused ? 1 : 0, totalRedactions, now, now, now, resolvedExpiresAt, sourceKind, confirmed ? 1 : 0, lastValidatedAt);
+              source_kind, confirmed, last_validated_at, project_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`)
+                .run(newId, tier, category, scope, workspaceId, profile, personaId, topicKey, titleSan.text, contentSan.text, summarySan.text, pitfallTriggerSan?.text ?? null, pitfallFixSan?.text ?? null, JSON.stringify(cleanTags), cjkGrams, fingerprint, embeddingBlob, confidence, importance, nextRevision, supersedesId, changeReason, input.sourceSessionId ?? null, input.sessionOnly ? 1 : 0, input.paused ? 1 : 0, totalRedactions, now, now, now, resolvedExpiresAt, sourceKind, confirmed ? 1 : 0, lastValidatedAt, projectKey);
             // Auto-link with up to 3 recent active memories in the same session or sharing a visible tag
             this.autoLinkNewMemory(newId, profile, personaId, input.sourceSessionId ?? null, cleanTags, now);
             this.indexFts({
@@ -1634,7 +1764,8 @@ export class MemoryStore {
                 continue;
             if (rec.expiresAt != null && rec.expiresAt <= now)
                 continue;
-            if (options?.workspaceId && rec.scope === 'workspace' && rec.workspaceId !== options.workspaceId)
+            const sharedProjectMatch = Boolean(options?.projectKey && rec.projectKey === options.projectKey && !rec.sessionOnly && rec.category !== 'todo');
+            if (options?.workspaceId && rec.scope === 'workspace' && rec.workspaceId !== options.workspaceId && !sharedProjectMatch)
                 continue;
             if (options?.personaId && options.personaId !== 'all' && rec.personaId !== 'all' && rec.personaId !== options.personaId)
                 continue;
@@ -1689,13 +1820,25 @@ export class MemoryStore {
         else if (filter?.scope === 'workspace') {
             where.push("scope = 'workspace'");
             if (filter.workspaceId) {
-                where.push('workspace_id = ?');
-                params.push(filter.workspaceId);
+                if (filter.projectKey) {
+                    where.push("(workspace_id = ? OR (project_key = ? AND COALESCE(session_only, 0) = 0 AND category != 'todo'))");
+                    params.push(filter.workspaceId, filter.projectKey);
+                }
+                else {
+                    where.push('workspace_id = ?');
+                    params.push(filter.workspaceId);
+                }
             }
         }
         else if (filter?.workspaceId) {
-            where.push("(scope = 'global' OR workspace_id = ?)");
-            params.push(filter.workspaceId);
+            if (filter.projectKey) {
+                where.push("(scope = 'global' OR workspace_id = ? OR (scope = 'workspace' AND project_key = ? AND COALESCE(session_only, 0) = 0 AND category != 'todo'))");
+                params.push(filter.workspaceId, filter.projectKey);
+            }
+            else {
+                where.push("(scope = 'global' OR workspace_id = ?)");
+                params.push(filter.workspaceId);
+            }
         }
         params.push(limit);
         const rows = this.db
@@ -2140,7 +2283,7 @@ export class MemoryStore {
     async reindexEmbeddingsIfNeeded(batchSize = 80) {
         if (this.closed)
             return { reindexed: 0, skipped: 0 };
-        const sig = `${this.config.embedding.provider}:${this.config.embedding.model ?? 'local'}:${this.embedder.dimensions}`;
+        const sig = `${this.activeEmbeddingConfig.provider}:${this.activeEmbeddingConfig.model ?? 'local'}:${this.embedder.dimensions}`;
         const expectedBytes = this.embedder.dimensions * 4;
         const prevSig = this.getSetting('embedding_signature');
         const rows = prevSig && prevSig !== sig

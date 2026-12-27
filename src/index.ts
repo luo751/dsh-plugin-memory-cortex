@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
-import { Config, computeWorkspaceId, resolveConfig, type PartialConfig } from './config.js'
+import { Config, computeProjectMemoryKey, computeWorkspaceId, resolveConfig, type PartialConfig } from './config.js'
 import { AsyncDistiller } from './distiller.js'
-import { createEmbeddingProvider } from './embedding.js'
+import { createEmbeddingProvider, OpenAICompatibleEmbedder } from './embedding.js'
 import { collectBroadIntentMemories, detectBroadIntent, PromptInjector } from './injector.js'
 import { IntelligenceEngine } from './intelligence.js'
 import { PrivacyGuard } from './privacy.js'
@@ -37,6 +37,8 @@ import type {
   PendingMemoryReview,
   PrivacyShieldState,
   RuleConflict,
+  RuntimeEmbeddingSettings,
+  RuntimeEmbeddingStatus,
   SearchOptions,
   SearchResult,
   StoreStats,
@@ -51,7 +53,7 @@ import { MemoryWebUiServer } from './webui.js'
 
 export const name = 'memory-cortex'
 export { Config } from './config.js'
-export { computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js'
+export { computeProjectMemoryKey, computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js'
 export { PrivacyGuard, PrivacyInterceptError, shannonEntropy } from './privacy.js'
 export {
   buildCjkGramFtsQuery,
@@ -345,6 +347,7 @@ export class MemoryCortexService implements MemoryCortexApi {
   readonly intelligence: IntelligenceEngine
   readonly distiller: AsyncDistiller
   readonly workspaceId: string
+  readonly projectMemoryKey: string
   readonly profile: string
   private readonly llmAdapter?: DistillLlmAdapter
   private _disposed = false
@@ -363,6 +366,7 @@ export class MemoryCortexService implements MemoryCortexApi {
     this.profile = config.profile
     this.llmAdapter = llmAdapter
     const initialDir = config.workspaceRoot ?? process.cwd()
+    this.projectMemoryKey = computeProjectMemoryKey(initialDir)
     const isInternal =
       initialDir.replace(/\\/g, '/').toLowerCase().includes('/.dsh/profiles/') ||
       (Boolean(process.env['DSH_HOME']?.trim()) &&
@@ -438,12 +442,58 @@ export class MemoryCortexService implements MemoryCortexApi {
     return this.registerWorkspace(cwd)
   }
 
+  resolveProjectMemoryKey(cwd?: string): string {
+    return cwd && cwd.trim() ? computeProjectMemoryKey(cwd) : this.projectMemoryKey
+  }
+
   listWorkspaces(): WorkspaceFolderInfo[] {
     return this.store.listWorkspaces()
   }
 
   mergeWorkspace(fromWorkspaceId: string, toWorkspaceId: string): { movedMemories: number; movedSessions: number } {
     return this.store.mergeWorkspace(fromWorkspaceId, toWorkspaceId)
+  }
+
+  getEmbeddingSettings(): RuntimeEmbeddingStatus {
+    return this.store.getEmbeddingSettings()
+  }
+
+  updateEmbeddingSettings(next: Partial<RuntimeEmbeddingSettings>): RuntimeEmbeddingStatus {
+    return this.store.setEmbeddingSettings(next)
+  }
+
+  async detectEmbeddingDimensions(probe: {
+    endpoint: string
+    model?: string
+    apiKeyEnv?: string
+  }): Promise<{ ok: boolean; dimensions?: number; error?: string }> {
+    const endpoint = typeof probe.endpoint === 'string' ? probe.endpoint.trim() : ''
+    if (!/^https?:\/\//i.test(endpoint)) {
+      return { ok: false, error: 'Endpoint must start with http:// or https://' }
+    }
+    const model = probe.model?.trim() || 'bge-m3'
+    const apiKeyEnv = probe.apiKeyEnv?.trim() || undefined
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 5000)
+    timer.unref?.()
+    try {
+      const temp = new OpenAICompatibleEmbedder(
+        {
+          provider: 'openai-compatible',
+          endpoint,
+          model,
+          apiKeyEnv,
+          dimensions: 256,
+        },
+        this.privacy,
+      )
+      const vec = await temp.embedStrict('dimension probe', controller.signal)
+      return { ok: true, dimensions: vec.length }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   async reindexEmbeddings(): Promise<{ reindexed: number; skipped: number }> {
@@ -780,9 +830,18 @@ export class MemoryCortexService implements MemoryCortexApi {
   }
 
   async save(input: UpsertMemoryInput): Promise<UpsertMemoryResult> {
+    const resolvedProjectKey =
+      input.scope === 'global' || input.sessionOnly || input.category === 'todo'
+        ? null
+        : input.projectKey !== undefined
+          ? input.projectKey
+          : !input.workspaceId || input.workspaceId === this.workspaceId
+            ? this.projectMemoryKey
+            : null
     const res = await this.store.upsertMemory({
       ...input,
       workspaceId: input.scope === 'global' ? 'global' : (input.workspaceId ?? this.workspaceId),
+      projectKey: resolvedProjectKey,
       profile: input.profile ?? this.profile,
     })
     if (!input.skipConflictCheck && !input.supersedesId && res.outcome === 'created') {
@@ -883,9 +942,16 @@ export class MemoryCortexService implements MemoryCortexApi {
   }
 
   async search(options: SearchOptions): Promise<SearchResult[]> {
+    const resolvedProjectKey =
+      options.projectKey !== undefined
+        ? options.projectKey
+        : options.workspaceId && options.workspaceId !== this.workspaceId
+          ? null
+          : this.projectMemoryKey
     return this.store.search({
       ...options,
       workspaceId: options.workspaceId ?? this.workspaceId,
+      projectKey: resolvedProjectKey,
       profile: options.profile ?? this.profile,
     })
   }
@@ -941,6 +1007,7 @@ export class MemoryCortexService implements MemoryCortexApi {
       supersedesId: existing.id,
       changeReason: params.reason,
       sourceSessionId: params.newSourceSessionId !== undefined ? params.newSourceSessionId : existing.sourceSessionId,
+      projectKey: existing.projectKey,
       sourceKind: resolvedSourceKind,
       confirmed: resolvedConfirmed,
       lastValidatedAt: resolvedConfirmed ? Date.now() : null,
@@ -1118,22 +1185,38 @@ export class MemoryCortexService implements MemoryCortexApi {
     return this.store.importJson(jsonText)
   }
 
-  renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string): string {
-    return this.injector.renderPinnedSection(workspaceId ?? this.workspaceId, personaId, sessionId)
+  renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null): string {
+    const targetWs = workspaceId ?? this.workspaceId
+    const resolvedProjectKey =
+      projectKey !== undefined ? projectKey : targetWs === this.workspaceId ? this.projectMemoryKey : null
+    return this.injector.renderPinnedSection(targetWs, personaId, sessionId, resolvedProjectKey)
   }
 
-  renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string): string {
-    return this.injector.renderWorkingContext(workspaceId ?? this.workspaceId, undefined, personaId, sessionId)
+  renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null): string {
+    const targetWs = workspaceId ?? this.workspaceId
+    const resolvedProjectKey =
+      projectKey !== undefined ? projectKey : targetWs === this.workspaceId ? this.projectMemoryKey : null
+    return this.injector.renderWorkingContext(targetWs, undefined, personaId, sessionId, resolvedProjectKey)
   }
 
   async buildRecallReminder(params: {
     sessionId: string
     workspaceId: string
+    projectKey?: string | null
     query: string
     turn?: number
     personaId?: string
   }): Promise<{ text: string | null; injectedIds: string[]; estimatedTokens: number }> {
-    return this.injector.buildRecallReminder(params)
+    const resolvedProjectKey =
+      params.projectKey !== undefined
+        ? params.projectKey
+        : params.workspaceId === this.workspaceId
+          ? this.projectMemoryKey
+          : null
+    return this.injector.buildRecallReminder({
+      ...params,
+      projectKey: resolvedProjectKey,
+    })
   }
 
   async dispose(): Promise<void> {
@@ -1308,7 +1391,12 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
             try {
               const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd
               const sessionId = asmCtx.session?.id ?? asmCtx.agent?.session?.id
-              return service.renderPinnedSection(service.resolveWorkspaceId(cwd), undefined, sessionId)
+              return service.renderPinnedSection(
+                service.resolveWorkspaceId(cwd),
+                undefined,
+                sessionId,
+                service.resolveProjectMemoryKey(cwd),
+              )
             } catch {
               return ''
             }
@@ -1324,7 +1412,12 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
             try {
               const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd
               const sessionId = asmCtx.session?.id ?? asmCtx.agent?.session?.id
-              return service.renderWorkingContext(service.resolveWorkspaceId(cwd), undefined, sessionId)
+              return service.renderWorkingContext(
+                service.resolveWorkspaceId(cwd),
+                undefined,
+                sessionId,
+                service.resolveProjectMemoryKey(cwd),
+              )
             } catch {
               return ''
             }
@@ -1583,6 +1676,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
       const recall = await service.buildRecallReminder({
         sessionId,
         workspaceId,
+        projectKey: service.resolveProjectMemoryKey(payload.agent?.session?.cwd),
         query: queryText,
         turn: payload.turn,
       })
@@ -1646,6 +1740,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
           profile: service.profile,
           userText: info.userText,
           assistantText: info.assistantText,
+          forcePersistence: true,
         })
         service.logActivity({
           kind: 'saved',
@@ -1688,7 +1783,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
   ctx.on('memory-cortex/turn-complete', (payload) => {
     try {
       if (service.disposed || !config.distill.enabled || !service.getMasterEnabled()) return
-      service.enqueueDistill(payload)
+       service.enqueueDistill({ ...payload, deferPersistence: true })
     } catch {
       // Never throw
     }

@@ -13,6 +13,7 @@ export async function executeHybridSearch(ctx, options) {
         return [];
     const profile = options.profile ?? ctx.config.profile;
     const workspaceId = options.workspaceId ?? 'global';
+    const projectKey = options.projectKey ?? null;
     const scopeFilter = options.scope ?? 'all';
     const limit = Math.max(1, Math.min(50, options.limit ?? 10));
     const now = options.now ?? Date.now();
@@ -82,9 +83,9 @@ export async function executeHybridSearch(ctx, options) {
     const statusClause = includeHistory ? "status != 'trashed'" : "status = 'active'";
     const semanticPool = ctx.db
         .prepare(`SELECT * FROM memories
-       WHERE profile = ? AND ${statusClause} AND (scope = 'global' OR workspace_id = ?)
+       WHERE profile = ? AND ${statusClause} AND (scope = 'global' OR workspace_id = ? OR (? IS NOT NULL AND project_key = ? AND COALESCE(session_only, 0) = 0 AND category != 'todo'))
        ORDER BY updated_at DESC LIMIT ?`)
-        .all(profile, workspaceId, semanticLimit);
+        .all(profile, workspaceId, projectKey, projectKey, semanticLimit);
     for (const row of semanticPool) {
         if (!rowsById.has(row.id))
             rowsById.set(row.id, row);
@@ -104,7 +105,8 @@ export async function executeHybridSearch(ctx, options) {
         if (!options.includeExpired && row.status === 'active' && row.expires_at != null && Number(row.expires_at) <= now) {
             continue;
         }
-        if (row.scope === 'workspace' && row.workspace_id !== workspaceId)
+        const sharedProjectMatch = Boolean(projectKey && row.project_key === projectKey && !Boolean(row.session_only) && row.category !== 'todo');
+        if (row.scope === 'workspace' && row.workspace_id !== workspaceId && !sharedProjectMatch)
             continue;
         if (scopeFilter === 'global' && row.scope !== 'global')
             continue;

@@ -10,6 +10,7 @@ import type {
   MemoryRecord,
   MemoryScope,
   MemoryTier,
+  UpsertMemoryInput,
   PersonaMode,
   UiLanguage,
 } from './types.js'
@@ -824,7 +825,14 @@ export class MemoryWebUiServer {
       }
 
       if (method === 'GET' && pathname === '/api/memory-audit') {
-        const items = this.service.listMemoryAudit({ limit: 100 }).map(item => ({
+        const requestedSource = parsedUrl.searchParams.get('source')
+        const requestedConfirmed = parsedUrl.searchParams.get('confirmed')
+        const items = this.service.listMemoryAudit({ limit: 100 }).filter(item => {
+          if (requestedSource && item.sourceKind !== requestedSource) return false
+          if (requestedConfirmed === '1' && !item.confirmed) return false
+          if (requestedConfirmed === '0' && item.confirmed) return false
+          return true
+        }).map(item => ({
           ...item,
           provenanceLabel: item.confirmed
             ? lang === 'en' ? 'Confirmed' : '已确认'
@@ -833,6 +841,115 @@ export class MemoryWebUiServer {
               : lang === 'en' ? 'Unconfirmed' : '未确认',
         }))
         sendJson(res, 200, { items })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/api/historical-references') {
+        const refs = this.service.listHistoricalReferences({
+          workspaceId: this.resolveFolderKey(parsedUrl.searchParams.get('folder')),
+          excludeSessionId: parsedUrl.searchParams.get('session') ?? null,
+          limit: 10,
+          maxAgeDays: 14,
+        })
+        sendJson(res, 200, { items: refs })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/historical-references/save') {
+        const body = await readJsonBody(req)
+        const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'].trim() : ''
+        const workspaceId = typeof body['workspaceId'] === 'string' ? body['workspaceId'].trim() : ''
+        const expectedSummary = typeof body['expectedSummary'] === 'string' ? body['expectedSummary'] : ''
+        const memory = body['memory'] && typeof body['memory'] === 'object' ? body['memory'] as Record<string, unknown> : null
+        if (!sessionId || !workspaceId || !expectedSummary || !memory || typeof memory['title'] !== 'string' || typeof memory['content'] !== 'string') {
+          sendJson(res, 400, { message: lang === 'en' ? 'Invalid history reference.' : '历史引用参数无效。' })
+          return
+        }
+        const saved = await this.service.saveFromHistoryReference({
+          sessionId,
+          workspaceId,
+          expectedSummary,
+          memory: {
+            title: memory['title'],
+            content: memory['content'],
+            summary: typeof memory['summary'] === 'string' ? memory['summary'] : undefined,
+            tier: memory['tier'] === 'L0' || memory['tier'] === 'L1' || memory['tier'] === 'L2' ? memory['tier'] : 'L2',
+            category: typeof memory['category'] === 'string' ? memory['category'] as UpsertMemoryInput['category'] : 'experience',
+            scope: memory['scope'] === 'global' ? 'global' : 'workspace',
+            workspaceId,
+            tags: Array.isArray(memory['tags']) ? memory['tags'].filter((x): x is string => typeof x === 'string') : [],
+          },
+        })
+        sendJson(res, 201, { id: saved.record.id, item: saved.record })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/api/embedding') {
+        const settings = this.service.getEmbeddingSettings()
+        sendJson(res, 200, {
+          settings,
+          isLocalEndpoint: settings.isLocalEndpoint,
+          privacyMode: this.service.getPrivacyState().mode,
+        })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/embedding') {
+        const body = await readJsonBody(req)
+        try {
+          const settings = this.service.updateEmbeddingSettings({
+            provider:
+              body['provider'] === 'local-hash' || body['provider'] === 'openai-compatible'
+                ? body['provider']
+                : undefined,
+            preset:
+              body['preset'] === 'local' ||
+              body['preset'] === 'ollama-bge-m3' ||
+              body['preset'] === 'ollama-nomic' ||
+              body['preset'] === 'openai-compatible'
+                ? body['preset']
+                : undefined,
+            endpoint: typeof body['endpoint'] === 'string' ? body['endpoint'] : undefined,
+            model: typeof body['model'] === 'string' ? body['model'] : undefined,
+            apiKeyEnv: typeof body['apiKeyEnv'] === 'string' ? body['apiKeyEnv'] : undefined,
+            dimensions: typeof body['dimensions'] === 'number' ? body['dimensions'] : undefined,
+          })
+          const reindex = body['reindex'] ? await this.service.reindexEmbeddings() : null
+          sendJson(res, 200, {
+            settings,
+            isLocalEndpoint: settings.isLocalEndpoint,
+            privacyMode: this.service.getPrivacyState().mode,
+            reindex,
+          })
+        } catch (err) {
+          sendJson(res, 400, { message: err instanceof Error ? err.message : String(err) })
+        }
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/embedding/detect') {
+        const body = await readJsonBody(req)
+        const endpoint = typeof body['endpoint'] === 'string' ? body['endpoint'].trim() : ''
+        const model = typeof body['model'] === 'string' ? body['model'].trim() : undefined
+        const apiKeyEnv = typeof body['apiKeyEnv'] === 'string' ? body['apiKeyEnv'].trim() : undefined
+        const result = await this.service.detectEmbeddingDimensions({ endpoint, model, apiKeyEnv })
+        sendJson(res, 200, {
+          ok: result.ok,
+          dimensions: result.dimensions,
+          message: result.ok
+            ? lang === 'en'
+              ? `Detected vector size: ${result.dimensions}`
+              : `已检测到输出尺寸：${result.dimensions}`
+            : lang === 'en'
+              ? `Detection failed: ${result.error ?? 'unreachable'}`
+              : `检测失败：${result.error ?? '无法连接服务'}`,
+        })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/embedding/reindex') {
+        const report = await this.service.reindexEmbeddings()
+        sendJson(res, 200, report)
         return
       }
 
@@ -1358,7 +1475,7 @@ export class MemoryWebUiServer {
         return
       }
 
-      const memMatch = pathname.match(/^\/api\/memories\/([^/]+)(?:\/(pin|pause|history|rollback|restore))?$/)
+      const memMatch = pathname.match(/^\/api\/memories\/([^/]+)(?:\/(pin|pause|history|rollback|restore|confirm))?$/)
       if (memMatch) {
         const id = decodeURIComponent(memMatch[1]!)
         const action = memMatch[2]
@@ -1447,7 +1564,7 @@ export class MemoryWebUiServer {
           return
         }
 
-        if (method === 'POST' && action === 'pause') {
+      if (method === 'POST' && action === 'pause') {
           const body = await readJsonBody(req)
           const paused = Boolean(body['paused'])
           const updated = this.service.setMemoryPaused(id, paused)
@@ -1551,6 +1668,21 @@ export class MemoryWebUiServer {
           sendJson(res, 200, {
             item: this.toFriendlyCard(restored, folderNames, personas, Date.now(), lang, undefined, undefined, this.service.getActivePersona()),
           })
+          return
+        }
+
+        if (method === 'POST' && action === 'confirm') {
+          const existing = this.service.getById(id)
+          if (!existing) { sendJson(res, 404, { message: lang === 'en' ? 'Memory not found.' : '找不到这条记忆。' }); return }
+          const confirmed = await this.service.correct({
+            targetId: id, newTitle: existing.title, newContent: existing.content, newSummary: existing.summary,
+            newTier: existing.tier, newScope: existing.scope, newPersonaId: existing.personaId,
+            newSessionOnly: existing.sessionOnly, newSourceSessionId: existing.sourceSessionId,
+            newPitfallTrigger: existing.pitfallTrigger, newPitfallFix: existing.pitfallFix,
+            tags: [...existing.tags], reason: 'Confirmed from visual memory panel',
+            sourceKind: 'user_confirmed', confirmed: true,
+          })
+          sendJson(res, 200, { item: confirmed.record })
           return
         }
       }

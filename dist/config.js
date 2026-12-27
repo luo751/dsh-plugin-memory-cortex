@@ -2,6 +2,7 @@ import Schema from '@deepseek-ai/schemastery';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
 export const Config = Schema.object({
     dbPath: Schema.string().description('SQLite database path or :memory:'),
     profile: Schema.string().default('default').description('Memory profile isolation namespace'),
@@ -127,6 +128,28 @@ export function computeWorkspaceId(cwd) {
     const normalized = resolve(target).replace(/\\/g, '/').toLowerCase();
     const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 12);
     return `ws_${digest}`;
+}
+/** Stable repository key shared by linked Git worktrees; falls back to the canonical directory. */
+export function computeProjectMemoryKey(cwd) {
+    const target = cwd && cwd.trim() ? resolve(cwd.trim()) : process.cwd();
+    const git = (args) => {
+        try {
+            return execFileSync('git', args, { cwd: target, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1200 }).trim();
+        }
+        catch {
+            return '';
+        }
+    };
+    const remote = git(['config', '--get', 'remote.origin.url']);
+    const normalizedRemote = remote
+        .replace(/^git@([^:]+):/, 'https://$1/')
+        .replace(/^ssh:\/\//, 'https://')
+        .replace(/\.git$/i, '')
+        .replace(/\/+$/, '')
+        .toLowerCase();
+    const commonDir = git(['rev-parse', '--git-common-dir']);
+    const identity = normalizedRemote || (commonDir ? resolve(target, commonDir).replace(/\\/g, '/').toLowerCase() : resolve(target).replace(/\\/g, '/').toLowerCase());
+    return `project_${createHash('sha256').update(identity).digest('hex').slice(0, 16)}`;
 }
 /** Validate and resolve partial user config into a complete Config object using Schemastery. */
 export function resolveConfig(raw) {

@@ -6,6 +6,7 @@ export interface RawMemoryRow {
     category: MemoryCategory;
     scope: MemoryScope;
     workspace_id: string;
+    project_key?: string | null;
     profile: string;
     persona_id: string | null;
     topic_key: string | null;

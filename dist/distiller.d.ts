@@ -25,6 +25,7 @@ export declare class AsyncDistiller {
     private readonly privacy?;
     private readonly activeTasks;
     private disposed;
+    private readonly deferredTurns;
     constructor(config: DistillConfig, store: MemoryStore, llmAdapter?: DistillLlmAdapter, intelligence?: IntelligenceEngine, privacy?: PrivacyGuard);
     get pendingCount(): number;
     markDisposed(): void;

@@ -1,7 +1,7 @@
 import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
 import type { PrivacyGuard } from './privacy.js';
-import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, LlmUsagePurpose, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo, HistoricalReference, MemoryAuditEntry } from './types.js';
+import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, LlmUsagePurpose, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, RuntimeEmbeddingSettings, RuntimeEmbeddingStatus, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo, HistoricalReference, MemoryAuditEntry } from './types.js';
 /**
  * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
  */
@@ -10,7 +10,8 @@ export declare class MemoryStore {
     private readonly db;
     private readonly config;
     private readonly privacy;
-    private readonly embedder;
+    private embedder;
+    private activeEmbeddingConfig;
     private closed;
     private cachedEngineMode;
     private cachedActivePersona;
@@ -50,6 +51,10 @@ export declare class MemoryStore {
     /** Idempotently migrate legacy v1 databases without data loss. */
     private migrateSchema;
     private loadCachedSettings;
+    private inferEmbeddingPreset;
+    private isLocalEmbeddingEndpoint;
+    getEmbeddingSettings(): RuntimeEmbeddingStatus;
+    setEmbeddingSettings(next: Partial<RuntimeEmbeddingSettings>): RuntimeEmbeddingStatus;
     getSmartModel(): {
         provider: string;
         model: string;
@@ -181,6 +186,7 @@ export declare class MemoryStore {
     /** Retrieve strongly associated memories linked via co-occurrence, same session, or shared tags. */
     getRelatedMemories(memoryId: string, options?: {
         workspaceId?: string;
+        projectKey?: string | null;
         personaId?: string;
         sessionId?: string | null;
         limit?: number;
@@ -188,6 +194,7 @@ export declare class MemoryStore {
     }): MemoryRecord[];
     list(filter?: {
         workspaceId?: string;
+        projectKey?: string | null;
         profile?: string;
         personaId?: string;
         tier?: MemoryTier;

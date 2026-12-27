@@ -285,6 +285,62 @@ ${WEBUI_STYLES}
       </section>
 
       <section class="settings-section">
+        <h3 class="settings-section-title" id="settingsSemanticTitle">${t['settingsSemanticTitle']}</h3>
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="embeddingPresetLabel">${t['embeddingPresetLabel']}</div>
+              <div class="setting-desc" id="embeddingPresetDesc">${t['embeddingPresetDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <span id="embeddingStatusBadge" class="setting-meta-text">${t['embeddingStatusLocal']}</span>
+              <select id="embeddingPresetSelect" class="folder-select" style="height:28px;max-width:210px;">
+                <option value="local" id="embeddingOptLocal">${t['embeddingPresetLocal']}</option>
+                <option value="ollama-bge-m3" id="embeddingOptOllamaBge">${t['embeddingPresetOllamaBge']}</option>
+                <option value="ollama-nomic" id="embeddingOptOllamaNomic">${t['embeddingPresetOllamaNomic']}</option>
+                <option value="openai-compatible" id="embeddingOptOpenAi">${t['embeddingPresetOpenAi']}</option>
+              </select>
+            </div>
+          </div>
+          <div id="embeddingExternalFields" style="display:none;padding:12px 16px;border-top:1px solid var(--border);gap:10px;flex-direction:column;">
+            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;">
+              <div>
+                <label class="form-label" id="embeddingEndpointLabel" style="font-size:12px;margin-bottom:4px;display:block;">${t['embeddingEndpointLabel']}</label>
+                <input id="embeddingEndpointInput" class="form-input" type="text" placeholder="${t['embeddingEndpointPlaceholder']}" style="height:30px;font-size:12.5px;" />
+              </div>
+              <div>
+                <label class="form-label" id="embeddingModelLabel" style="font-size:12px;margin-bottom:4px;display:block;">${t['embeddingModelLabel']}</label>
+                <input id="embeddingModelInput" class="form-input" type="text" placeholder="bge-m3" style="height:30px;font-size:12.5px;" />
+              </div>
+            </div>
+            <div style="display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:10px;align-items:end;">
+              <div>
+                <label class="form-label" id="embeddingApiKeyEnvLabel" style="font-size:12px;margin-bottom:4px;display:block;">${t['embeddingApiKeyEnvLabel']}</label>
+                <input id="embeddingApiKeyEnvInput" class="form-input" type="text" placeholder="${t['embeddingKeyEnvPlaceholder']}" style="height:30px;font-size:12.5px;" />
+              </div>
+              <div>
+                <label class="form-label" id="embeddingDimLabel" style="font-size:12px;margin-bottom:4px;display:block;">${t['embeddingDimLabel']}</label>
+                <div style="display:flex;gap:6px;">
+                  <input id="embeddingDimInput" class="form-input" type="number" min="32" max="4096" value="1024" style="height:30px;font-size:12.5px;width:82px;" />
+                  <button type="button" id="embeddingDetectBtn" class="btn btn-sm" style="height:30px;white-space:nowrap;">${t['embeddingDetectBtn']}</button>
+                </div>
+              </div>
+            </div>
+            <div id="embeddingPrivacyHint" style="font-size:12px;color:var(--text-muted);">${t['embeddingPrivacyRedact']}</div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-desc" id="embeddingCurrentMeta" style="margin:0;"></div>
+            </div>
+            <div class="setting-control">
+              <button type="button" id="embeddingReindexBtn" class="btn btn-sm">${t['embeddingReindexBtn']}</button>
+              <button type="button" id="embeddingSaveBtn" class="btn btn-primary btn-sm">${t['embeddingSaveBtn']}</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section">
         <h3 class="settings-section-title" id="settingsDataTitle">${t['settingsDataTitle']}</h3>
         <div class="settings-card">
           <div class="setting-row">

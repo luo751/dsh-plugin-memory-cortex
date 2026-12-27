@@ -117,6 +117,9 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
         'backupSettingTitle','backupSettingDesc',
         'mergeWsSettingTitle','mergeWsSettingDesc',
         'activitySettingTitle','activitySettingDesc',
+        'settingsSemanticTitle','embeddingPresetLabel','embeddingPresetDesc',
+        'embeddingEndpointLabel','embeddingModelLabel','embeddingApiKeyEnvLabel','embeddingDimLabel',
+        'embeddingDetectBtn','embeddingSaveBtn','embeddingReindexBtn',
         'tabPermanent','tabProject','tabExperience','tabPitfalls','tabTrash',
         'fieldGroupLabel','choicePermanent','choicePermanentSub','choiceProject','choiceProjectSub',
         'choiceExperience','choiceExperienceSub','choicePitfall','choicePitfallSub',
@@ -156,6 +159,13 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
       $('reviewOpenBtn').textContent = tr('reviewBannerAction');
       $('reviewApproveAllBtn').textContent = tr('reviewApproveAll');
       $('closeReviewBtn').textContent = tr('closeBtn');
+      const optLocal = $('embeddingOptLocal'); if (optLocal) optLocal.textContent = tr('embeddingPresetLocal');
+      const optBge = $('embeddingOptOllamaBge'); if (optBge) optBge.textContent = tr('embeddingPresetOllamaBge');
+      const optNomic = $('embeddingOptOllamaNomic'); if (optNomic) optNomic.textContent = tr('embeddingPresetOllamaNomic');
+      const optOpenAi = $('embeddingOptOpenAi'); if (optOpenAi) optOpenAi.textContent = tr('embeddingPresetOpenAi');
+      const epInput = $('embeddingEndpointInput'); if (epInput) epInput.placeholder = tr('embeddingEndpointPlaceholder');
+      const keyInput = $('embeddingApiKeyEnvInput'); if (keyInput) keyInput.placeholder = tr('embeddingKeyEnvPlaceholder');
+      syncEmbeddingUiVisibility();
       $('closePreviewBtn').textContent = tr('closeBtn');
       $('previewTestBtn').textContent = tr('previewTestBtn');
       $('previewQueryInput').placeholder = tr('previewTestPlaceholder');
@@ -632,6 +642,7 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
           '<button class="btn btn-ghost btn-sm" type="button" data-action="copy" data-id="' + idAttr + '">' + escapeHtml(tr('btnCopy')) + '</button>' +
           '<button class="btn btn-ghost btn-sm" type="button" data-action="pause" data-id="' + idAttr + '" data-paused="' + (item.paused ? '0' : '1') + '">' + escapeHtml(item.paused ? tr('btnResume') : tr('btnPause')) + '</button>' +
           '<button class="btn btn-ghost btn-sm" type="button" data-action="edit" data-id="' + idAttr + '">' + escapeHtml(tr('btnEdit')) + '</button>' +
+          (!item.confirmed ? '<button class="btn btn-primary btn-sm" type="button" data-action="confirm" data-id="' + idAttr + '">' + escapeHtml(state.lang === 'en' ? 'Confirm' : '确认') + '</button>' : '') +
           pinBtn +
           '<button class="btn btn-danger-ghost btn-sm" type="button" data-action="delete" data-id="' + idAttr + '">' + escapeHtml(tr('btnDelete')) + '</button>';
       }
@@ -926,7 +937,7 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
         $('reviewContent').innerHTML = '<div class="empty-state" style="padding:20px;"><p style="margin:0;">' + escapeHtml(tr('reviewEmpty')) + '</p></div>';
         return;
       }
-      $('reviewContent').innerHTML = list.map(r => (
+       $('reviewContent').innerHTML = list.map(r => (
         '<div class="review-card">' +
           '<div class="review-card-head"><strong style="font-size:13px;">' + escapeHtml(r.title) + '</strong><span class="badge">' + escapeHtml(r.groupLabel) + '</span></div>' +
           '<div style="font-size:12.5px;color:var(--text-secondary);">' + escapeHtml(r.content) + '</div>' +
@@ -935,7 +946,24 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
             '<button type="button" class="btn btn-primary btn-sm" data-action="resolve-review" data-id="' + escapeAttr(r.id) + '" data-decision="approve">' + escapeHtml(tr('reviewApprove')) + '</button>' +
           '</div>' +
         '</div>'
-      )).join('');
+       )).join('');
+       loadHistoricalReferences();
+    }
+
+    async function loadHistoricalReferences() {
+      try {
+        const data = await api('/api/historical-references?folder=' + encodeURIComponent(state.activeFolder || 'global') + (state.activeSession ? '&session=' + encodeURIComponent(state.activeSession) : ''));
+        const refs = data.items || [];
+        if (refs.length === 0) return;
+        const html = '<div class="review-section-title" style="margin-top:14px;">' + escapeHtml(state.lang === 'en' ? 'Recent history' : '近期历史摘要') + '</div>' + refs.map(r =>
+          '<div class="review-card history-reference-card">' +
+            '<div class="review-card-head"><strong style="font-size:13px;">' + escapeHtml(r.title || r.sessionId) + '</strong><span class="badge badge-muted">' + escapeHtml(state.lang === 'en' ? 'History' : '历史摘要') + '</span></div>' +
+            '<div style="font-size:12.5px;color:var(--text-secondary);">' + escapeHtml(r.summary) + '</div>' +
+            '<div class="review-card-actions"><button type="button" class="btn btn-primary btn-sm" data-action="save-history" data-session-id="' + escapeAttr(r.sessionId) + '" data-folder-key="' + escapeAttr(r['workspace' + 'Id']) + '" data-summary="' + escapeAttr(r.summary) + '" data-title="' + escapeAttr(r.title || '历史摘要') + '">' + escapeHtml(state.lang === 'en' ? 'Save as memory' : '存为记忆') + '</button></div>' +
+          '</div>'
+        ).join('');
+        $('reviewContent').insertAdjacentHTML('beforeend', html);
+      } catch {}
     }
 
     async function loadActivity() {
@@ -1092,6 +1120,10 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
           });
           showToast(res.message || (nextPaused ? tr('toastPaused') : tr('toastResumed')));
           await refreshAll();
+        } else if (action === 'confirm' && id) {
+          await api('/api/memories/' + encodeURIComponent(id) + '/confirm', { method: 'POST' });
+          showToast(state.lang === 'en' ? 'Confirmed.' : '已确认。');
+          await refreshAll();
         } else if (action === 'edit' && id) {
           openEditModal(id);
         } else if (action === 'pin' && id) {
@@ -1131,6 +1163,19 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
             body: JSON.stringify({ decision: target.dataset.decision })
           });
           showToast(res.message);
+          await refreshAll();
+          renderReviewModalContent();
+        } else if (action === 'save-history') {
+          await api('/api/historical-references/save', {
+            method: 'POST',
+            body: JSON.stringify({
+              sessionId: target.dataset.sessionId,
+              ['workspace' + 'Id']: target.dataset.folderKey,
+              expectedSummary: target.dataset.summary,
+              memory: { title: target.dataset.title, content: target.dataset.summary, scope: 'workspace', category: 'experience' }
+            })
+          });
+          showToast(state.lang === 'en' ? 'Saved as memory.' : '已存为记忆。');
           await refreshAll();
           renderReviewModalContent();
         } else if (action === 'delete-persona') {
@@ -1642,7 +1687,138 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
       });
     });
 
+    // Semantic search settings (hot-swappable runtime engine)
+    let currentEmbeddingPrivacyMode = 'redact';
+    function isLocalEndpointUrl(url) {
+      return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(url || '').trim());
+    }
+    function syncEmbeddingUiVisibility() {
+      const sel = $('embeddingPresetSelect');
+      const ext = $('embeddingExternalFields');
+      const badge = $('embeddingStatusBadge');
+      const hint = $('embeddingPrivacyHint');
+      const epInput = $('embeddingEndpointInput');
+      if (!sel || !ext) return;
+      const preset = sel.value || 'local';
+      const isExternal = preset !== 'local';
+      ext.style.display = isExternal ? 'flex' : 'none';
+      const isLocal = !isExternal || isLocalEndpointUrl(epInput ? epInput.value : '');
+      if (badge) {
+        badge.textContent = isLocal ? tr('embeddingStatusLocal') : tr('embeddingStatusRemote');
+      }
+      if (hint) {
+        hint.textContent = currentEmbeddingPrivacyMode === 'reject'
+          ? tr('embeddingPrivacyReject')
+          : tr('embeddingPrivacyRedact');
+      }
+    }
+    async function loadEmbeddingSettings() {
+      try {
+        const data = await api('/api/embedding');
+        const s = data.settings || {};
+        currentEmbeddingPrivacyMode = data.privacyMode || 'redact';
+        if ($('embeddingPresetSelect')) $('embeddingPresetSelect').value = s.preset || 'local';
+        if ($('embeddingEndpointInput')) $('embeddingEndpointInput').value = s.endpoint || '';
+        if ($('embeddingModelInput')) $('embeddingModelInput').value = s.model || '';
+        if ($('embeddingApiKeyEnvInput')) $('embeddingApiKeyEnvInput').value = s.apiKeyEnv || '';
+        if ($('embeddingDimInput')) $('embeddingDimInput').value = String(s.dimensions || 256);
+        if ($('embeddingCurrentMeta')) {
+          $('embeddingCurrentMeta').textContent = (s.model ? (s.model + ' · ') : '') + String(s.dimensions || 256);
+        }
+        syncEmbeddingUiVisibility();
+      } catch {}
+    }
+    if ($('embeddingPresetSelect')) {
+      $('embeddingPresetSelect').addEventListener('change', (e) => {
+        const preset = e.target.value;
+        if (preset === 'ollama-bge-m3') {
+          $('embeddingEndpointInput').value = 'http://127.0.0.1:11434/v1/embeddings';
+          $('embeddingModelInput').value = 'bge-m3';
+          $('embeddingDimInput').value = '1024';
+        } else if (preset === 'ollama-nomic') {
+          $('embeddingEndpointInput').value = 'http://127.0.0.1:11434/v1/embeddings';
+          $('embeddingModelInput').value = 'nomic-embed-text';
+          $('embeddingDimInput').value = '768';
+        } else if (preset === 'openai-compatible' && !$('embeddingEndpointInput').value.trim()) {
+          $('embeddingEndpointInput').value = 'http://127.0.0.1:11434/v1/embeddings';
+        }
+        syncEmbeddingUiVisibility();
+      });
+    }
+    if ($('embeddingEndpointInput')) {
+      $('embeddingEndpointInput').addEventListener('input', syncEmbeddingUiVisibility);
+    }
+    if ($('embeddingDetectBtn')) {
+      $('embeddingDetectBtn').addEventListener('click', async () => {
+        const btn = $('embeddingDetectBtn');
+        btn.disabled = true;
+        try {
+          const data = await api('/api/embedding/detect', {
+            method: 'POST',
+            body: JSON.stringify({
+              endpoint: $('embeddingEndpointInput').value.trim(),
+              model: $('embeddingModelInput').value.trim(),
+              apiKeyEnv: $('embeddingApiKeyEnvInput').value.trim()
+            })
+          });
+          if (data.ok && data.dimensions) {
+            $('embeddingDimInput').value = String(data.dimensions);
+          }
+          showToast(data.message || (data.ok ? String(data.dimensions) : tr('embeddingToastDetectFailed')));
+        } catch (err) {
+          showToast(err.message || tr('embeddingToastDetectFailed'));
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+    if ($('embeddingSaveBtn')) {
+      $('embeddingSaveBtn').addEventListener('click', async () => {
+        const btn = $('embeddingSaveBtn');
+        btn.disabled = true;
+        const preset = $('embeddingPresetSelect').value || 'local';
+        const isLocal = preset === 'local';
+        try {
+          const data = await api('/api/embedding', {
+            method: 'POST',
+            body: JSON.stringify({
+              preset,
+              provider: isLocal ? 'local-hash' : 'openai-compatible',
+              endpoint: isLocal ? '' : $('embeddingEndpointInput').value.trim(),
+              model: isLocal ? '' : $('embeddingModelInput').value.trim(),
+              apiKeyEnv: isLocal ? '' : $('embeddingApiKeyEnvInput').value.trim(),
+              dimensions: Number($('embeddingDimInput').value) || (isLocal ? 256 : 1024),
+              reindex: true
+            })
+          });
+          const r = data.reindex;
+          const suffix = r ? (' (' + r.reindexed + (r.skipped ? (' / ' + r.skipped) : '') + ')') : '';
+          showToast(tr('embeddingToastSaved') + suffix);
+          await loadEmbeddingSettings();
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+    if ($('embeddingReindexBtn')) {
+      $('embeddingReindexBtn').addEventListener('click', async () => {
+        const btn = $('embeddingReindexBtn');
+        btn.disabled = true;
+        try {
+          const r = await api('/api/embedding/reindex', { method: 'POST', body: '{}' });
+          showToast(tr('embeddingToastReindexed') + ' (' + r.reindexed + (r.skipped ? (' / ' + r.skipped) : '') + ')');
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+
     applyStaticTranslations();
-    refreshAll().catch(err => showToast(err.message));`;
+    refreshAll().catch(err => showToast(err.message));
+    loadEmbeddingSettings();`;
 }
 //# sourceMappingURL=webui-client-script.js.map

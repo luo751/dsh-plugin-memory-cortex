@@ -10,6 +10,7 @@ export declare function detectBroadIntent(query: string): BroadRecallIntent | nu
 export declare function collectBroadIntentMemories(store: MemoryStore, profile: string, params: {
     intent: BroadRecallIntent;
     workspaceId?: string;
+    projectKey?: string | null;
     personaId?: string;
     sessionId?: string | null;
     scope?: 'global' | 'workspace' | 'all';
@@ -41,11 +42,11 @@ export declare class PromptInjector {
      * Filters by active Focus Mode (`persona_id IN ('all', activePersona)`) while preserving
      * deterministic lexicographic-tie ordering so each Focus Mode stays byte-identical for KV-Cache stability.
      */
-    renderPinnedSection(workspaceId: string, personaId?: string, sessionId?: string): string;
+    renderPinnedSection(workspaceId: string, personaId?: string, sessionId?: string, projectKey?: string | null): string;
     /**
      * Render L1 Project Working Memory (decisions, pitfalls, active todos) for `ctx.systemPrompt.context`.
      */
-    renderWorkingContext(workspaceId: string, now?: number, personaId?: string, sessionId?: string): string;
+    renderWorkingContext(workspaceId: string, now?: number, personaId?: string, sessionId?: string, projectKey?: string | null): string;
     /**
      * Build bounded L2 dynamic recall `<system-reminder>` for `agent/pre-step`.
      * Applies persona isolation, proactive pitfall vaccine counting, and session-level Seen-ID cooldown.
@@ -53,6 +54,7 @@ export declare class PromptInjector {
     buildRecallReminder(params: {
         sessionId: string;
         workspaceId: string;
+        projectKey?: string | null;
         query: string;
         turn?: number;
         now?: number;

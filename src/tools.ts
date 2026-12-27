@@ -12,6 +12,11 @@ function resolveExecWorkspace(api: MemoryCortexApi, exec?: DshToolRunContext): s
   return cwd ? api.resolveWorkspaceId(cwd) : api.workspaceId
 }
 
+function resolveExecProjectKey(api: MemoryCortexApi, exec?: DshToolRunContext): string {
+  const cwd = exec?.cwd ?? exec?.agent?.session?.cwd
+  return cwd ? api.resolveProjectMemoryKey(cwd) : api.projectMemoryKey
+}
+
 function resolveExecSessionId(exec?: DshToolRunContext): string | null {
   return exec?.sessionId ?? exec?.agent?.session?.id ?? exec?.agent?.id ?? null
 }
@@ -22,13 +27,17 @@ function canAccessMemory(
   workspaceId: string,
   sessionId: string | null,
   includeTrashed = false,
+  projectKey?: string | null,
 ): boolean {
   const record = api.getById(id)
   // Missing IDs may be stale references; callers can safely create a fresh item in the current workspace.
   if (!record) return true
   if (!includeTrashed && record.status === 'trashed') return false
   if (record.profile !== api.profile) return false
-  if (record.scope === 'workspace' && record.workspaceId !== workspaceId) return false
+  const sharedProjectMatch = Boolean(
+    projectKey && record.projectKey === projectKey && !record.sessionOnly && record.category !== 'todo',
+  )
+  if (record.scope === 'workspace' && record.workspaceId !== workspaceId && !sharedProjectMatch) return false
   if (record.sessionOnly && record.sourceSessionId !== sessionId) return false
   const session = sessionId ? api.getSessionSettings(sessionId) : null
   if (session?.memoryPaused) return false
@@ -148,6 +157,7 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
         category: args.category,
         scope: args.scope,
         workspaceId: resolveExecWorkspace(api, exec),
+        projectKey: args.scope !== 'global' && args.category !== 'todo' ? resolveExecProjectKey(api, exec) : null,
         personaId: activeConfig,
         topicKey: args.topicKey ?? null,
         tags: args.tags,
@@ -276,6 +286,7 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
       }
       const activeConfig = sessionSettings?.personaOverride ?? api.getActivePersona()
       const workspaceId = resolveExecWorkspace(api, exec)
+      const projectKey = resolveExecProjectKey(api, exec)
 
       // Progressive disclosure detail fetch by IDs
       if (args && Array.isArray(args.ids) && args.ids.length > 0) {
@@ -283,7 +294,10 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
         const records = api.getByIds(args.ids).filter(r => {
           if (r.status !== 'active' || r.paused) return false
           if (r.expiresAt != null && r.expiresAt <= now) return false
-          if (r.scope === 'workspace' && r.workspaceId !== workspaceId) return false
+          const sharedProjectMatch = Boolean(
+            projectKey && r.projectKey === projectKey && !r.sessionOnly && r.category !== 'todo',
+          )
+          if (r.scope === 'workspace' && r.workspaceId !== workspaceId && !sharedProjectMatch) return false
           if (activeConfig !== 'all' && r.personaId !== 'all' && r.personaId !== activeConfig) return false
           if (r.sessionOnly && r.sourceSessionId !== sessionId) return false
           return true
@@ -313,6 +327,7 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
       const results = await api.search({
         query: args.query,
         workspaceId,
+        projectKey,
         personaId: activeConfig,
         sessionId,
         tiers: args.tier ? [args.tier] : undefined,
@@ -405,7 +420,8 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
       const action = args.action ?? 'supersede'
       const sessionId = resolveExecSessionId(exec)
       const workspaceId = resolveExecWorkspace(api, exec)
-      if (!canAccessMemory(api, args.targetId, workspaceId, sessionId)) {
+      const projectKey = resolveExecProjectKey(api, exec)
+      if (!canAccessMemory(api, args.targetId, workspaceId, sessionId, false, projectKey)) {
         return { action, activeId: null, previousId: args.targetId, revision: null }
       }
       if (action === 'rollback') {
@@ -522,7 +538,8 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
       const action = args.action ?? 'trash'
       const sessionId = resolveExecSessionId(exec)
       const workspaceId = resolveExecWorkspace(api, exec)
-      if (!canAccessMemory(api, args.id, workspaceId, sessionId, action === 'restore')) {
+      const projectKey = resolveExecProjectKey(api, exec)
+      if (!canAccessMemory(api, args.id, workspaceId, sessionId, action === 'restore', projectKey)) {
         return { action, id: args.id, success: false }
       }
       if (action === 'restore') {

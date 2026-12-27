@@ -17,6 +17,7 @@ export interface RawMemoryRow {
   category: MemoryCategory
   scope: MemoryScope
   workspace_id: string
+  project_key?: string | null
   profile: string
   persona_id: string | null
   topic_key: string | null
@@ -83,6 +84,7 @@ export function rowToRecord(row: RawMemoryRow): MemoryRecord {
     category: row.category,
     scope: row.scope,
     workspaceId: row.workspace_id,
+    projectKey: row.project_key ?? null,
     profile: row.profile,
     personaId: row.persona_id || 'all',
     topicKey: row.topic_key,
@@ -183,6 +185,7 @@ export function initStoreSchema(db: DatabaseSync, dbPath: string): void {
       category TEXT NOT NULL,
       scope TEXT NOT NULL CHECK (scope IN ('global', 'workspace')),
       workspace_id TEXT NOT NULL,
+      project_key TEXT,
       profile TEXT NOT NULL,
       topic_key TEXT,
       title TEXT NOT NULL,
@@ -423,6 +426,7 @@ export function migrateStoreSchema(db: DatabaseSync): void {
   if (!colSet.has('last_validated_at')) {
     db.exec('ALTER TABLE memories ADD COLUMN last_validated_at INTEGER;')
   }
+  if (!colSet.has('project_key')) db.exec('ALTER TABLE memories ADD COLUMN project_key TEXT;')
   const pendingCols = db.prepare('PRAGMA table_info(pending_reviews)').all() as Array<{ name: string }>
   const pendingSet = new Set(pendingCols.map(c => c.name))
   if (!pendingSet.has('topic_key')) db.exec('ALTER TABLE pending_reviews ADD COLUMN topic_key TEXT;')
