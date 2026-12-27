@@ -1,5 +1,6 @@
 import Schema from '@deepseek-ai/schemastery';
 import { createHash } from 'node:crypto';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -148,7 +149,21 @@ export function computeProjectMemoryKey(cwd) {
         .replace(/\/+$/, '')
         .toLowerCase();
     const commonDir = git(['rev-parse', '--git-common-dir']);
-    const identity = normalizedRemote || (commonDir ? resolve(target, commonDir).replace(/\\/g, '/').toLowerCase() : resolve(target).replace(/\\/g, '/').toLowerCase());
+    const canonicalize = (p) => {
+        const abs = resolve(p);
+        try {
+            if (existsSync(abs)) {
+                return (typeof realpathSync.native === 'function' ? realpathSync.native(abs) : realpathSync(abs))
+                    .replace(/\\/g, '/')
+                    .toLowerCase();
+            }
+        }
+        catch {
+            // fall through
+        }
+        return abs.replace(/\\/g, '/').toLowerCase();
+    };
+    const identity = normalizedRemote || (commonDir ? canonicalize(resolve(target, commonDir)) : canonicalize(target));
     return `project_${createHash('sha256').update(identity).digest('hex').slice(0, 16)}`;
 }
 /** Validate and resolve partial user config into a complete Config object using Schemastery. */
