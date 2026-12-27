@@ -45,6 +45,7 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     private lastModelSyncAt;
     private modelSyncInFlight;
     private readonly seenWorkspaces;
+    private readonly seenProjectKeys;
     constructor(config: Config, llmAdapter?: DistillLlmAdapter);
     get disposed(): boolean;
     get webUiUrl(): string | null;

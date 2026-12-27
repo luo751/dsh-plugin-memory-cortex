@@ -286,6 +286,7 @@ export interface MemoryAuditEntry {
 export interface DistillTurnPayload {
     readonly sessionId?: string;
     readonly workspaceId: string;
+    readonly projectKey?: string | null;
     readonly profile: string;
     readonly userText: string;
     readonly assistantText?: string;
@@ -813,6 +814,7 @@ export interface MemoryCortexApi {
     getByIds(ids: readonly string[]): MemoryRecord[];
     getRelatedMemories(memoryId: string, options?: {
         workspaceId?: string;
+        projectKey?: string | null;
         personaId?: string;
         sessionId?: string | null;
         limit?: number;
@@ -821,6 +823,7 @@ export interface MemoryCortexApi {
     getVersionChain(id: string): MemoryRecord[];
     list(filter?: {
         workspaceId?: string;
+        projectKey?: string | null;
         profile?: string;
         personaId?: string;
         tier?: MemoryTier;

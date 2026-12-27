@@ -1091,9 +1091,16 @@ export class MemoryWebUiServer {
                     });
                     return;
                 }
+                const projectKey = isGlobalOnly
+                    ? null
+                    : (() => {
+                        const ws = this.service.listWorkspaces().find(w => w.workspaceId === folderKey);
+                        return ws?.folderPath ? this.service.resolveProjectMemoryKey(ws.folderPath) : null;
+                    })();
                 const pinned = this.service
                     .list({
                     workspaceId: isGlobalOnly ? undefined : folderKey,
+                    projectKey,
                     personaId: activePersona,
                     sessionId: sessionParam,
                     tier: 'L0',
@@ -1105,6 +1112,7 @@ export class MemoryWebUiServer {
                 const working = this.service
                     .list({
                     workspaceId: isGlobalOnly ? undefined : folderKey,
+                    projectKey,
                     personaId: activePersona,
                     sessionId: sessionParam,
                     tier: 'L1',
@@ -1118,6 +1126,7 @@ export class MemoryWebUiServer {
                     const hits = await this.service.search({
                         query: q,
                         workspaceId: isGlobalOnly ? undefined : folderKey,
+                        projectKey,
                         personaId: activePersona,
                         sessionId: sessionParam,
                         tiers: ['L1', 'L2'],
@@ -1148,6 +1157,8 @@ export class MemoryWebUiServer {
                         now,
                     })
                         .map(s => ({
+                        sessionId: s.sessionId,
+                        folderKey: s.workspaceId,
                         title: humanizeMaskedText(s.title, lang),
                         summary: humanizeMaskedText(s.summary ?? '', lang),
                         lastSeenAt: s.lastSeenAt,

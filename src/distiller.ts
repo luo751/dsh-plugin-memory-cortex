@@ -245,6 +245,19 @@ export function inferTtlDays(text: string, category?: string): number | null {
   return null
 }
 
+const EXPLICIT_IMMEDIATE_SIGNAL_RE =
+  /(?:请记住|帮我记住|记下来|记住|以后都|以后统一|永远|必须|严禁|禁止|千万不要|不要再|忘掉|别再提|remember|always\s+use|never\s+use|must\s+use|do\s+not\s+use|forget\s+about)/i
+
+const DEFERRED_IDLE_FLUSH_MS = 120_000
+
+interface DeferredTurnEntry {
+  count: number
+  userText: string[]
+  assistantText: string[]
+  lastPayload: DistillTurnPayload
+  timer: ReturnType<typeof setTimeout> | null
+}
+
 /**
  * Dual-mode non-blocking asynchronous distiller:
  * - Stage A: zero-LLM deterministic bilingual high-signal extractor
@@ -259,7 +272,7 @@ export class AsyncDistiller {
   private readonly privacy?: PrivacyGuard
   private readonly activeTasks = new Set<Promise<void>>()
   private disposed = false
-  private readonly deferredTurns = new Map<string, { count: number; userText: string[]; assistantText: string[] }>()
+  private readonly deferredTurns = new Map<string, DeferredTurnEntry>()
 
   constructor(
     config: DistillConfig,
@@ -281,10 +294,45 @@ export class AsyncDistiller {
 
   markDisposed(): void {
     this.disposed = true
+    for (const entry of this.deferredTurns.values()) {
+      if (entry.timer) clearTimeout(entry.timer)
+    }
+    this.deferredTurns.clear()
+  }
+
+  /** Flush buffered short-session turns for a single session. */
+  async flushDeferredSession(sessionId: string): Promise<void> {
+    const entry = this.deferredTurns.get(sessionId)
+    if (!entry) return
+    if (entry.timer) clearTimeout(entry.timer)
+    this.deferredTurns.delete(sessionId)
+    if (this.store.isClosed) return
+    const merged: DistillTurnPayload = {
+      ...entry.lastPayload,
+      userText: entry.userText.join('\n'),
+      assistantText: entry.assistantText.join('\n'),
+      deferPersistence: false,
+      forcePersistence: true,
+    }
+    try {
+      await this.distillTurn(merged)
+    } catch {
+      // Never throw on idle/shutdown flush
+    }
+  }
+
+  /** Flush all buffered short-session turns (called on drain / dispose). */
+  async flushDeferredSessions(): Promise<void> {
+    if (this.deferredTurns.size === 0) return
+    const ids = [...this.deferredTurns.keys()]
+    for (const id of ids) {
+      await this.flushDeferredSession(id)
+    }
   }
 
   /** Wait for all in-flight background distillation jobs to settle. */
   async drain(): Promise<void> {
+    await this.flushDeferredSessions()
     if (this.activeTasks.size === 0) return
     await Promise.allSettled([...this.activeTasks])
   }
@@ -313,19 +361,53 @@ export class AsyncDistiller {
     const assistantText = payload.assistantText?.trim() ?? ''
 
     if (payload.deferPersistence && payload.sessionId && !payload.forcePersistence) {
-      const current = this.deferredTurns.get(payload.sessionId) ?? { count: 0, userText: [], assistantText: [] }
-      current.count += 1
-      if (userText) current.userText.push(userText)
-      if (assistantText) current.assistantText.push(assistantText)
-      this.deferredTurns.set(payload.sessionId, current)
-      const compactSummary = buildLocalSessionSummary(userText, assistantText)
-      if (compactSummary) this.store.updateSessionSummary(payload.sessionId, compactSummary, payload.workspaceId)
-      if (current.count < 3) return { skipped: true, reason: 'deferred-turn-aggregation', persisted: [] }
-      this.deferredTurns.delete(payload.sessionId)
-      payload = {
-        ...payload,
-        userText: current.userText.join('\n'),
-        assistantText: current.assistantText.join('\n'),
+      const sid = payload.sessionId
+      const hasImmediateSignal =
+        this.extractCoreIdentityCandidates(userText).length > 0 ||
+        EXPLICIT_IMMEDIATE_SIGNAL_RE.test(userText) ||
+        Boolean(extractForgetQuery(userText)) ||
+        Boolean(payload.toolSteps?.some(s => s.isError))
+
+      if (hasImmediateSignal) {
+        const existing = this.deferredTurns.get(sid)
+        if (existing) {
+          if (existing.timer) clearTimeout(existing.timer)
+          this.deferredTurns.delete(sid)
+          payload = {
+            ...payload,
+            userText: [...existing.userText, userText].filter(Boolean).join('\n'),
+            assistantText: [...existing.assistantText, assistantText].filter(Boolean).join('\n'),
+          }
+        }
+      } else {
+        const current = this.deferredTurns.get(sid) ?? {
+          count: 0,
+          userText: [],
+          assistantText: [],
+          lastPayload: payload,
+          timer: null,
+        }
+        current.count += 1
+        current.lastPayload = payload
+        if (userText) current.userText.push(userText)
+        if (assistantText) current.assistantText.push(assistantText)
+        if (current.timer) clearTimeout(current.timer)
+        const compactSummary = buildLocalSessionSummary(userText, assistantText)
+        if (compactSummary) this.store.updateSessionSummary(sid, compactSummary, payload.workspaceId)
+        if (current.count < 3) {
+          current.timer = setTimeout(() => {
+            void this.flushDeferredSession(sid)
+          }, DEFERRED_IDLE_FLUSH_MS)
+          current.timer.unref?.()
+          this.deferredTurns.set(sid, current)
+          return { skipped: true, reason: 'deferred-turn-aggregation', persisted: [] }
+        }
+        this.deferredTurns.delete(sid)
+        payload = {
+          ...payload,
+          userText: current.userText.join('\n'),
+          assistantText: current.assistantText.join('\n'),
+        }
       }
     }
 
@@ -400,6 +482,7 @@ export class AsyncDistiller {
             category: 'pitfall' as const,
             scope: 'workspace' as const,
             workspaceId: payload.workspaceId,
+            projectKey: payload.projectKey ?? null,
             profile: payload.profile,
             personaId: effectiveConfig,
             title: pitfall.title,
@@ -485,6 +568,7 @@ export class AsyncDistiller {
           category: cand.category,
           scope: cand.scope,
           workspaceId: cand.scope === 'workspace' ? payload.workspaceId : 'global',
+          projectKey: cand.scope === 'workspace' && cand.category !== 'todo' ? (payload.projectKey ?? null) : null,
           profile: payload.profile,
           personaId: effectiveConfig,
           topicKey: cand.topicKey ?? null,

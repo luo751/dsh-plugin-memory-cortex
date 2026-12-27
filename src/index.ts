@@ -360,6 +360,7 @@ export class MemoryCortexService implements MemoryCortexApi {
   private lastModelSyncAt = 0
   private modelSyncInFlight: Promise<AvailableModelInfo[]> | null = null
   private readonly seenWorkspaces = new Map<string, { id: string; touchedAt: number }>()
+  private readonly seenProjectKeys = new Map<string, { key: string; touchedAt: number }>()
 
   constructor(config: Config, llmAdapter?: DistillLlmAdapter) {
     this.config = config
@@ -443,7 +444,20 @@ export class MemoryCortexService implements MemoryCortexApi {
   }
 
   resolveProjectMemoryKey(cwd?: string): string {
-    return cwd && cwd.trim() ? computeProjectMemoryKey(cwd) : this.projectMemoryKey
+    if (!cwd || cwd.trim().length === 0) return this.projectMemoryKey
+    const cacheKey = cwd.trim().replace(/\\/g, '/').toLowerCase()
+    const now = Date.now()
+    const cached = this.seenProjectKeys.get(cacheKey)
+    if (cached && now - cached.touchedAt < 300_000) {
+      return cached.key
+    }
+    const key = computeProjectMemoryKey(cwd)
+    if (!this.seenProjectKeys.has(cacheKey) && this.seenProjectKeys.size >= 100) {
+      const oldest = this.seenProjectKeys.keys().next().value
+      if (oldest !== undefined) this.seenProjectKeys.delete(oldest)
+    }
+    this.seenProjectKeys.set(cacheKey, { key, touchedAt: now })
+    return key
   }
 
   listWorkspaces(): WorkspaceFolderInfo[] {
@@ -1223,6 +1237,7 @@ export class MemoryCortexService implements MemoryCortexApi {
     if (this._disposed) return
     this._disposed = true
     this._webUiUrl = null
+    await this.distiller.flushDeferredSessions()
     this.distiller.markDisposed()
     await this.drainBackgroundTasks()
     this.intelligence.clearTrajectories()
@@ -1734,9 +1749,11 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
       try {
         if (service.getSessionSettings(info.sessionId)?.memoryPaused) return
         const workspaceId = service.resolveWorkspaceId(info.cwd)
+        const projectKey = service.resolveProjectMemoryKey(info.cwd)
         service.enqueueDistill({
           sessionId: info.sessionId,
           workspaceId,
+          projectKey,
           profile: service.profile,
           userText: info.userText,
           assistantText: info.assistantText,
@@ -1768,12 +1785,15 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
       const userText = payload.userText ?? captured?.userText ?? ''
       const assistantText = payload.assistantText ?? captured?.assistantText ?? ''
       if (!userText && !assistantText) return
+      const cwd = payload.agent?.session?.cwd
       service.enqueueDistill({
         sessionId,
-        workspaceId: service.resolveWorkspaceId(payload.agent?.session?.cwd),
+        workspaceId: service.resolveWorkspaceId(cwd),
+        projectKey: service.resolveProjectMemoryKey(cwd),
         profile: service.profile,
         userText,
         assistantText,
+        deferPersistence: true,
       })
     } catch {
       // Never disturb host turn shutdown

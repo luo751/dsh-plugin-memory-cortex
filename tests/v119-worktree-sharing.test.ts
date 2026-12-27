@@ -193,4 +193,61 @@ describe('v1.19 Git Worktree Project-Level Memory Sharing', () => {
       await svc.dispose()
     }
   })
+
+  it('caches projectKey lookups and bypasses deferred buffering for identity/explicit rules while flushing short sessions on drain', async () => {
+    const svc = new MemoryCortexService(
+      resolveConfig({
+        dbPath: ':memory:',
+        metabolism: { maintenanceIntervalMs: 0 },
+      }),
+    )
+    try {
+      const k1 = svc.resolveProjectMemoryKey(process.cwd())
+      const t0 = performance.now()
+      const k2 = svc.resolveProjectMemoryKey(process.cwd())
+      const elapsedMs = performance.now() - t0
+      assert.equal(k1, k2)
+      assert.ok(elapsedMs < 15, `Cached projectKey lookup should avoid spawning git (took ${elapsedMs.toFixed(2)}ms)`)
+
+      // Core identity bypasses deferred turn aggregation immediately
+      const idRes = await svc.distillTurn({
+        sessionId: 's-bypass-id',
+        workspaceId: svc.workspaceId,
+        projectKey: k1,
+        profile: svc.profile,
+        userText: '以后叫我阿哲。',
+        deferPersistence: true,
+      })
+      assert.equal(idRes.skipped, false)
+      assert.ok(idRes.persisted.some(p => p.record.tier === 'L0' && p.record.content.includes('阿哲')))
+
+      // Explicit rule bypasses deferred turn aggregation immediately
+      const ruleRes = await svc.distillTurn({
+        sessionId: 's-bypass-rule',
+        workspaceId: svc.workspaceId,
+        projectKey: k1,
+        profile: svc.profile,
+        userText: '请记住：写 TypeScript 代码时禁止使用 any 类型。',
+        deferPersistence: true,
+      })
+      assert.equal(ruleRes.skipped, false)
+      assert.ok(ruleRes.persisted.length >= 1)
+
+      // Ordinary single turn is buffered, then flushed cleanly on drain()
+      const buffered = await svc.distillTurn({
+        sessionId: 's-short-flush',
+        workspaceId: svc.workspaceId,
+        projectKey: k1,
+        profile: svc.profile,
+        userText: '最终决定：新接口统一采用分页返回结构并带上总数。',
+        deferPersistence: true,
+      })
+      assert.equal(buffered.reason, 'deferred-turn-aggregation')
+      await svc.distiller.drain()
+      const flushedDecisions = svc.list({ status: 'active', category: 'decision' })
+      assert.ok(flushedDecisions.some(d => d.content.includes('分页返回结构')))
+    } finally {
+      await svc.dispose()
+    }
+  })
 })

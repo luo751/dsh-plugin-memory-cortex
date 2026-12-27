@@ -1053,14 +1053,43 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
         '<div class="preview-section"><h4>' + escapeHtml(tr('previewAlwaysTitle')) + ' (' + data.pinnedItems.length + ')</h4>' + renderMini(data.pinnedItems) + '</div>' +
         '<div class="preview-section"><h4>' + escapeHtml(tr('previewProjectTitle')) + ' (' + data.workingItems.length + ')</h4>' + renderMini(data.workingItems) + '</div>';
       if (data.recentSessions && data.recentSessions.length > 0) {
+        const saveLabel = state.lang === 'en' ? 'Save as memory' : '存为记忆';
         html += '<div class="preview-section"><h4>' + escapeHtml(tr('previewRecentSessionsTitle')) + ' (' + data.recentSessions.length + ')</h4>' +
-          data.recentSessions.map(s => '<div class="preview-mini-item"><strong>' + escapeHtml(s.title) + '</strong><div style="color:var(--text-secondary);margin-top:2px;">' + escapeHtml(s.summary) + '</div></div>').join('') +
+          data.recentSessions.map(s =>
+            '<div class="preview-mini-item" style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">' +
+              '<div style="min-width:0;flex:1;"><strong>' + escapeHtml(s.title) + '</strong><div style="color:var(--text-secondary);margin-top:2px;">' + escapeHtml(s.summary) + '</div></div>' +
+              (s.sessionId && s.folderKey
+                ? '<button type="button" class="btn btn-sm" data-action="save-preview-history" data-session-id="' + escapeAttr(s.sessionId) + '" data-folder-key="' + escapeAttr(s.folderKey) + '" data-summary="' + escapeAttr(s.summary) + '" data-title="' + escapeAttr(s.title) + '" style="white-space:nowrap;flex-shrink:0;">' + escapeHtml(saveLabel) + '</button>'
+                : '') +
+            '</div>'
+          ).join('') +
         '</div>';
       }
       if (q) {
         html += '<div class="preview-section"><h4>' + escapeHtml(tr('previewRecallTitle')) + ' (' + data.recalledItems.length + ')</h4>' + (data.recalledItems.length > 0 ? renderMini(data.recalledItems) : '<div style="font-size:12px;color:var(--text-muted);">' + escapeHtml(tr('previewRecallEmpty')) + '</div>') + '</div>';
       }
       $('previewContent').innerHTML = html;
+      $('previewContent').querySelectorAll('[data-action="save-preview-history"]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try {
+            await api('/api/historical-references/save', {
+              method: 'POST',
+              body: JSON.stringify({
+                sessionId: btn.dataset.sessionId,
+                ['workspace' + 'Id']: btn.dataset.folderKey,
+                expectedSummary: btn.dataset.summary,
+                memory: { title: btn.dataset.title, content: btn.dataset.summary, scope: 'workspace', category: 'experience' }
+              })
+            });
+            showToast(state.lang === 'en' ? 'Saved as memory' : '已存为长期记忆');
+            await refreshAll();
+          } catch (err) {
+            btn.disabled = false;
+            showToast(err.message);
+          }
+        });
+      });
     }
 
     async function copyItem(id) {
