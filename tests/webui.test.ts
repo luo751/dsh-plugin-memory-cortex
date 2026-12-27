@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import vm from 'node:vm'
 import { Context } from '@deepseek-ai/cordis'
 import MemoryCortexPlugin, { resolveConfig } from '../src/index.js'
 
@@ -51,6 +52,13 @@ describe('Visual Memory Management Web UI (100% Plain-Chinese UX & Cordis Port R
       const pageRes = await fetch(`${baseUrl}/`)
       assert.equal(pageRes.status, 200)
       const html = await pageRes.text()
+      const zhScriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
+      assert.ok(zhScriptMatch, 'Web UI HTML must include an inline client script')
+      assert.doesNotThrow(() => new vm.Script(zhScriptMatch[1]!, { filename: 'webui-zh.js' }), 'Client script (zh) must have valid JS syntax')
+      const enHtml = await (await fetch(`${baseUrl}/?lang=en`)).text()
+      const enScriptMatch = enHtml.match(/<script>([\s\S]*?)<\/script>/)
+      assert.ok(enScriptMatch, 'English Web UI HTML must include an inline client script')
+      assert.doesNotThrow(() => new vm.Script(enScriptMatch[1]!, { filename: 'webui-en.js' }), 'Client script (en) must have valid JS syntax')
       assert.ok(html.includes('常驻规则'))
       assert.ok(html.includes('工作区备忘'))
       assert.ok(html.includes('长期经验'))

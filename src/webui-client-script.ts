@@ -1721,7 +1721,13 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
     // Semantic search settings (hot-swappable runtime engine)
     let currentEmbeddingPrivacyMode = 'redact';
     function isLocalEndpointUrl(url) {
-      return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(url || '').trim());
+      try {
+        const u = new URL(String(url || '').trim());
+        return (u.protocol === 'http:' || u.protocol === 'https:') &&
+          (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1' || u.hostname === '[::1]');
+      } catch {
+        return false;
+      }
     }
     function syncEmbeddingUiVisibility() {
       const sel = $('embeddingPresetSelect');
