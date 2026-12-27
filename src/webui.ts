@@ -1417,7 +1417,9 @@ export class MemoryWebUiServer {
             newSessionOnly,
             newSourceSessionId: newSessionOnly ? (sessionIdBody ?? existing.sourceSessionId) : existing.sourceSessionId,
             newPitfallTrigger: typeof body['pitfallTrigger'] === 'string' ? body['pitfallTrigger'] : undefined,
-            newPitfallFix: typeof body['pitfallFix'] === 'string' ? body['pitfallFix'] : undefined,
+             newPitfallFix: typeof body['pitfallFix'] === 'string' ? body['pitfallFix'] : undefined,
+             sourceKind: 'user_confirmed',
+             confirmed: true,
             tags: body['tags'] !== undefined ? parseInputTags(body['tags']) : undefined,
             newExpiresAt,
             workspaceId:

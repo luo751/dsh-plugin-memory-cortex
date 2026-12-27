@@ -5,7 +5,7 @@ import { PromptInjector } from './injector.js';
 import { IntelligenceEngine } from './intelligence.js';
 import { PrivacyGuard } from './privacy.js';
 import { MemoryStore } from './store.js';
-import type { ActivityKind, ActivityLogEntry, AvailableModelInfo, ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { ActivityKind, ActivityLogEntry, AvailableModelInfo, ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemorySourceKind, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare const name = "memory-cortex";
 export { Config } from './config.js';
 export { computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
@@ -190,6 +190,8 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         reason: string;
         tags?: string[];
         newExpiresAt?: number | null;
+        sourceKind?: MemorySourceKind;
+        confirmed?: boolean;
     }): Promise<UpsertMemoryResult>;
     forget(id: string, reason?: string): boolean;
     restore(id: string): MemoryRecord | null;

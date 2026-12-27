@@ -598,6 +598,9 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
         ? '<span class="badge badge-green">' + escapeHtml(tr('pitfallSavedPrefix') + item.preventedCount + tr('pitfallSavedSuffix')) + '</span>'
         : '';
       const personaBadge = item.personaLabel ? '<span class="badge">' + escapeHtml(item.personaLabel) + '</span>' : '';
+      const provenanceBadge = item.provenanceLabel
+        ? '<span class="badge ' + (item.confirmed ? 'badge-green' : 'badge-muted') + '">' + escapeHtml(item.provenanceLabel) + '</span>'
+        : '';
       const pausedHtml = item.paused && state.activeGroup !== 'trash'
         ? '<span class="badge badge-amber">' + escapeHtml(tr('pausedBadge')) + '</span>'
         : '';
@@ -643,8 +646,9 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
               pausedHtml +
               expiryHtml +
               relevanceHtml +
-              preventedHtml +
-              personaBadge +
+               preventedHtml +
+               personaBadge +
+               provenanceBadge +
             '</div>' +
             historyHtml +
           '</div>' +

@@ -1408,14 +1408,14 @@ export class MemoryStore {
         const samePartition =
           found &&
           found.profile === profile &&
-          found.scope === scope &&
-          found.workspace_id === workspaceId &&
-          Boolean(found.session_only) === Boolean(input.sessionOnly) &&
-          (!input.sessionOnly || found.source_session_id === (input.sourceSessionId ?? null))
-        if (found && found.status === 'active' && samePartition && (!found.confirmed || confirmed)) {
+          (input.allowScopeMigration || found.scope === scope) &&
+          (input.allowScopeMigration || found.workspace_id === workspaceId) &&
+          (input.allowScopeMigration || Boolean(found.session_only) === Boolean(input.sessionOnly)) &&
+          (input.allowScopeMigration || !input.sessionOnly || found.source_session_id === (input.sourceSessionId ?? null))
+        if (found && found.status === 'active' && samePartition && (!found.confirmed || confirmed || input.allowUnconfirmedSupersede)) {
           targetToSupersede = found
         } else {
-          if (found && found.status === 'active' && found.profile === profile && found.scope === scope && found.workspace_id === workspaceId && !confirmed && found.confirmed) {
+          if (found && found.status === 'active' && found.profile === profile && found.scope === scope && found.workspace_id === workspaceId && !confirmed && found.confirmed && !input.allowUnconfirmedSupersede) {
             throw new Error('An unconfirmed memory cannot replace a confirmed memory')
           }
           throw new Error('Cannot supersede a memory outside this scope')

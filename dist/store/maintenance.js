@@ -145,6 +145,12 @@ export function executeBucketedTidy(ctx, workspaceId, now = Date.now()) {
                         keepEntry.richness = dupEntry.richness;
                         keepEntry.vec = dupEntry.vec;
                     }
+                    if (preferDuplicate) {
+                        keep.confirmed = dup.confirmed;
+                        keep.source_kind = dup.source_kind;
+                        keep.last_validated_at = dup.last_validated_at;
+                        keep.confidence = dup.confidence;
+                    }
                     ctx.indexFts({
                         id: keep.id,
                         title: nextTitle,

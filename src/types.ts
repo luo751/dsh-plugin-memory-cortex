@@ -237,6 +237,8 @@ export interface UpsertMemoryInput {
   paused?: boolean
   privacyModeOverride?: 'redact' | 'reject'
   skipConflictCheck?: boolean
+  allowScopeMigration?: boolean
+  allowUnconfirmedSupersede?: boolean
   expiresAt?: number | null
   ttlDays?: number | null
 }
@@ -765,6 +767,8 @@ export interface MemoryCortexApi {
     reason: string
     tags?: string[]
     newExpiresAt?: number | null
+    sourceKind?: MemorySourceKind
+    confirmed?: boolean
   }): Promise<UpsertMemoryResult>
   forget(id: string, reason?: string): boolean
   restore(id: string): MemoryRecord | null

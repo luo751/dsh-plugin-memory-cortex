@@ -401,6 +401,8 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
           newTitle: args.newTitle,
           reason: args.reason,
           tags: args.tags,
+          sourceKind: 'tool_result',
+          confirmed: false,
         })
         return {
           action: 'supersede',
@@ -426,6 +428,9 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
           tags: args.tags,
           sourceSessionId: sessionId,
           changeReason: args.reason,
+          sourceKind: 'tool_result',
+          confirmed: false,
+          lastValidatedAt: null,
         })
         return {
           action: 'supersede',

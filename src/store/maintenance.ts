@@ -204,11 +204,17 @@ export function executeBucketedTidy(
                keep.id,
             )
           keepEntry.tags = mergedTags
-          if (useDup) {
-            keepEntry.text = dupEntry.text
-            keepEntry.richness = dupEntry.richness
-            keepEntry.vec = dupEntry.vec
-          }
+           if (useDup) {
+             keepEntry.text = dupEntry.text
+             keepEntry.richness = dupEntry.richness
+             keepEntry.vec = dupEntry.vec
+           }
+           if (preferDuplicate) {
+             keep.confirmed = dup.confirmed
+             keep.source_kind = dup.source_kind
+             keep.last_validated_at = dup.last_validated_at
+             keep.confidence = dup.confidence
+           }
           ctx.indexFts({
             id: keep.id,
             title: nextTitle,
