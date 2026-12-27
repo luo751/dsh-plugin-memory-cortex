@@ -1,7 +1,7 @@
 import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
 import type { PrivacyGuard } from './privacy.js';
-import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, LlmUsagePurpose, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, LlmUsagePurpose, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo, HistoricalReference, MemoryAuditEntry } from './types.js';
 /**
  * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
  */
@@ -163,6 +163,10 @@ export declare class MemoryStore {
      */
     rollbackMemory(id: string, reason?: string, now?: number): MemoryRecord | null;
     getById(id: string): MemoryRecord | null;
+    listMemoryAudit(options?: {
+        status?: MemoryStatus;
+        limit?: number;
+    }): MemoryAuditEntry[];
     /** Lightweight tag enrichment helper (updates tags_json + FTS without creating a revision). */
     appendTags(id: string, extraTags: readonly string[]): MemoryRecord | null;
     /**
@@ -224,6 +228,13 @@ export declare class MemoryStore {
         maxAgeDays?: number;
         now?: number;
     }): ChatSessionInfo[];
+    listHistoricalReferences(options?: {
+        workspaceId?: string;
+        excludeSessionId?: string | null;
+        limit?: number;
+        maxAgeDays?: number;
+        now?: number;
+    }): HistoricalReference[];
     /** Record human-friendly folder metadata for an internal workspace key. */
     upsertWorkspace(workspaceId: string, folderPath: string, now?: number): void;
     /** List known project folders with human-friendly names (disambiguated when two folders share a basename). */

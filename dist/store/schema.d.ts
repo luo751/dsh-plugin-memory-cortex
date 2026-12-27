@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, RevisionAction } from '../types.js';
+import type { MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemorySourceKind, MemoryStatus, MemoryTier, RevisionAction } from '../types.js';
 export interface RawMemoryRow {
     id: string;
     tier: MemoryTier;
@@ -28,6 +28,9 @@ export interface RawMemoryRow {
     superseded_by: string | null;
     change_reason: string | null;
     source_session_id: string | null;
+    source_kind?: MemorySourceKind | null;
+    confirmed?: number | null;
+    last_validated_at?: number | null;
     session_only?: number | null;
     paused?: number | null;
     redaction_count: number;

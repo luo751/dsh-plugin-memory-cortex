@@ -325,6 +325,14 @@ export async function executeImportJson(
       const res = ctx.upsertMemoryWithEmbedding(
         {
           ...item,
+          // A backup may preserve that a record was confirmed, but it cannot claim a fresh
+          // user confirmation or supersede a local record merely by supplying metadata.
+          sourceKind: item.sourceKind === 'user_confirmed' ? 'imported' : item.sourceKind,
+          confirmed: item.confirmed === true && item.sourceKind === 'user_confirmed',
+          lastValidatedAt: item.confirmed === true && item.sourceKind === 'user_confirmed'
+            ? (typeof item.lastValidatedAt === 'number' ? item.lastValidatedAt : null)
+            : null,
+          supersedesId: null,
           workspaceId: mappedWsId,
           skipConflictCheck: true,
         },

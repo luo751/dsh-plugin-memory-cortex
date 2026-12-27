@@ -16,8 +16,22 @@ export interface ChatSessionInfo {
     readonly lastSeenAt: number;
     readonly summary?: string | null;
 }
+/** Read-only reference to a recent session; never persisted as a memory automatically. */
+export interface HistoricalReference {
+    readonly kind: 'history_reference';
+    readonly sessionId: string;
+    readonly workspaceId: string;
+    readonly title: string;
+    readonly summary: string;
+    readonly occurredAt: number;
+    readonly ref: {
+        readonly sessionId: string;
+    };
+}
 /** Lifecycle status supporting supersession chains and soft-delete recycle bin. */
 export type MemoryStatus = 'active' | 'superseded' | 'trashed';
+/** Where a memory came from; used to separate confirmed facts from extracted history. */
+export type MemorySourceKind = 'user_confirmed' | 'session_summary' | 'tool_result' | 'inferred' | 'imported' | 'legacy';
 /** Immutable revision action recorded in memory_revisions audit table. */
 export type RevisionAction = 'create' | 'merge' | 'supersede' | 'trash' | 'restore' | 'rollback' | 'archive';
 /** Dual-gear hybrid compute mode: 'fast' (0 extra LLM calls) or 'smart' (local pre-filter + bounded AI verdict). */
@@ -85,6 +99,13 @@ export interface PendingMemoryReview {
     readonly tags: readonly string[];
     readonly confidence: number;
     readonly sourceSessionId: string | null;
+    readonly sourceKind: MemorySourceKind;
+    readonly topicKey: string | null;
+    readonly supersedesId: string | null;
+    readonly sessionOnly: boolean;
+    readonly confirmed: boolean;
+    readonly lastValidatedAt: number | null;
+    readonly targetRevision: number | null;
     readonly createdAt: number;
 }
 /** Lightweight plain-language activity feed entry kinds. */
@@ -125,6 +146,9 @@ export interface MemoryRecord {
     readonly supersededBy: string | null;
     readonly changeReason: string | null;
     readonly sourceSessionId: string | null;
+    readonly sourceKind: MemorySourceKind;
+    readonly confirmed: boolean;
+    readonly lastValidatedAt: number | null;
     readonly sessionOnly: boolean;
     readonly paused: boolean;
     readonly redactionCount: number;
@@ -165,6 +189,9 @@ export interface UpsertMemoryInput {
     supersedesId?: string | null;
     changeReason?: string | null;
     sourceSessionId?: string | null;
+    sourceKind?: MemorySourceKind;
+    confirmed?: boolean;
+    lastValidatedAt?: number | null;
     sessionOnly?: boolean;
     paused?: boolean;
     privacyModeOverride?: 'redact' | 'reject';
@@ -236,6 +263,19 @@ export interface StoreStats {
     readonly byScope: Record<MemoryScope, number>;
     readonly totalRedactions: number;
     readonly dbPath: string;
+    readonly bySourceKind?: Partial<Record<MemorySourceKind, number>>;
+    readonly unconfirmedActive?: number;
+}
+/** Compact provenance audit entry used by the UI and integration checks. */
+export interface MemoryAuditEntry {
+    readonly id: string;
+    readonly title: string;
+    readonly sourceKind: MemorySourceKind;
+    readonly confirmed: boolean;
+    readonly topicKey: string | null;
+    readonly status: MemoryStatus;
+    readonly createdAt: number;
+    readonly updatedAt: number;
 }
 /** Turn payload passed to the asynchronous distiller. */
 export interface DistillTurnPayload {
@@ -643,6 +683,13 @@ export interface MemoryCortexApi {
         maxAgeDays?: number;
         now?: number;
     }): ChatSessionInfo[];
+    listHistoricalReferences(options?: {
+        workspaceId?: string;
+        excludeSessionId?: string | null;
+        limit?: number;
+        maxAgeDays?: number;
+        now?: number;
+    }): HistoricalReference[];
     setMemoryPaused(id: string, paused: boolean): MemoryRecord | null;
     listActivity(limit?: number): ActivityLogEntry[];
     logActivity(entry: {
@@ -695,6 +742,12 @@ export interface MemoryCortexApi {
         approvedCount: number;
     }>;
     save(input: UpsertMemoryInput): Promise<UpsertMemoryResult>;
+    saveFromHistoryReference(input: {
+        sessionId: string;
+        workspaceId: string;
+        expectedSummary: string;
+        memory: UpsertMemoryInput;
+    }): Promise<UpsertMemoryResult>;
     search(options: SearchOptions): Promise<SearchResult[]>;
     correct(params: {
         targetId: string;
@@ -718,6 +771,10 @@ export interface MemoryCortexApi {
     purgeTrash(id?: string): number;
     rollback(id: string, reason?: string): MemoryRecord | null;
     getById(id: string): MemoryRecord | null;
+    listMemoryAudit(options?: {
+        status?: MemoryStatus;
+        limit?: number;
+    }): MemoryAuditEntry[];
     getByIds(ids: readonly string[]): MemoryRecord[];
     getRelatedMemories(memoryId: string, options?: {
         workspaceId?: string;

@@ -48,6 +48,7 @@ import type {
   MemoryRecord,
   MemoryRevision,
   MemoryScope,
+  MemorySourceKind,
   MemoryStatus,
   MemoryTier,
   PendingMemoryReview,
@@ -63,6 +64,8 @@ import type {
   UpsertMemoryInput,
   UpsertMemoryResult,
   WorkspaceFolderInfo,
+  HistoricalReference,
+  MemoryAuditEntry,
 } from './types.js'
 
 import { stripBoilerplateForDedup } from './metabolism.js'
@@ -568,6 +571,10 @@ export class MemoryStore {
     const tier: MemoryTier = input.tier ?? 'L2'
     const category = input.category ?? 'experience'
     const personaId = input.personaId ?? 'all'
+    const samePersona = (a: string, b: string): boolean =>
+      a === b || ((a === 'all' || a === 'general') && (b === 'all' || b === 'general'))
+    const topicKey = input.topicKey?.trim() ? input.topicKey.trim().toLowerCase() : null
+    const sourceKind = input.sourceKind ?? (input.sourceSessionId ? 'session_summary' : 'inferred')
 
     // Always apply privacy guard before queueing so secrets never sit in review queue
     const titleSanitized = this.privacy.sanitize(input.title.trim(), 'redact').text
@@ -583,7 +590,13 @@ export class MemoryStore {
     for (const row of pendingRows) {
       const existing = this.rowToPendingReview(row)
       const existingText = `${existing.title}\n${existing.pitfallTrigger ?? ''}\n${existing.pitfallFix ?? ''}\n${existing.content}`
-      if (computeDuplicateSimilarity(incomingText, existingText, null, null) >= 0.72) {
+      if (
+        existing.scope === scope &&
+        existing.workspaceId === workspaceId &&
+        samePersona(existing.personaId, personaId) &&
+        existing.topicKey === topicKey &&
+        computeDuplicateSimilarity(incomingText, existingText, null, null) >= 0.72
+      ) {
         return existing
       }
     }
@@ -592,13 +605,20 @@ export class MemoryStore {
     const activeRows = this.db
       .prepare(
         `SELECT * FROM memories
-         WHERE profile = ? AND status = 'active' AND (scope = 'global' OR workspace_id = ?)
+          WHERE profile = ? AND status = 'active' AND (scope = 'global' OR workspace_id = ?)
          ORDER BY updated_at DESC LIMIT 120`,
       )
       .all(profile, workspaceId) as unknown as RawMemoryRow[]
     for (const row of activeRows) {
       const activeText = `${row.title}\n${row.pitfall_trigger ?? ''}\n${row.pitfall_fix ?? ''}\n${row.content}`
-      if (computeDuplicateSimilarity(incomingText, activeText, null, null) >= 0.75) {
+      if (
+        (row.scope === scope || row.scope === 'global') &&
+        (row.scope === 'global' || row.workspace_id === workspaceId) &&
+        samePersona(row.persona_id || 'all', personaId) &&
+        Boolean(row.session_only) === Boolean(input.sessionOnly) &&
+        (!input.sessionOnly || row.source_session_id === (input.sourceSessionId ?? null)) &&
+        computeDuplicateSimilarity(incomingText, activeText, null, null) >= 0.75
+      ) {
         return null
       }
     }
@@ -607,13 +627,20 @@ export class MemoryStore {
     const now = Date.now()
     const tags = Array.isArray(input.tags) ? input.tags.filter(t => typeof t === 'string' && t.trim()) : []
     const confidence = Math.max(0.1, Math.min(1, input.confidence ?? 0.78))
+    const target = input.supersedesId ? this.getById(input.supersedesId) : null
+    const targetRevision = target?.revision ?? null
+    const exactTopicTarget = topicKey
+      ? this.db.prepare(`SELECT revision FROM memories WHERE profile = ? AND status = 'active' AND scope = ? AND workspace_id = ? AND COALESCE(persona_id, 'all') = ? AND topic_key = ? ORDER BY updated_at DESC LIMIT 1`)
+          .get(profile, scope, workspaceId, personaId, topicKey) as { revision: number } | undefined
+      : undefined
 
     this.db
       .prepare(
         `INSERT INTO pending_reviews (
           id, profile, workspace_id, tier, category, scope, persona_id,
-          title, content, pitfall_trigger, pitfall_fix, tags_json, confidence, source_session_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           title, content, pitfall_trigger, pitfall_fix, tags_json, confidence, source_session_id,
+           topic_key, supersedes_id, session_only, source_kind, target_revision, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -630,6 +657,11 @@ export class MemoryStore {
         JSON.stringify(tags),
         confidence,
         input.sourceSessionId ?? null,
+        topicKey,
+        input.supersedesId ?? null,
+        input.sessionOnly ? 1 : 0,
+        sourceKind,
+        targetRevision ?? exactTopicTarget?.revision ?? null,
         now,
       )
 
@@ -648,6 +680,13 @@ export class MemoryStore {
       tags,
       confidence,
       sourceSessionId: input.sourceSessionId ?? null,
+      sourceKind,
+      topicKey,
+      supersedesId: input.supersedesId ?? null,
+      sessionOnly: Boolean(input.sessionOnly),
+      confirmed: false,
+      lastValidatedAt: null,
+      targetRevision: targetRevision ?? exactTopicTarget?.revision ?? null,
       createdAt: now,
     }
   }
@@ -675,6 +714,13 @@ export class MemoryStore {
       tags,
       confidence: Number(row['confidence'] ?? 0.78),
       sourceSessionId: row['source_session_id'] != null ? String(row['source_session_id']) : null,
+      sourceKind: String(row['source_kind'] ?? 'inferred') as PendingMemoryReview['sourceKind'],
+      topicKey: row['topic_key'] != null ? String(row['topic_key']) : null,
+      supersedesId: row['supersedes_id'] != null ? String(row['supersedes_id']) : null,
+      sessionOnly: Boolean(row['session_only']),
+      confirmed: false,
+      lastValidatedAt: null,
+      targetRevision: row['target_revision'] != null ? Number(row['target_revision']) : null,
       createdAt: Number(row['created_at']),
     }
   }
@@ -1323,6 +1369,9 @@ export class MemoryStore {
     const profile = input.profile ?? this.config.profile
     const personaId = input.personaId?.trim() || this.cachedActivePersona || 'general'
     const topicKey = input.topicKey?.trim() ? input.topicKey.trim().toLowerCase() : null
+    const sourceKind: MemorySourceKind = input.sourceKind ?? 'user_confirmed'
+    const confirmed = input.confirmed ?? sourceKind === 'user_confirmed'
+    const lastValidatedAt = input.lastValidatedAt === undefined ? (confirmed ? now : null) : input.lastValidatedAt
     const confidence = Math.max(0.1, Math.min(1.0, input.confidence ?? (tier === 'L0' ? 1.0 : 0.8)))
     const importance = Math.max(0.1, Math.min(3.0, input.importance ?? (tier === 'L0' ? 2.0 : 1.0)))
     const resolvedExpiresAt: number | null =
@@ -1356,18 +1405,41 @@ export class MemoryStore {
         const found = this.db
           .prepare('SELECT * FROM memories WHERE id = ?')
           .get(input.supersedesId) as RawMemoryRow | undefined
-        if (found && found.status === 'active') {
+        const samePartition =
+          found &&
+          found.profile === profile &&
+          found.scope === scope &&
+          found.workspace_id === workspaceId &&
+          Boolean(found.session_only) === Boolean(input.sessionOnly) &&
+          (!input.sessionOnly || found.source_session_id === (input.sourceSessionId ?? null))
+        if (found && found.status === 'active' && samePartition && (!found.confirmed || confirmed)) {
           targetToSupersede = found
+        } else {
+          throw new Error('Cannot supersede a memory outside this scope or with lower confirmation status')
         }
       } else if (topicKey) {
         const found = this.db
           .prepare(
-            `SELECT * FROM memories
-             WHERE profile = ? AND status = 'active' AND scope = ? AND workspace_id = ? AND topic_key = ?
-             ORDER BY revision DESC, updated_at DESC LIMIT 1`,
-          )
-          .get(profile, scope, workspaceId, topicKey) as RawMemoryRow | undefined
+             `SELECT * FROM memories
+              WHERE profile = ? AND status = 'active' AND scope = ? AND workspace_id = ?
+                AND COALESCE(persona_id, 'all') = ? AND COALESCE(session_only, 0) = ?
+                AND (? = 0 OR source_session_id = ?) AND topic_key = ?
+              ORDER BY revision DESC, updated_at DESC LIMIT 1`,
+           )
+           .get(
+             profile,
+             scope,
+             workspaceId,
+             personaId,
+             input.sessionOnly ? 1 : 0,
+             input.sessionOnly ? 1 : 0,
+             input.sourceSessionId ?? null,
+             topicKey,
+           ) as RawMemoryRow | undefined
         if (found) {
+          if (found.confirmed && !confirmed) {
+            throw new Error('An unconfirmed memory cannot replace a confirmed memory on the same topic')
+          }
           if (found.fingerprint === fingerprint) {
             // Identical content on same topicKey -> reinforce in place
             const mergedTags = mergeTags(rowToRecord(found).tags, cleanTags)
@@ -1411,11 +1483,22 @@ export class MemoryStore {
       if (!targetToSupersede) {
         const exact = this.db
           .prepare(
-            `SELECT * FROM memories
-             WHERE profile = ? AND status = 'active' AND scope = ? AND workspace_id = ? AND fingerprint = ?
-             LIMIT 1`,
-          )
-          .get(profile, scope, workspaceId, fingerprint) as RawMemoryRow | undefined
+          `SELECT * FROM memories
+           WHERE profile = ? AND status = 'active' AND scope = ? AND workspace_id = ?
+             AND COALESCE(persona_id, 'all') = ? AND COALESCE(session_only, 0) = ?
+             AND (? = 0 OR source_session_id = ?) AND fingerprint = ?
+           LIMIT 1`,
+        )
+        .get(
+          profile,
+          scope,
+          workspaceId,
+          personaId,
+          input.sessionOnly ? 1 : 0,
+          input.sessionOnly ? 1 : 0,
+          input.sourceSessionId ?? null,
+          fingerprint,
+        ) as RawMemoryRow | undefined
 
         let mergeTarget: RawMemoryRow | undefined = exact
 
@@ -1426,10 +1509,10 @@ export class MemoryStore {
                WHERE profile = ? AND status = 'active'
                  AND COALESCE(persona_id, 'all') = ?
                  AND COALESCE(session_only, 0) = ?
-                 AND ((scope = ? AND workspace_id = ?) OR scope = 'global')
+                 AND ((scope = ? AND workspace_id = ?) OR (scope = 'global' AND ? = 'global'))
                ORDER BY updated_at DESC LIMIT 120`,
             )
-            .all(profile, personaId, input.sessionOnly ? 1 : 0, scope, workspaceId) as unknown as RawMemoryRow[]
+            .all(profile, personaId, input.sessionOnly ? 1 : 0, scope, workspaceId, scope) as unknown as RawMemoryRow[]
 
           const incomingCompare = `${titleSan.text}\n${pitfallTriggerSan?.text ?? ''}\n${pitfallFixSan?.text ?? ''}\n${contentSan.text}`
           let bestSim = 0
@@ -1442,12 +1525,16 @@ export class MemoryStore {
             // Distinct explicit topicKeys require stronger similarity (>=0.85) to collapse LLM-invented aliases
             if (topicKey && cand.topic_key && cand.topic_key !== topicKey && sim < 0.85) continue
 
-            const sameScope = cand.scope === scope && cand.workspace_id === workspaceId
-            const requiredThreshold = sameScope
-              ? cand.tier === tier
-                ? this.config.metabolism.nearDuplicateThreshold
-                : Math.max(this.config.metabolism.nearDuplicateThreshold, 0.82)
-              : 0.85
+             const sameScope =
+              cand.scope === scope &&
+              cand.workspace_id === workspaceId &&
+              (cand.persona_id || 'all') === personaId &&
+              Boolean(cand.session_only) === Boolean(input.sessionOnly) &&
+              (!input.sessionOnly || cand.source_session_id === (input.sourceSessionId ?? null))
+            if (!sameScope) continue
+             const requiredThreshold = cand.tier === tier
+               ? this.config.metabolism.nearDuplicateThreshold
+               : Math.max(this.config.metabolism.nearDuplicateThreshold, 0.82)
 
             if (sim >= requiredThreshold && sim > bestSim) {
               bestSim = sim
@@ -1458,7 +1545,9 @@ export class MemoryStore {
 
         if (mergeTarget) {
           const mergedTags = mergeTags(rowToRecord(mergeTarget).tags, cleanTags)
-          const newConf = reinforceConfidence(mergeTarget.confidence, confidence)
+          const newConf = mergeTarget.confirmed && !confirmed
+            ? mergeTarget.confidence
+            : reinforceConfidence(mergeTarget.confidence, confidence)
           const nextTier = tierRank(tier) > tierRank(mergeTarget.tier) ? tier : mergeTarget.tier
           const nextImportance = Math.max(mergeTarget.importance, importance)
           const nextScope: MemoryScope =
@@ -1470,9 +1559,11 @@ export class MemoryStore {
           const incomingRichness = extractSimilarityShingles(
             stripBoilerplateForDedup(`${titleSan.text}\n${contentSan.text}`),
           ).size
-          const useIncoming =
-            incomingRichness > existingRichness ||
-            (incomingRichness === existingRichness && contentSan.text.length > mergeTarget.content.length)
+           const useIncoming =
+             (!mergeTarget.confirmed || confirmed) &&
+             (incomingRichness > existingRichness ||
+               incomingRichness === existingRichness &&
+               contentSan.text.length > mergeTarget.content.length)
           const richerTitle = useIncoming ? titleSan.text : mergeTarget.title
           const richerContent = useIncoming ? contentSan.text : mergeTarget.content
           const richerSummary = useIncoming ? summarySan.text : mergeTarget.summary
@@ -1501,9 +1592,12 @@ export class MemoryStore {
                SET tier = ?, scope = ?, workspace_id = ?, importance = ?,
                    title = ?, content = ?, summary = ?, pitfall_trigger = ?, pitfall_fix = ?,
                    tags_json = ?, cjk_grams = ?,
-                   confidence = ?, hit_count = hit_count + 1,
-                   updated_at = ?, last_accessed_at = ?, redaction_count = redaction_count + ?,
-                   expires_at = ?
+                    confidence = ?, hit_count = hit_count + 1,
+                    source_kind = CASE WHEN ? = 1 THEN ? ELSE source_kind END,
+                    confirmed = CASE WHEN ? = 1 THEN 1 ELSE confirmed END,
+                    last_validated_at = CASE WHEN ? = 1 THEN ? ELSE last_validated_at END,
+               updated_at = ?, last_accessed_at = ?, redaction_count = redaction_count + ?,
+                expires_at = ?
                WHERE id = ?`,
             )
             .run(
@@ -1518,11 +1612,16 @@ export class MemoryStore {
               richerFix,
               JSON.stringify(mergedTags),
               richerGrams,
-              newConf,
-              now,
-              now,
-              totalRedactions,
-              nextExpiresAt,
+               newConf,
+               confirmed ? 1 : 0,
+               sourceKind,
+               confirmed ? 1 : 0,
+               confirmed ? 1 : 0,
+               lastValidatedAt,
+               now,
+               now,
+               totalRedactions,
+               nextExpiresAt,
               mergeTarget.id,
             )
           this.indexFts({
@@ -1579,8 +1678,9 @@ export class MemoryStore {
              tags_json, cjk_grams, fingerprint, embedding,
              confidence, importance, hit_count, revision, status,
              supersedes_id, superseded_by, change_reason, source_session_id, session_only, paused,
-             redaction_count, created_at, updated_at, last_accessed_at, trashed_at, expires_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+              redaction_count, created_at, updated_at, last_accessed_at, trashed_at, expires_at,
+              source_kind, confirmed, last_validated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
         )
         .run(
           newId,
@@ -1613,6 +1713,9 @@ export class MemoryStore {
           now,
           now,
           resolvedExpiresAt,
+          sourceKind,
+          confirmed ? 1 : 0,
+          lastValidatedAt,
         )
 
       // Auto-link with up to 3 recent active memories in the same session or sharing a visible tag
@@ -1943,6 +2046,25 @@ export class MemoryStore {
     this.assertOpen()
     const row = this.stmtGetById.get(id) as RawMemoryRow | undefined
     return row ? rowToRecord(row) : null
+  }
+
+  listMemoryAudit(options?: { status?: MemoryStatus; limit?: number }): MemoryAuditEntry[] {
+    this.assertOpen()
+    const status = options?.status ?? 'active'
+    const limit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)))
+    const rows = this.db.prepare(
+      'SELECT id, title, source_kind, confirmed, topic_key, status, created_at, updated_at FROM memories WHERE profile = ? AND status = ? ORDER BY updated_at DESC LIMIT ?',
+    ).all(this.config.profile, status, limit) as Array<Record<string, unknown>>
+    return rows.map(row => ({
+      id: String(row['id']),
+      title: String(row['title']),
+      sourceKind: String(row['source_kind'] ?? 'legacy') as MemoryAuditEntry['sourceKind'],
+      confirmed: Boolean(row['confirmed']),
+      topicKey: row['topic_key'] == null ? null : String(row['topic_key']),
+      status: String(row['status']) as MemoryStatus,
+      createdAt: Number(row['created_at']),
+      updatedAt: Number(row['updated_at']),
+    }))
   }
 
   /** Lightweight tag enrichment helper (updates tags_json + FTS without creating a revision). */
@@ -2424,6 +2546,24 @@ export class MemoryStore {
       )
       .all(...params) as Array<Record<string, unknown>>
     return rows.map(r => this.rowToSession(r))
+  }
+
+  listHistoricalReferences(options?: {
+    workspaceId?: string
+    excludeSessionId?: string | null
+    limit?: number
+    maxAgeDays?: number
+    now?: number
+  }): HistoricalReference[] {
+    return this.listRecentSessionSummaries(options).map(session => ({
+      kind: 'history_reference' as const,
+      sessionId: session.sessionId,
+      workspaceId: session.workspaceId,
+      title: session.title,
+      summary: session.summary ?? '',
+      occurredAt: session.lastSeenAt,
+      ref: { sessionId: session.sessionId },
+    }))
   }
 
   /** Record human-friendly folder metadata for an internal workspace key. */

@@ -296,7 +296,7 @@ export class PromptInjector {
                     return {
                         item: s,
                         score: recentSessions.length - idx,
-                        line: `- [${formatRelativeRecency(s.lastSeenAt, now)}] ${body}`,
+                        line: `- [历史摘要|${formatRelativeRecency(s.lastSeenAt, now)}|session=${s.sessionId}] ${body}`,
                     };
                 });
                 const packedSessions = packWithinBudget(sessCandidates, Math.min(120, remForSessions), '## Recent Sessions');

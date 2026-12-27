@@ -93,6 +93,17 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         maxAgeDays?: number;
         now?: number;
     }): ChatSessionInfo[];
+    listHistoricalReferences(options?: {
+        workspaceId?: string;
+        excludeSessionId?: string | null;
+        limit?: number;
+        maxAgeDays?: number;
+        now?: number;
+    }): import("./types.js").HistoricalReference[];
+    listMemoryAudit(options?: {
+        status?: MemoryStatus;
+        limit?: number;
+    }): import("./types.js").MemoryAuditEntry[];
     setMemoryPaused(id: string, paused: boolean): MemoryRecord | null;
     listActivity(limit?: number): ActivityLogEntry[];
     logActivity(entry: {
@@ -146,6 +157,12 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         approvedCount: number;
     }>;
     save(input: UpsertMemoryInput): Promise<UpsertMemoryResult>;
+    saveFromHistoryReference(input: {
+        sessionId: string;
+        workspaceId: string;
+        expectedSummary: string;
+        memory: UpsertMemoryInput;
+    }): Promise<UpsertMemoryResult>;
     private readonly backgroundTasks;
     /** Preview helper matching real recall behavior (local hybrid -> broad intent -> Smart fallback). */
     recallFallbackForPreview(params: {

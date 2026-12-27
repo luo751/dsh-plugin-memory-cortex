@@ -121,8 +121,10 @@ export function executeBucketedTidy(ctx, workspaceId, now = Date.now()) {
                 if (sim >= required) {
                     consumed.add(dup.id);
                     const mergedTags = mergeTags(keepEntry.tags, dupEntry.tags);
-                    const newConf = reinforceConfidence(keep.confidence, dup.confidence);
-                    const useDup = dupEntry.richness > keepEntry.richness;
+                    const newConf = keep.confirmed && !dup.confirmed
+                        ? keep.confidence
+                        : reinforceConfidence(keep.confidence, dup.confidence);
+                    const useDup = (!keep.confirmed || dup.confirmed) && dupEntry.richness > keepEntry.richness;
                     const nextTitle = useDup ? dup.title : keep.title;
                     const nextContent = useDup ? dup.content : keep.content;
                     const nextSummary = useDup ? dup.summary : keep.summary;
@@ -130,9 +132,12 @@ export function executeBucketedTidy(ctx, workspaceId, now = Date.now()) {
                     ctx.db
                         .prepare(`UPDATE memories
                SET title = ?, content = ?, summary = ?, cjk_grams = ?,
-                   confidence = ?, tags_json = ?, hit_count = hit_count + ?, updated_at = ?
-               WHERE id = ?`)
-                        .run(nextTitle, nextContent, nextSummary, nextGrams, newConf, JSON.stringify(mergedTags), dup.hit_count + 1, now, keep.id);
+                    confidence = ?, tags_json = ?, hit_count = hit_count + ?, updated_at = ?,
+                    source_kind = CASE WHEN ? = 1 THEN source_kind ELSE ? END,
+                    confirmed = CASE WHEN ? = 1 THEN confirmed ELSE ? END,
+                    last_validated_at = CASE WHEN ? = 1 THEN last_validated_at ELSE NULL END
+                WHERE id = ?`)
+                        .run(nextTitle, nextContent, nextSummary, nextGrams, newConf, JSON.stringify(mergedTags), dup.hit_count + 1, now, keep.confirmed ? 1 : 0, keep.source_kind ?? 'legacy', keep.confirmed ? 1 : 0, keep.confirmed ? 1 : 0, keep.confirmed ? 1 : 0, keep.id);
                     keepEntry.tags = mergedTags;
                     if (useDup) {
                         keepEntry.text = dupEntry.text;

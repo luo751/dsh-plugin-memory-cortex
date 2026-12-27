@@ -163,6 +163,8 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
         category: MemoryCategory
         scope: MemoryScope
         status: string
+        sourceKind: string
+        confirmed: boolean
         title: string
         summary: string
         content?: string
@@ -210,13 +212,15 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
                 category: { type: 'string' },
                 scope: { type: 'string' },
                 status: { type: 'string' },
+                sourceKind: { type: 'string' },
+                confirmed: { type: 'boolean' },
                 title: { type: 'string' },
                 summary: { type: 'string' },
                 content: { type: 'string' },
                 score: { type: 'number' },
                 revision: { type: 'integer' },
               },
-              required: ['id', 'tier', 'category', 'scope', 'status', 'title', 'summary', 'score', 'revision'],
+              required: ['id', 'tier', 'category', 'scope', 'status', 'sourceKind', 'confirmed', 'title', 'summary', 'score', 'revision'],
             },
           },
         },
@@ -231,7 +235,7 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
               : val.items
                   .map(
                     i =>
-                      `- [${i.id}|${i.tier}:${i.category}|${i.status}|score=${i.score.toFixed(3)}] ${i.title}: ${i.content ?? i.summary}`,
+                      `- [${i.id}|${i.tier}:${i.category}|${i.status}|${i.sourceKind}|confirmed=${i.confirmed}|score=${i.score.toFixed(3)}] ${i.title}: ${i.content ?? i.summary}`,
                   )
                   .join('\n'),
         },
@@ -268,6 +272,8 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
             category: r.category,
             scope: r.scope,
             status: r.status,
+            sourceKind: r.sourceKind,
+            confirmed: r.confirmed,
             title: r.title,
             summary: r.summary,
             content: r.content,
@@ -298,6 +304,8 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
           category: r.record.category,
           scope: r.record.scope,
           status: r.record.status,
+          sourceKind: r.record.sourceKind,
+          confirmed: r.record.confirmed,
           title: r.record.title,
           summary: r.record.summary,
           score: r.score,

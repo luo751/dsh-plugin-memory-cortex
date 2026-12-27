@@ -556,6 +556,20 @@ export class MemoryCortexService implements MemoryCortexApi {
     return this.store.listRecentSessionSummaries(options)
   }
 
+  listHistoricalReferences(options?: {
+    workspaceId?: string
+    excludeSessionId?: string | null
+    limit?: number
+    maxAgeDays?: number
+    now?: number
+  }) {
+    return this.store.listHistoricalReferences(options)
+  }
+
+  listMemoryAudit(options?: { status?: MemoryStatus; limit?: number }) {
+    return this.store.listMemoryAudit(options)
+  }
+
   setMemoryPaused(id: string, paused: boolean): MemoryRecord | null {
     return this.store.setMemoryPaused(id, paused)
   }
@@ -721,6 +735,13 @@ export class MemoryCortexService implements MemoryCortexApi {
       this.store.deletePendingReview(id)
       return { approved: false }
     }
+    if (item.targetRevision !== null) {
+      const target = item.supersedesId ? this.store.getById(item.supersedesId) : null
+      if (target && (target.status !== 'active' || target.revision !== item.targetRevision)) {
+        this.store.deletePendingReview(id)
+        return { approved: false }
+      }
+    }
     const res = await this.save({
       tier: item.tier,
       category: item.category,
@@ -736,6 +757,12 @@ export class MemoryCortexService implements MemoryCortexApi {
       confidence: item.confidence,
       changeReason: 'Approved from pending review queue',
       sourceSessionId: item.sourceSessionId,
+      sourceKind: 'user_confirmed',
+      confirmed: true,
+      lastValidatedAt: Date.now(),
+      topicKey: item.topicKey,
+      supersedesId: item.supersedesId,
+      sessionOnly: item.sessionOnly,
     })
     this.store.deletePendingReview(id)
     return { approved: true, record: res.record }
@@ -786,6 +813,32 @@ export class MemoryCortexService implements MemoryCortexApi {
       }
     }
     return res
+  }
+
+  async saveFromHistoryReference(input: {
+    sessionId: string
+    workspaceId: string
+    expectedSummary: string
+    memory: UpsertMemoryInput
+  }): Promise<UpsertMemoryResult> {
+    const session = this.store.getSession(input.sessionId)
+    if (
+      !session ||
+      session.memoryPaused ||
+      session.workspaceId !== input.workspaceId ||
+      !session.summary ||
+      session.summary !== input.expectedSummary
+    ) {
+      throw new Error('History reference is stale, paused, or outside the requested workspace')
+    }
+    return this.save({
+      ...input.memory,
+      workspaceId: input.workspaceId,
+      sourceSessionId: input.sessionId,
+      sourceKind: 'session_summary',
+      confirmed: true,
+      lastValidatedAt: Date.now(),
+    })
   }
 
   private readonly backgroundTasks = new Set<Promise<void>>()

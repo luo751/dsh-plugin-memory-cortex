@@ -5,6 +5,7 @@ import type {
   MemoryRecord,
   MemoryRevision,
   MemoryScope,
+  MemorySourceKind,
   MemoryStatus,
   MemoryTier,
   RevisionAction,
@@ -38,6 +39,9 @@ export interface RawMemoryRow {
   superseded_by: string | null
   change_reason: string | null
   source_session_id: string | null
+  source_kind?: MemorySourceKind | null
+  confirmed?: number | null
+  last_validated_at?: number | null
   session_only?: number | null
   paused?: number | null
   redaction_count: number
@@ -99,6 +103,9 @@ export function rowToRecord(row: RawMemoryRow): MemoryRecord {
     supersededBy: row.superseded_by,
     changeReason: row.change_reason,
     sourceSessionId: row.source_session_id,
+    sourceKind: row.source_kind ?? 'user_confirmed',
+    confirmed: row.confirmed == null ? true : Boolean(row.confirmed),
+    lastValidatedAt: row.last_validated_at != null ? Number(row.last_validated_at) : null,
     sessionOnly: Boolean(row.session_only),
     paused: Boolean(row.paused),
     redactionCount: row.redaction_count,
@@ -194,6 +201,9 @@ export function initStoreSchema(db: DatabaseSync, dbPath: string): void {
       superseded_by TEXT,
       change_reason TEXT,
       source_session_id TEXT,
+      source_kind TEXT NOT NULL DEFAULT 'user_confirmed' CHECK (source_kind IN ('user_confirmed', 'session_summary', 'tool_result', 'inferred', 'imported', 'legacy')),
+      confirmed INTEGER NOT NULL DEFAULT 1,
+      last_validated_at INTEGER,
       redaction_count INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
@@ -404,6 +414,22 @@ export function migrateStoreSchema(db: DatabaseSync): void {
   if (!colSet.has('expires_at')) {
     db.exec('ALTER TABLE memories ADD COLUMN expires_at INTEGER;')
   }
+  if (!colSet.has('source_kind')) {
+    db.exec("ALTER TABLE memories ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'legacy';")
+  }
+  if (!colSet.has('confirmed')) {
+    db.exec('ALTER TABLE memories ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0;')
+  }
+  if (!colSet.has('last_validated_at')) {
+    db.exec('ALTER TABLE memories ADD COLUMN last_validated_at INTEGER;')
+  }
+  const pendingCols = db.prepare('PRAGMA table_info(pending_reviews)').all() as Array<{ name: string }>
+  const pendingSet = new Set(pendingCols.map(c => c.name))
+  if (!pendingSet.has('topic_key')) db.exec('ALTER TABLE pending_reviews ADD COLUMN topic_key TEXT;')
+  if (!pendingSet.has('supersedes_id')) db.exec('ALTER TABLE pending_reviews ADD COLUMN supersedes_id TEXT;')
+  if (!pendingSet.has('session_only')) db.exec('ALTER TABLE pending_reviews ADD COLUMN session_only INTEGER NOT NULL DEFAULT 0;')
+  if (!pendingSet.has('source_kind')) db.exec("ALTER TABLE pending_reviews ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'inferred';")
+  if (!pendingSet.has('target_revision')) db.exec('ALTER TABLE pending_reviews ADD COLUMN target_revision INTEGER;')
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_memories_persona

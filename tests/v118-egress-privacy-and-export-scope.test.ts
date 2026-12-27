@@ -16,6 +16,48 @@ import type { DistillLlmAdapter } from '../src/types.js'
 import { MemoryWebUiServer } from '../src/webui.js'
 
 describe('v1.18.0 Egress Privacy Guard & Workspace-Scoped JSON Export', () => {
+  it('tracks provenance, keeps inferred memories unconfirmed, and exposes read-only history references', async () => {
+    const svc = new MemoryCortexService(resolveConfig({ dbPath: ':memory:', metabolism: { maintenanceIntervalMs: 0 } }))
+    try {
+      const inferred = await svc.save({
+        title: '自动推断偏好',
+        content: '用户可能偏好简短回答',
+        category: 'preference',
+        topicKey: 'preference:reply-style',
+        sourceKind: 'inferred',
+        confirmed: false,
+      })
+      assert.equal(inferred.record.sourceKind, 'inferred')
+      assert.equal(inferred.record.confirmed, false)
+      assert.equal(inferred.record.lastValidatedAt, null)
+
+      const confirmed = await svc.save({
+        title: '回答风格',
+        content: '回答请简短直接',
+        category: 'preference',
+        topicKey: 'preference:reply-style',
+        sourceKind: 'user_confirmed',
+        confirmed: true,
+      })
+      assert.equal(confirmed.record.confirmed, true)
+      assert.equal(confirmed.record.supersedesId, inferred.record.id)
+
+      svc.registerSession({ sessionId: 'history-1', workspaceId: svc.workspaceId, title: '旧会话' })
+      svc.updateSessionSummary('history-1', '讨论了发布流程', svc.workspaceId)
+      const refs = svc.listHistoricalReferences({ workspaceId: svc.workspaceId, now: Date.now(), maxAgeDays: 1 })
+      assert.equal(refs.length, 1)
+      assert.equal(refs[0]!.kind, 'history_reference')
+      assert.equal(refs[0]!.sessionId, 'history-1')
+
+      const audit = svc.listMemoryAudit()
+      assert.equal(audit.length, 1)
+      assert.equal(audit[0]!.sourceKind, 'user_confirmed')
+      assert.equal(audit[0]!.confirmed, true)
+    } finally {
+      await svc.dispose()
+    }
+  })
+
   it('sanitizes outbound Smart-mode LLM prompts in redact mode and blocks them outright in reject mode', async () => {
     const capturedPrompts: string[] = []
     const spyLlm: DistillLlmAdapter = {

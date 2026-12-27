@@ -478,6 +478,9 @@ export class AsyncDistiller {
           ttlDays,
           changeReason: cand.reason ?? 'Async turn distillation',
           sourceSessionId: payload.sessionId ?? null,
+          sourceKind: 'inferred' as const,
+          confirmed: false,
+          lastValidatedAt: null,
         }
         if (reviewMode) {
           this.store.addPendingReview(candInput)
