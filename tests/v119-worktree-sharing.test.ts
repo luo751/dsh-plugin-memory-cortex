@@ -10,6 +10,7 @@ import {
   resolveConfig,
 } from '../src/index.js'
 import { createMemoryTools } from '../src/tools.js'
+import { MemoryWebUiServer } from '../src/webui.js'
 
 function tryGit(args: string[], cwd: string): boolean {
   try {
@@ -247,6 +248,47 @@ describe('v1.19 Git Worktree Project-Level Memory Sharing', () => {
       const flushedDecisions = svc.list({ status: 'active', category: 'decision' })
       assert.ok(flushedDecisions.some(d => d.content.includes('分页返回结构')))
     } finally {
+      await svc.dispose()
+    }
+  })
+
+  it('returns rawSummary on preview recentSessions so redacted summaries save cleanly via historical-references API', async () => {
+    const cfg = resolveConfig({
+      dbPath: ':memory:',
+      metabolism: { maintenanceIntervalMs: 0 },
+      webUi: { port: 0 },
+    })
+    const svc = new MemoryCortexService(cfg)
+    const webUi = new MemoryWebUiServer(svc, cfg)
+    const url = await webUi.start()
+    try {
+      const rawSummary = '部署配置使用密钥 [REDACTED:API_KEY] 完成鉴权'
+      svc.registerSession({ sessionId: 's-redacted-ref', workspaceId: svc.workspaceId, title: '部署鉴权讨论' })
+      svc.updateSessionSummary('s-redacted-ref', rawSummary, svc.workspaceId)
+
+      const prevRes = await fetch(`${url}/api/preview?folder=${encodeURIComponent(svc.workspaceId)}&lang=zh`)
+      assert.equal(prevRes.status, 200)
+      const prev = (await prevRes.json()) as {
+        recentSessions: Array<{ sessionId: string; folderKey: string; summary: string; rawSummary: string }>
+      }
+      const ref = prev.recentSessions.find(s => s.sessionId === 's-redacted-ref')
+      assert.ok(ref, 'Expected session summary in preview recentSessions')
+      assert.ok(ref.summary.includes('[已脱敏]'), 'Display summary should be humanized')
+      assert.equal(ref.rawSummary, rawSummary, 'rawSummary must preserve exact DB string')
+
+      const saveRes = await fetch(`${url}/api/historical-references/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'dsh-memory-cortex' },
+        body: JSON.stringify({
+          sessionId: ref.sessionId,
+          workspaceId: ref.folderKey,
+          expectedSummary: ref.rawSummary,
+          memory: { title: '部署鉴权讨论', content: ref.rawSummary, scope: 'workspace', category: 'experience' },
+        }),
+      })
+      assert.equal(saveRes.status, 201, 'Saving redacted history reference with rawSummary must succeed')
+    } finally {
+      await webUi.stop()
       await svc.dispose()
     }
   })

@@ -1059,7 +1059,7 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
             '<div class="preview-mini-item" style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">' +
               '<div style="min-width:0;flex:1;"><strong>' + escapeHtml(s.title) + '</strong><div style="color:var(--text-secondary);margin-top:2px;">' + escapeHtml(s.summary) + '</div></div>' +
               (s.sessionId && s.folderKey
-                ? '<button type="button" class="btn btn-sm" data-action="save-preview-history" data-session-id="' + escapeAttr(s.sessionId) + '" data-folder-key="' + escapeAttr(s.folderKey) + '" data-summary="' + escapeAttr(s.summary) + '" data-title="' + escapeAttr(s.title) + '" style="white-space:nowrap;flex-shrink:0;">' + escapeHtml(saveLabel) + '</button>'
+                ? '<button type="button" class="btn btn-sm" data-action="save-preview-history" data-session-id="' + escapeAttr(s.sessionId) + '" data-folder-key="' + escapeAttr(s.folderKey) + '" data-summary="' + escapeAttr(s.rawSummary || s.summary) + '" data-title="' + escapeAttr(s.title) + '" style="white-space:nowrap;flex-shrink:0;">' + escapeHtml(saveLabel) + '</button>'
                 : '') +
             '</div>'
           ).join('') +

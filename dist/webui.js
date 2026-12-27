@@ -312,10 +312,17 @@ export class MemoryWebUiServer {
             updatedAt: record.updatedAt,
         };
     }
+    resolveFolderProjectKey(folderKey) {
+        if (!folderKey || folderKey === 'global')
+            return null;
+        const ws = this.service.listWorkspaces().find(w => w.workspaceId === folderKey);
+        return ws?.folderPath ? this.service.resolveProjectMemoryKey(ws.folderPath) : null;
+    }
     buildOverview(folderKey, lang, sessionId, onlyThisChat = false) {
         const isGlobalOnly = folderKey === 'global';
         const scopeArg = isGlobalOnly ? 'global' : 'all';
         const wsArg = isGlobalOnly ? undefined : folderKey;
+        const projectKey = isGlobalOnly ? null : this.resolveFolderProjectKey(folderKey);
         const effectiveSessionId = isGlobalOnly ? null : (sessionId ?? null);
         const filterThisChatOnly = Boolean(onlyThisChat && effectiveSessionId);
         const selectedSession = effectiveSessionId ? this.service.getSessionSettings(effectiveSessionId) : null;
@@ -342,6 +349,7 @@ export class MemoryWebUiServer {
         // Single batched query partitioned in memory (includePaused: true so paused items stay visible in UI)
         const allActive = this.service.list({
             workspaceId: wsArg,
+            projectKey,
             personaId: activePersona,
             sessionId: effectiveSessionId,
             onlySessionMemories: filterThisChatOnly,
@@ -971,6 +979,7 @@ export class MemoryWebUiServer {
                 const sessionParam = (parsedUrl.searchParams.get('session') ?? '').trim() || null;
                 const onlyThisChat = parsedUrl.searchParams.get('onlyThisChat') === '1';
                 const isGlobalOnly = folderKey === 'global';
+                const projectKey = isGlobalOnly ? null : this.resolveFolderProjectKey(folderKey);
                 const selectedSession = sessionParam ? this.service.getSessionSettings(sessionParam) : null;
                 const activePersona = selectedSession?.personaOverride ?? this.service.getActivePersona();
                 const folderNames = this.getFolderNameMap(lang);
@@ -981,6 +990,7 @@ export class MemoryWebUiServer {
                     const hits = await this.service.search({
                         query: q,
                         workspaceId: isGlobalOnly ? 'global' : folderKey,
+                        projectKey,
                         personaId: activePersona,
                         sessionId: isGlobalOnly ? null : sessionParam,
                         onlySessionMemories: !isGlobalOnly && onlyThisChat && Boolean(sessionParam),
@@ -1008,6 +1018,7 @@ export class MemoryWebUiServer {
                 else if (group === 'pitfalls') {
                     records = this.service.list({
                         workspaceId: isGlobalOnly ? undefined : folderKey,
+                        projectKey,
                         personaId: activePersona,
                         sessionId: isGlobalOnly ? null : sessionParam,
                         onlySessionMemories: !isGlobalOnly && onlyThisChat && Boolean(sessionParam),
@@ -1022,6 +1033,7 @@ export class MemoryWebUiServer {
                     records = this.service
                         .list({
                         workspaceId: isGlobalOnly ? undefined : folderKey,
+                        projectKey,
                         personaId: activePersona,
                         sessionId: isGlobalOnly ? null : sessionParam,
                         onlySessionMemories: !isGlobalOnly && onlyThisChat && Boolean(sessionParam),
@@ -1091,12 +1103,7 @@ export class MemoryWebUiServer {
                     });
                     return;
                 }
-                const projectKey = isGlobalOnly
-                    ? null
-                    : (() => {
-                        const ws = this.service.listWorkspaces().find(w => w.workspaceId === folderKey);
-                        return ws?.folderPath ? this.service.resolveProjectMemoryKey(ws.folderPath) : null;
-                    })();
+                const projectKey = isGlobalOnly ? null : this.resolveFolderProjectKey(folderKey);
                 const pinned = this.service
                     .list({
                     workspaceId: isGlobalOnly ? undefined : folderKey,
@@ -1161,6 +1168,7 @@ export class MemoryWebUiServer {
                         folderKey: s.workspaceId,
                         title: humanizeMaskedText(s.title, lang),
                         summary: humanizeMaskedText(s.summary ?? '', lang),
+                        rawSummary: s.summary ?? '',
                         lastSeenAt: s.lastSeenAt,
                     }))
                     : [];
@@ -1293,6 +1301,9 @@ export class MemoryWebUiServer {
                     category,
                     scope: sessionOnly ? (folderKey === 'global' ? 'global' : 'workspace') : scopeChoice,
                     workspaceId: scopeChoice === 'global' ? 'global' : folderKey,
+                    projectKey: scopeChoice === 'workspace' && !sessionOnly
+                        ? this.resolveFolderProjectKey(folderKey)
+                        : null,
                     personaId,
                     pitfallTrigger: isPitfall ? pitfallTrigger : null,
                     pitfallFix: isPitfall ? pitfallFix : null,

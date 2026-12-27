@@ -22,6 +22,7 @@ export declare class MemoryWebUiServer {
     private getPersonaMap;
     private getSessionTitleMap;
     private toFriendlyCard;
+    private resolveFolderProjectKey;
     private buildOverview;
     private isLoopbackHost;
     private parseHostParts;
