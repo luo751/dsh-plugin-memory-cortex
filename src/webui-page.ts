@@ -204,7 +204,7 @@ ${WEBUI_STYLES}
             <div class="form-label" id="soulSeedTitle" style="margin-bottom:8px;">${t['soulSeedTitle']}</div>
             <div class="soul-seed-grid" id="soulSeedGrid"></div>
             <div id="soulCustomSeedWrap" style="display:none;margin-top:10px;">
-              <input id="soulCustomSeedInput" class="form-input" type="text" placeholder="${t['soulCustomSeedPlaceholder']}" />
+              <textarea id="soulCustomSeedInput" class="form-textarea" rows="3" style="min-height:76px;" placeholder="${t['soulCustomSeedPlaceholder']}"></textarea>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">

@@ -1,4 +1,5 @@
 import { sanitizeControlAndBidi } from './antibody.js';
+import { cleanSessionSummaryText, isNoiseSessionSummary } from './distiller.js';
 import { computeEffectiveConfidence } from './metabolism.js';
 import { detectTurnMood, renderStaticSoulBlock } from './soul.js';
 import { estimateTokens, packWithinBudget, truncateToTokenBudget } from './tokenizer.js';
@@ -345,9 +346,12 @@ export class PromptInjector {
                 maxAgeDays: 14,
                 now,
             });
-            if (recentSessions.length > 0) {
-                const sessCandidates = recentSessions.map((s, idx) => {
-                    const safeSummary = this.safeLine(s.summary ?? '');
+            const cleanedSessions = recentSessions
+                .map(s => ({ session: s, cleaned: cleanSessionSummaryText(s.summary ?? '') }))
+                .filter(item => !isNoiseSessionSummary(item.cleaned));
+            if (cleanedSessions.length > 0) {
+                const sessCandidates = cleanedSessions.map(({ session: s, cleaned }, idx) => {
+                    const safeSummary = this.safeLine(cleaned);
                     const safeTitle = this.safeLine(s.title);
                     const isGeneric = safeTitle.startsWith('会话 ') ||
                         safeTitle.startsWith('对话 ') ||
@@ -356,7 +360,7 @@ export class PromptInjector {
                     const body = isGeneric ? safeSummary : `${safeTitle}: ${safeSummary}`;
                     return {
                         item: s,
-                        score: recentSessions.length - idx,
+                        score: cleanedSessions.length - idx,
                         line: `- [历史摘要|${formatRelativeRecency(s.lastSeenAt, now)}|session=${s.sessionId}] ${body}`,
                     };
                 });

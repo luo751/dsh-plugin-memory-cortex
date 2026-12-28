@@ -7,6 +7,8 @@ import { describe, it } from 'node:test'
 import vm from 'node:vm'
 import { Context } from '@deepseek-ai/cordis'
 import MemoryCortexPlugin, {
+  buildLocalSessionSummary,
+  cleanSessionSummaryText,
   MemoryCortexService,
   resolveConfig,
   toPinyinSyllables,
@@ -462,6 +464,10 @@ describe('v1.24.0 Performance Hardening, Write-Behind, KV-Cache Freeze, SQL Inde
           }
         }
         const html = await (await fetch(`${uiUrl}/?lang=${lang}`)).text()
+        assert.ok(
+          html.includes('<textarea id="soulCustomSeedInput"'),
+          `Expected multi-line textarea for soulCustomSeedInput in ${lang} HTML`,
+        )
         const match = html.match(/<script>([\s\S]*?)<\/script>/)
         assert.ok(match)
         assert.doesNotThrow(() => new vm.Script(match[1]!, { filename: `v124-${lang}.js` }))
@@ -469,6 +475,45 @@ describe('v1.24.0 Performance Hardening, Write-Behind, KV-Cache Freeze, SQL Inde
           assert.ok(!html.includes(term), `Jargon "${term}" leaked in rendered ${lang} HTML`)
         }
       }
+
+      // 5d. Session summary sanitization: strips <thinking>, Markdown noise, and AI process-narration openers
+      assert.equal(
+        buildLocalSessionSummary('<thinking>**Planning next priorities from review****Assessing...'),
+        null,
+      )
+      assert.equal(
+        buildLocalSessionSummary('', '我看一下这条报错对应的会话记录：先定位它出现在哪次运行、那个 `tool_use` 后面到底缺了什么'),
+        null,
+      )
+      assert.equal(
+        buildLocalSessionSummary(
+          '',
+          '<thinking>Inspecting logs</thinking>\n我看一下这条报错对应的会话记录。最终定位是端口被占用，改为动态端口即可恢复。',
+        ),
+        '最终定位是端口被占用，改为动态端口即可恢复',
+      )
+      assert.equal(
+        cleanSessionSummaryText('<thinking>hidden</thinking> **修复** `SQLite` 索引'),
+        '修复 SQLite 索引',
+      )
+
+      // Legacy dirty summaries in DB are filtered out of both working context and /api/preview
+      uiSvc.registerSession({ sessionId: 's-dirty-think', workspaceId: uiSvc.workspaceId, title: '旧会话1' })
+      uiSvc.store.updateSessionSummary('s-dirty-think', '<thinking>**Planning next priorities from review')
+      uiSvc.registerSession({ sessionId: 's-dirty-proc', workspaceId: uiSvc.workspaceId, title: '旧会话2' })
+      uiSvc.store.updateSessionSummary('s-dirty-proc', '我看一下这条报错对应的会话记录：先定位它出现在哪次运行')
+      uiSvc.registerSession({ sessionId: 's-clean-ok', workspaceId: uiSvc.workspaceId, title: '部署排查' })
+      uiSvc.store.updateSessionSummary('s-clean-ok', '排查并修复了端口占用导致的启动失败问题')
+
+      const working = uiSvc.renderWorkingContext(uiSvc.workspaceId, undefined, 's-current')
+      assert.ok(!working.includes('<thinking>'), 'Dirty <thinking> summary must be filtered from workingContext')
+      assert.ok(!working.includes('我看一下这条报错'), 'Process narration summary must be filtered from workingContext')
+      assert.ok(working.includes('排查并修复了端口占用导致的启动失败问题'), 'Clean session summary must still appear')
+
+      const previewRes = await fetch(`${uiUrl}/api/preview?folderKey=${encodeURIComponent(uiSvc.workspaceId)}&sessionId=s-current`)
+      const previewJson = (await previewRes.json()) as { recentSessions: Array<{ sessionId: string; summary: string }> }
+      assert.equal(previewJson.recentSessions.length, 1)
+      assert.equal(previewJson.recentSessions[0]?.sessionId, 's-clean-ok')
     } finally {
       await webUi.stop()
       await uiSvc.dispose()

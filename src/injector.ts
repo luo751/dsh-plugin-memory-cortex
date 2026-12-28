@@ -1,5 +1,6 @@
 import { sanitizeControlAndBidi } from './antibody.js'
 import type { Config } from './config.js'
+import { cleanSessionSummaryText, isNoiseSessionSummary } from './distiller.js'
 import type { IntelligenceEngine } from './intelligence.js'
 import { computeEffectiveConfidence } from './metabolism.js'
 import type { PrivacyGuard } from './privacy.js'
@@ -404,9 +405,12 @@ export class PromptInjector {
         maxAgeDays: 14,
         now,
       })
-      if (recentSessions.length > 0) {
-        const sessCandidates: BudgetedCandidate<typeof recentSessions[number]>[] = recentSessions.map((s, idx) => {
-          const safeSummary = this.safeLine(s.summary ?? '')
+      const cleanedSessions = recentSessions
+        .map(s => ({ session: s, cleaned: cleanSessionSummaryText(s.summary ?? '') }))
+        .filter(item => !isNoiseSessionSummary(item.cleaned))
+      if (cleanedSessions.length > 0) {
+        const sessCandidates: BudgetedCandidate<typeof recentSessions[number]>[] = cleanedSessions.map(({ session: s, cleaned }, idx) => {
+          const safeSummary = this.safeLine(cleaned)
           const safeTitle = this.safeLine(s.title)
           const isGeneric =
             safeTitle.startsWith('会话 ') ||
@@ -416,7 +420,7 @@ export class PromptInjector {
           const body = isGeneric ? safeSummary : `${safeTitle}: ${safeSummary}`
           return {
             item: s,
-            score: recentSessions.length - idx,
+            score: cleanedSessions.length - idx,
             line: `- [历史摘要|${formatRelativeRecency(s.lastSeenAt, now)}|session=${s.sessionId}] ${body}`,
           }
         })

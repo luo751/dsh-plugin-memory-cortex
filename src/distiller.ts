@@ -54,33 +54,67 @@ const GENERIC_FORGET_TARGETS = new Set([
   'this',
 ])
 
+const ASSISTANT_PROCESS_OPEN_RE =
+  /^(?:(?:好的|好|行|收到|明白|没问题)[，,。！!：:\s]*)?(?:我(?:先|来|这就|马上)?(?:看一下|看看|查一下|查查|排查一下|检查一下|定位一下|读一下|翻一下|搜一下|核对一下|分析一下)|先(?:定位|看|查|检查|排查|分析|确认|翻看|读一下)|让我(?:先)?(?:看|查|检查|定位|分析)|正在(?:检查|排查|定位|查看|分析|读取)|接下来(?:我)?(?:会|先|来)?(?:看|查|检查|定位|排查)|let me (?:check|inspect|look|read|trace|search|verify|investigate)|i(?:'ll| will) (?:check|inspect|look|read|trace|search|first)|checking |looking into |inspecting )/i
+
+/** Strip internal thinking tags, fenced code, and raw Markdown formatting from session summaries. */
+export function cleanSessionSummaryText(raw: string): string {
+  return raw
+    .replace(/<(?:thinking|think|thought|system-reminder)\b[^>]*>[\s\S]*?<\/(?:thinking|think|thought|system-reminder)>/gi, ' ')
+    .replace(/<(?:thinking|think|thought|system-reminder)\b[^>]*>[\s\S]*$/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s*/gm, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(\*\*|__)([^*_]+)\1/g, '$2')
+    .replace(/^\*+\s*/g, '')
+    .replace(/\s*\*+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Detect low-signal, thinking-leak, or AI process-narration snippets unfit for session summaries. */
+export function isNoiseSessionSummary(cleaned: string): boolean {
+  if (!cleaned || cleaned.length < 6) return true
+  if (TRIVIAL_UTTERANCE_RE.test(cleaned)) return true
+  if (ASSISTANT_PROCESS_OPEN_RE.test(cleaned)) return true
+  if (/^<\s*\/?\s*(?:thinking|think|thought|system-reminder)\b/i.test(cleaned)) return true
+  return false
+}
+
 /** Build a concise one-line session summary locally (zero LLM tokens). */
 export function buildLocalSessionSummary(userText: string, assistantText?: string): string | null {
-  const stripAndClean = (raw: string): string =>
+  const stripBlocks = (raw: string): string =>
     raw
-      .replace(/```[\s\S]*?```/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
+      .replace(/<(?:thinking|think|thought|system-reminder)\b[^>]*>[\s\S]*?<\/(?:thinking|think|thought|system-reminder)>/gi, '\n')
+      .replace(/<(?:thinking|think|thought|system-reminder)\b[^>]*>[\s\S]*$/gi, '\n')
+      .replace(/```[\s\S]*?```/g, '\n')
 
-  const pickFirstLine = (raw: string): string => {
-    const lines = raw.replace(/```[\s\S]*?```/g, '\n').split(/[\r\n]+/)
+  const pickFirstUserLine = (raw: string): string => {
+    const lines = stripBlocks(raw).split(/[\r\n]+/)
     for (const line of lines) {
-      const cleaned = stripAndClean(line)
-      if (cleaned.length >= 6 && !TRIVIAL_UTTERANCE_RE.test(cleaned)) {
+      const cleaned = cleanSessionSummaryText(line)
+      if (!isNoiseSessionSummary(cleaned)) {
         return cleaned
       }
     }
     return ''
   }
 
-  let candidate = pickFirstLine(userText)
+  let candidate = pickFirstUserLine(userText)
   if (!candidate && assistantText) {
-    const firstSent = stripAndClean(assistantText).split(/[。！？!?；;]/)[0]?.trim() ?? ''
-    if (firstSent.length >= 6 && !TRIVIAL_UTTERANCE_RE.test(firstSent)) {
-      candidate = firstSent
+    const cleanedAssistant = cleanSessionSummaryText(assistantText)
+    const sentences = cleanedAssistant.split(/[。！？!?；;\r\n]+/)
+    for (const sent of sentences) {
+      const trimmed = sent.trim()
+      if (!isNoiseSessionSummary(trimmed)) {
+        candidate = trimmed
+        break
+      }
     }
   }
-  if (!candidate || candidate.length < 6 || TRIVIAL_UTTERANCE_RE.test(candidate)) {
+  if (!candidate || isNoiseSessionSummary(candidate)) {
     return null
   }
   return candidate.length <= 64 ? candidate : `${candidate.slice(0, 61)}…`

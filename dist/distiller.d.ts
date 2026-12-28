@@ -3,6 +3,10 @@ import type { IntelligenceEngine } from './intelligence.js';
 import type { PrivacyGuard } from './privacy.js';
 import type { MemoryStore } from './store.js';
 import type { DistillLlmAdapter, DistillResult, DistillTurnPayload } from './types.js';
+/** Strip internal thinking tags, fenced code, and raw Markdown formatting from session summaries. */
+export declare function cleanSessionSummaryText(raw: string): string;
+/** Detect low-signal, thinking-leak, or AI process-narration snippets unfit for session summaries. */
+export declare function isNoiseSessionSummary(cleaned: string): boolean;
 /** Build a concise one-line session summary locally (zero LLM tokens). */
 export declare function buildLocalSessionSummary(userText: string, assistantText?: string): string | null;
 /** Extract a specific forget target from natural ZH/EN forget commands, rejecting overly generic words. */

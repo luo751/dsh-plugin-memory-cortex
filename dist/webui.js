@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { cleanSessionSummaryText, isNoiseSessionSummary } from './distiller.js';
 import { computeEffectiveConfidence } from './metabolism.js';
 import { PrivacyInterceptError } from './privacy.js';
 import { SOUL_SEEDS } from './soul.js';
@@ -1385,10 +1386,15 @@ export class MemoryWebUiServer {
                         now,
                     })
                         .map(s => ({
+                        session: s,
+                        cleaned: cleanSessionSummaryText(s.summary ?? ''),
+                    }))
+                        .filter(item => !isNoiseSessionSummary(item.cleaned))
+                        .map(({ session: s, cleaned }) => ({
                         sessionId: s.sessionId,
                         folderKey: s.workspaceId,
                         title: humanizeMaskedText(s.title, lang),
-                        summary: humanizeMaskedText(s.summary ?? '', lang),
+                        summary: humanizeMaskedText(cleaned, lang),
                         rawSummary: s.summary ?? '',
                         lastSeenAt: s.lastSeenAt,
                     }))
