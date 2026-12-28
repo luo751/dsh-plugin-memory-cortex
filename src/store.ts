@@ -1110,7 +1110,7 @@ export class MemoryStore {
       .prepare(
         `SELECT * FROM memories
          WHERE profile = ? AND status = 'active' AND category = 'pitfall'
-           AND COALESCE(paused, 0) = 0
+           AND paused = 0
            AND (expires_at IS NULL OR expires_at > ?)
            AND (persona_id = 'all' OR persona_id = ?)
            AND (scope = 'global' OR workspace_id = ? OR (scope = 'workspace' AND ? IS NOT NULL AND project_key = ? AND COALESCE(session_only, 0) = 0))
@@ -3237,17 +3237,19 @@ export class MemoryStore {
       sessionId?: string | null
       limit?: number
       now?: number
+      skipFlush?: boolean
     },
   ): MemoryRecord[] {
     this.assertOpen()
-    if (this.hasPendingStats()) this.flushPendingStats()
+    if (!options?.skipFlush && this.hasPendingStats()) this.flushPendingStats()
     const limit = Math.max(1, Math.min(8, options?.limit ?? 2))
     const now = options?.now ?? Date.now()
     const linkRows = this.stmtGetRelatedIds.all(memoryId, limit * 4) as Array<{ target_id: string }>
     if (linkRows.length === 0) return []
     const results: MemoryRecord[] = []
     for (const lr of linkRows) {
-      const rec = this.getById(lr.target_id)
+      const raw = this.stmtGetById.get(lr.target_id) as RawMemoryRow | undefined
+      const rec = raw ? rowToRecord(raw) : null
       if (!rec || rec.status !== 'active' || rec.paused) continue
       if (rec.expiresAt != null && rec.expiresAt <= now) continue
       const sharedProjectMatch = Boolean(
@@ -3571,8 +3573,8 @@ export class MemoryStore {
     const limit = Math.max(1, Math.min(10, Math.floor(options?.limit ?? 5)))
 
     const where: string[] = [
-      'COALESCE(archived, 0) = 0',
-      'COALESCE(memory_paused, 0) = 0',
+      'archived = 0',
+      'memory_paused = 0',
       'summary IS NOT NULL',
       "TRIM(summary) != ''",
       'last_seen_at >= ?',

@@ -137,11 +137,20 @@ describe('v1.24.0 Performance Hardening, Write-Behind, KV-Cache Freeze, SQL Inde
       // Immediately after buildRecallReminder, stats are buffered in memory (not yet flushed synchronously!)
       assert.equal(svc.store.hasPendingStats(), true, 'Hot-path stats should be buffered in Write-Behind queue')
 
+      // Rapid-fire second buildRecallReminder (<1.5s) calling getRelatedMemories(skipFlush: true) must still NOT flush synchronously
+      await svc.buildRecallReminder({
+        sessionId: 's-wb-burst',
+        workspaceId: svc.workspaceId,
+        query: '热路径批量提交规范',
+        turn: 1,
+      })
+      assert.equal(svc.store.hasPendingStats(), true, 'Rapid-fire buildRecallReminder must keep Write-Behind queue unflushed')
+
       // Enqueue an outcome as well, then read via getById -> Read-Your-Writes automatically flushes!
       svc.enqueueHotPathStats({ outcome: { ids: [m1.record.id], kind: 'helpful' } })
       const refreshed1 = svc.getById(m1.record.id)!
       assert.equal(svc.store.hasPendingStats(), false, 'getById must flush pending stats (Read-Your-Writes)')
-      assert.equal(refreshed1.hitCount, 1)
+      assert.equal(refreshed1.hitCount, 2)
       assert.equal(refreshed1.helpfulCount ?? 0, 1)
 
       const related = svc.store.getRelatedMemories(m1.record.id, { workspaceId: svc.workspaceId })
@@ -305,6 +314,20 @@ describe('v1.24.0 Performance Hardening, Write-Behind, KV-Cache Freeze, SQL Inde
         `Expected query plan to use idx_sessions_recent, got: ${planText}`,
       )
       assert.ok(!planText.includes('SCAN sessions'), `Must not full-scan sessions table: ${planText}`)
+
+      const pitfallPlan = db
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT * FROM memories
+           WHERE profile = 'default' AND status = 'active' AND category = 'pitfall' AND paused = 0
+           ORDER BY importance DESC LIMIT 80`,
+        )
+        .all() as Array<{ detail: string }>
+      const pitfallPlanText = pitfallPlan.map(p => p.detail).join(' ')
+      assert.ok(
+        pitfallPlanText.includes('idx_memories_pitfall'),
+        `Expected pitfall query plan to use idx_memories_pitfall, got: ${pitfallPlanText}`,
+      )
     } finally {
       db.close()
       rmSync(tmpDir, { recursive: true, force: true })

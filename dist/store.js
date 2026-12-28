@@ -854,7 +854,7 @@ export class MemoryStore {
         const rows = this.db
             .prepare(`SELECT * FROM memories
          WHERE profile = ? AND status = 'active' AND category = 'pitfall'
-           AND COALESCE(paused, 0) = 0
+           AND paused = 0
            AND (expires_at IS NULL OR expires_at > ?)
            AND (persona_id = 'all' OR persona_id = ?)
            AND (scope = 'global' OR workspace_id = ? OR (scope = 'workspace' AND ? IS NOT NULL AND project_key = ? AND COALESCE(session_only, 0) = 0))
@@ -2472,7 +2472,7 @@ export class MemoryStore {
     /** Retrieve strongly associated memories linked via co-occurrence, same session, or shared tags. */
     getRelatedMemories(memoryId, options) {
         this.assertOpen();
-        if (this.hasPendingStats())
+        if (!options?.skipFlush && this.hasPendingStats())
             this.flushPendingStats();
         const limit = Math.max(1, Math.min(8, options?.limit ?? 2));
         const now = options?.now ?? Date.now();
@@ -2481,7 +2481,8 @@ export class MemoryStore {
             return [];
         const results = [];
         for (const lr of linkRows) {
-            const rec = this.getById(lr.target_id);
+            const raw = this.stmtGetById.get(lr.target_id);
+            const rec = raw ? rowToRecord(raw) : null;
             if (!rec || rec.status !== 'active' || rec.paused)
                 continue;
             if (rec.expiresAt != null && rec.expiresAt <= now)
@@ -2741,8 +2742,8 @@ export class MemoryStore {
         const minTs = now - maxAgeDays * 86_400_000;
         const limit = Math.max(1, Math.min(10, Math.floor(options?.limit ?? 5)));
         const where = [
-            'COALESCE(archived, 0) = 0',
-            'COALESCE(memory_paused, 0) = 0',
+            'archived = 0',
+            'memory_paused = 0',
             'summary IS NOT NULL',
             "TRIM(summary) != ''",
             'last_seen_at >= ?',

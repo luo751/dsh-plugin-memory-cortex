@@ -629,6 +629,7 @@ export class PromptInjector {
         sessionId: params.sessionId,
         limit: 2,
         now,
+        skipFlush: true,
       })
       for (const rel of related) {
         if (addedIds.has(rel.id) || !isFresh(rel)) continue

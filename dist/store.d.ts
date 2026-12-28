@@ -304,6 +304,7 @@ export declare class MemoryStore {
         sessionId?: string | null;
         limit?: number;
         now?: number;
+        skipFlush?: boolean;
     }): MemoryRecord[];
     list(filter?: {
         workspaceId?: string;
