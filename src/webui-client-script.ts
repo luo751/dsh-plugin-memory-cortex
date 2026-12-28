@@ -486,7 +486,26 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
       levelEl.textContent = tr('health' + levelKey);
       levelEl.className = 'health-text-' + ov.health.level;
       $('healthWrap').title = tr('health' + levelKey + 'Desc');
-      $('healthPercent').textContent = Math.max(0, Math.min(100, ov.health.percent)) + '%';
+      const usedTk = typeof ov.health.usedTokens === 'number' ? ov.health.usedTokens : null;
+      const capTk = typeof ov.health.capTokens === 'number' ? ov.health.capTokens : null;
+      $('healthPercent').textContent = usedTk !== null && capTk !== null
+        ? Math.max(0, Math.min(100, ov.health.percent)) + '% (' + usedTk + '/' + capTk + ' Token)'
+        : Math.max(0, Math.min(100, ov.health.percent)) + '%';
+      const bd = ov.health.breakdown;
+      const bdEl = $('healthBreakdownText');
+      if (bdEl && bd) {
+        const isEn = state.lang === 'en';
+        const parts = [];
+        if (bd.soulTokens > 0) parts.push((isEn ? 'Persona ' : '灵魂人设 ') + bd.soulTokens);
+        if (bd.rulesTokens > 0) parts.push((isEn ? 'Rules ' : '常驻规则 ') + bd.rulesTokens);
+        if (bd.workingNotesTokens > 0) parts.push((isEn ? 'Notes ' : '工作区备忘 ') + bd.workingNotesTokens);
+        if (bd.topicMapTokens > 0) parts.push((isEn ? 'Index ' : '长期目录 ') + bd.topicMapTokens);
+        if (bd.recentSessionsTokens > 0) parts.push((isEn ? 'Recent ' : '近期摘要 ') + bd.recentSessionsTokens);
+        if (bd.deadEndsTokens > 0) parts.push((isEn ? 'Ruled-out ' : '已排除尝试 ') + bd.deadEndsTokens);
+        bdEl.textContent = parts.length > 0
+          ? (isEn ? 'Breakdown (Token): ' : '当前占用明细（Token）：') + parts.join(' · ')
+          : (isEn ? 'No fixed context currently injected.' : '当前暂无固定注入内容。');
+      }
       const meter = $('healthMeter');
       meter.style.width = Math.max(6, Math.min(100, ov.health.percent)) + '%';
       meter.className = 'meter-fill meter-' + ov.health.level;
@@ -1103,7 +1122,39 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
         if (!items || items.length === 0) return '<div style="font-size:12px;color:var(--text-muted);">' + escapeHtml(tr('previewNone')) + '</div>';
         return items.map(it => '<div class="preview-mini-item"><strong>' + escapeHtml(it.title) + '</strong>' + (it.relevanceLabel ? ' <span class="badge ' + (it.relevanceHigh ? 'badge-blue' : 'badge-muted') + '">' + escapeHtml(it.relevanceLabel) + '</span>' : '') + '<div style="color:var(--text-secondary);margin-top:2px;">' + escapeHtml(it.content) + '</div></div>').join('');
       };
-      let html =
+      let html = '';
+      if (data.injectionSummary) {
+        const s = data.injectionSummary;
+        const isEn = state.lang === 'en';
+        const chips = [];
+        if (s.soulTokens > 0) chips.push((isEn ? 'Persona: ' : '灵魂人设 ') + s.soulTokens + ' Token');
+        if (s.rulesTokens > 0) chips.push((isEn ? 'Rules: ' : '常驻规则 ') + s.rulesTokens + ' Token');
+        if (s.workingNotesTokens > 0) chips.push((isEn ? 'Notes: ' : '工作区备忘 ') + s.workingNotesTokens + ' Token');
+        if (s.topicMapTokens > 0) chips.push((isEn ? 'Index: ' : '长期目录 ') + s.topicMapTokens + ' Token');
+        if (s.recentSessionsTokens > 0) chips.push((isEn ? 'Recent: ' : '近期摘要 ') + s.recentSessionsTokens + ' Token');
+        if (s.deadEndsTokens > 0) chips.push((isEn ? 'Ruled-out: ' : '已排除尝试 ') + s.deadEndsTokens + ' Token');
+        html +=
+          '<div class="preview-section">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+              '<h4 style="margin:0;">' + escapeHtml(tr('previewBreakdownTitle')) + '</h4>' +
+              '<span class="badge badge-blue">' + s.usedTokens + ' / ' + s.capTokens + ' Token (' + s.percent + '%)</span>' +
+            '</div>' +
+            '<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;">' +
+              (chips.length > 0
+                ? chips.map(c => '<span class="badge badge-muted">' + escapeHtml(c) + '</span>').join('')
+                : '<span style="font-size:12px;color:var(--text-muted);">' + escapeHtml(tr('previewNone')) + '</span>') +
+            '</div>' +
+          '</div>';
+      }
+      if (data.soulBlock) {
+        const soulTk = data.injectionSummary ? data.injectionSummary.soulTokens : 0;
+        html +=
+          '<div class="preview-section">' +
+            '<h4>' + escapeHtml(tr('previewSoulTitle')) + (soulTk > 0 ? ' (' + soulTk + ' Token)' : '') + '</h4>' +
+            '<div class="preview-mini-item" style="white-space:pre-wrap;line-height:1.55;color:var(--text-secondary);">' + escapeHtml(data.soulBlock) + '</div>' +
+          '</div>';
+      }
+      html +=
         '<div class="preview-section"><h4>' + escapeHtml(tr('previewAlwaysTitle')) + ' (' + data.pinnedItems.length + ')</h4>' + renderMini(data.pinnedItems) + '</div>' +
         '<div class="preview-section"><h4>' + escapeHtml(tr('previewProjectTitle')) + ' (' + data.workingItems.length + ')</h4>' + renderMini(data.workingItems) + '</div>';
       if (data.recentSessions && data.recentSessions.length > 0) {
@@ -1121,6 +1172,13 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
       }
       if (q) {
         html += '<div class="preview-section"><h4>' + escapeHtml(tr('previewRecallTitle')) + ' (' + data.recalledItems.length + ')</h4>' + (data.recalledItems.length > 0 ? renderMini(data.recalledItems) : '<div style="font-size:12px;color:var(--text-muted);">' + escapeHtml(tr('previewRecallEmpty')) + '</div>') + '</div>';
+      }
+      if (data.rawInjectedText) {
+        html +=
+          '<details class="preview-section" style="cursor:pointer;">' +
+            '<summary style="font-size:12.5px;font-weight:600;color:var(--text-secondary);">' + escapeHtml(tr('previewRawToggle')) + '</summary>' +
+            '<pre style="margin:8px 0 0;padding:10px;border-radius:6px;background:var(--bg-subtle);border:1px solid var(--border);font-size:11.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto;">' + escapeHtml(data.rawInjectedText) + '</pre>' +
+          '</details>';
       }
       $('previewContent').innerHTML = html;
       $('previewContent').querySelectorAll('[data-action="save-preview-history"]').forEach(btn => {

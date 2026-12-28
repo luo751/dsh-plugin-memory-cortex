@@ -339,6 +339,7 @@ ${WEBUI_STYLES}
             <div class="setting-info">
               <div class="setting-title" id="healthSettingTitle">${t['healthSettingTitle']}</div>
               <div class="setting-desc" id="healthSettingDesc">${t['healthSettingDesc']}</div>
+              <div class="setting-desc" id="healthBreakdownText" style="margin-top:4px;font-size:11.5px;color:var(--text-secondary);"></div>
             </div>
             <div class="setting-control">
               <div class="health-control" id="healthWrap" title="${t['healthEasyDesc']}">

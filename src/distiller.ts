@@ -57,6 +57,9 @@ const GENERIC_FORGET_TARGETS = new Set([
 const ASSISTANT_PROCESS_OPEN_RE =
   /^(?:(?:好的|好|行|收到|明白|没问题)[，,。！!：:\s]*)?(?:我(?:先|来|这就|马上)?(?:看一下|看看|查一下|查查|排查一下|检查一下|定位一下|读一下|翻一下|搜一下|核对一下|分析一下)|先(?:定位|看|查|检查|排查|分析|确认|翻看|读一下)|让我(?:先)?(?:看|查|检查|定位|分析)|正在(?:检查|排查|定位|查看|分析|读取)|接下来(?:我)?(?:会|先|来)?(?:看|查|检查|定位|排查)|let me (?:check|inspect|look|read|trace|search|verify|investigate)|i(?:'ll| will) (?:check|inspect|look|read|trace|search|first)|checking |looking into |inspecting )/i
 
+const ASSISTANT_MID_FRAGMENT_RE =
+  /^(?:(?:如果|要是|假如|倘若|若是|万一|除非|否则|不然|还可以|你(?:可以|先|试试|不妨|直接)|请先|试试|下一步|接下来|说明|意思是|也就是说|看来|大概|应该|可能是|if |otherwise|you can |try |next,|that means |looks like )|[^。！？!?，,]{1,12}的话[，,])/i
+
 /** Strip internal thinking tags, fenced code, and raw Markdown formatting from session summaries. */
 export function cleanSessionSummaryText(raw: string): string {
   return raw
@@ -79,6 +82,7 @@ export function isNoiseSessionSummary(cleaned: string): boolean {
   if (!cleaned || cleaned.length < 6) return true
   if (TRIVIAL_UTTERANCE_RE.test(cleaned)) return true
   if (ASSISTANT_PROCESS_OPEN_RE.test(cleaned)) return true
+  if (ASSISTANT_MID_FRAGMENT_RE.test(cleaned)) return true
   if (/^<\s*\/?\s*(?:thinking|think|thought|system-reminder)\b/i.test(cleaned)) return true
   return false
 }
@@ -715,7 +719,7 @@ export class AsyncDistiller {
       }
 
       if (
-        payload.forcePersistence &&
+        (payload.forcePersistence || mergedTurns >= 2) &&
         this.intelligence &&
         (mergedTurns >= 2 || userText.length >= 40 || persisted.length > 0)
       ) {

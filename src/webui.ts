@@ -33,6 +33,64 @@ function groupToTier(group?: string): MemoryTier {
   return 'L2'
 }
 
+function splitMarkdownSections(text: string): Array<{ heading: string; body: string }> {
+  if (!text.trim()) return []
+  const chunks = text.split(/\n(?=## )/)
+  return chunks.map(chunk => {
+    const nl = chunk.indexOf('\n')
+    const heading = (nl >= 0 ? chunk.slice(0, nl) : chunk).trim()
+    return { heading, body: chunk.trim() }
+  })
+}
+
+function computeInjectionBreakdown(pinnedText: string, workingText: string, capTokens: number) {
+  let soulText = ''
+  let soulTokens = 0
+  let rulesTokens = 0
+  for (const sec of splitMarkdownSections(pinnedText)) {
+    const tk = estimateTokens(sec.body)
+    if (sec.heading.startsWith('## 性格与相处默契') || sec.heading.startsWith('## Voice & Rapport')) {
+      soulText = sec.body
+      soulTokens += tk
+    } else {
+      rulesTokens += tk
+    }
+  }
+
+  let workingNotesTokens = 0
+  let topicMapTokens = 0
+  let recentSessionsTokens = 0
+  let deadEndsTokens = 0
+  for (const sec of splitMarkdownSections(workingText)) {
+    const tk = estimateTokens(sec.body)
+    if (sec.heading.startsWith('## Recent Sessions')) {
+      recentSessionsTokens += tk
+    } else if (sec.heading.startsWith('## Long-Term Memory Topic Map')) {
+      topicMapTokens += tk
+    } else if (sec.heading.startsWith('## Dead-Ends') || sec.heading.startsWith('## 本会话已排除')) {
+      deadEndsTokens += tk
+    } else {
+      workingNotesTokens += tk
+    }
+  }
+
+  const usedTokens = estimateTokens(pinnedText) + estimateTokens(workingText)
+  const safeCap = Math.max(1, capTokens)
+  const percent = Math.min(100, Math.round((usedTokens / safeCap) * 100))
+  return {
+    usedTokens,
+    capTokens: safeCap,
+    percent,
+    soulTokens,
+    rulesTokens,
+    workingNotesTokens,
+    topicMapTokens,
+    recentSessionsTokens,
+    deadEndsTokens,
+    soulText,
+  }
+}
+
 function formatDisplayFolderName(rawName: string, lang: UiLanguage): string {
   if (rawName.toLowerCase() === 'default-workspace') {
     return lang === 'en' ? 'Default Workspace' : '默认工作区'
@@ -429,16 +487,42 @@ export class MemoryWebUiServer {
 
     const pinnedText = this.service.renderPinnedSection(wsArg, activePersona, effectiveSessionId ?? undefined)
     const workingText = this.service.renderWorkingContext(wsArg, activePersona, effectiveSessionId ?? undefined)
-    const usedUnits = estimateTokens(pinnedText) + estimateTokens(workingText)
     const capUnits = Math.max(1, this.config.budgets.pinnedTokens + this.config.budgets.workingTokens)
-    const percent = Math.min(100, Math.round((usedUnits / capUnits) * 100))
+    const breakdown = computeInjectionBreakdown(pinnedText, workingText, capUnits)
+    const percent = breakdown.percent
 
-    let health: { level: 'easy' | 'moderate' | 'heavy'; label: string; percent: number; description: string }
+    let health: {
+      level: 'easy' | 'moderate' | 'heavy'
+      label: string
+      percent: number
+      usedTokens: number
+      capTokens: number
+      breakdown: {
+        soulTokens: number
+        rulesTokens: number
+        workingNotesTokens: number
+        topicMapTokens: number
+        recentSessionsTokens: number
+        deadEndsTokens: number
+      }
+      description: string
+    }
+    const breakdownSummary = {
+      soulTokens: breakdown.soulTokens,
+      rulesTokens: breakdown.rulesTokens,
+      workingNotesTokens: breakdown.workingNotesTokens,
+      topicMapTokens: breakdown.topicMapTokens,
+      recentSessionsTokens: breakdown.recentSessionsTokens,
+      deadEndsTokens: breakdown.deadEndsTokens,
+    }
     if (percent < 55) {
       health = {
         level: 'easy',
         label: lang === 'en' ? 'Light' : '轻',
         percent,
+        usedTokens: breakdown.usedTokens,
+        capTokens: breakdown.capTokens,
+        breakdown: breakdownSummary,
         description: lang === 'en' ? 'Current active context is light' : '当前常驻上下文精简',
       }
     } else if (percent < 85) {
@@ -446,6 +530,9 @@ export class MemoryWebUiServer {
         level: 'moderate',
         label: lang === 'en' ? 'Normal' : '适中',
         percent,
+        usedTokens: breakdown.usedTokens,
+        capTokens: breakdown.capTokens,
+        breakdown: breakdownSummary,
         description: lang === 'en' ? 'Current active context is balanced' : '当前常驻上下文适中',
       }
     } else {
@@ -453,6 +540,9 @@ export class MemoryWebUiServer {
         level: 'heavy',
         label: lang === 'en' ? 'High' : '偏高',
         percent,
+        usedTokens: breakdown.usedTokens,
+        capTokens: breakdown.capTokens,
+        breakdown: breakdownSummary,
         description:
           lang === 'en'
             ? 'Active context is getting full; consider cleaning up'
@@ -1533,6 +1623,19 @@ export class MemoryWebUiServer {
               }))
           : []
 
+        const previewPinnedText = this.service.renderPinnedSection(
+          isGlobalOnly ? this.service.workspaceId : folderKey,
+          activePersona,
+          sessionParam ?? undefined,
+        )
+        const previewWorkingText = this.service.renderWorkingContext(
+          isGlobalOnly ? this.service.workspaceId : folderKey,
+          activePersona,
+          sessionParam ?? undefined,
+        )
+        const previewCap = Math.max(1, this.config.budgets.pinnedTokens + this.config.budgets.workingTokens)
+        const previewBreakdown = computeInjectionBreakdown(previewPinnedText, previewWorkingText, previewCap)
+
         sendJson(res, 200, {
           activePersonaLabel,
           folderLabel,
@@ -1541,6 +1644,19 @@ export class MemoryWebUiServer {
           workingItems: working.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles, activePersona)),
           recalledItems: recalled,
           recentSessions,
+          soulBlock: humanizeMaskedText(previewBreakdown.soulText, lang),
+          injectionSummary: {
+            usedTokens: previewBreakdown.usedTokens,
+            capTokens: previewBreakdown.capTokens,
+            percent: previewBreakdown.percent,
+            soulTokens: previewBreakdown.soulTokens,
+            rulesTokens: previewBreakdown.rulesTokens,
+            workingNotesTokens: previewBreakdown.workingNotesTokens,
+            topicMapTokens: previewBreakdown.topicMapTokens,
+            recentSessionsTokens: previewBreakdown.recentSessionsTokens,
+            deadEndsTokens: previewBreakdown.deadEndsTokens,
+          },
+          rawInjectedText: humanizeMaskedText([previewPinnedText, previewWorkingText].filter(Boolean).join('\n\n'), lang),
           totalCount: pinned.length + working.length + recalled.length,
         })
         return

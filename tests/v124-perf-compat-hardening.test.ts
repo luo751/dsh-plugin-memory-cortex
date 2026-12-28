@@ -487,6 +487,10 @@ describe('v1.24.0 Performance Hardening, Write-Behind, KV-Cache Freeze, SQL Inde
         null,
       )
       assert.equal(
+        buildLocalSessionSummary('', '删不掉的话，说明锁确实还捏在某个进程手里'),
+        null,
+      )
+      assert.equal(
         buildLocalSessionSummary(
           '',
           '<thinking>Inspecting logs</thinking>\n我看一下这条报错对应的会话记录。最终定位是端口被占用，改为动态端口即可恢复。',
@@ -512,9 +516,22 @@ describe('v1.24.0 Performance Hardening, Write-Behind, KV-Cache Freeze, SQL Inde
       assert.ok(working.includes('排查并修复了端口占用导致的启动失败问题'), 'Clean session summary must still appear')
 
       const previewRes = await fetch(`${uiUrl}/api/preview?folderKey=${encodeURIComponent(uiSvc.workspaceId)}&sessionId=s-current`)
-      const previewJson = (await previewRes.json()) as { recentSessions: Array<{ sessionId: string; summary: string }> }
+      const previewJson = (await previewRes.json()) as {
+        recentSessions: Array<{ sessionId: string; summary: string }>
+        injectionSummary?: { usedTokens: number; capTokens: number; recentSessionsTokens: number }
+        rawInjectedText?: string
+      }
       assert.equal(previewJson.recentSessions.length, 1)
       assert.equal(previewJson.recentSessions[0]?.sessionId, 's-clean-ok')
+      assert.ok(previewJson.injectionSummary && previewJson.injectionSummary.capTokens > 0)
+      assert.ok(typeof previewJson.rawInjectedText === 'string' && previewJson.rawInjectedText.includes('排查并修复了端口占用'))
+
+      const ovRes = await fetch(`${uiUrl}/api/overview?folder=${encodeURIComponent(uiSvc.workspaceId)}`)
+      const ovJson = (await ovRes.json()) as {
+        health: { usedTokens?: number; capTokens?: number; breakdown?: { recentSessionsTokens: number } }
+      }
+      assert.ok(typeof ovJson.health.usedTokens === 'number' && typeof ovJson.health.capTokens === 'number')
+      assert.ok(ovJson.health.breakdown && typeof ovJson.health.breakdown.recentSessionsTokens === 'number')
 
       // 5e. Hybrid 3-tier session summary: fact-based local synthesis (0 tokens) + Smart-mode wrap-up polish
       assert.equal(
