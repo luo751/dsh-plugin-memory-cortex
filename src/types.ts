@@ -43,7 +43,36 @@ export interface HistoricalReference {
 export type MemoryStatus = 'active' | 'superseded' | 'trashed'
 
 /** Where a memory came from; used to separate confirmed facts from extracted history. */
-export type MemorySourceKind = 'user_confirmed' | 'session_summary' | 'tool_result' | 'inferred' | 'imported' | 'legacy'
+export type MemorySourceKind =
+  | 'user_confirmed'
+  | 'session_summary'
+  | 'tool_result'
+  | 'inferred'
+  | 'imported'
+  | 'legacy'
+  | 'external_tool'
+
+/** Condition-triggered future reminder (PRO-MEMORY prospective intention). */
+export interface ProspectiveTrigger {
+  readonly keywords?: readonly string[]
+  readonly pathPattern?: string
+  readonly afterTs?: number
+  readonly fired?: boolean
+}
+
+/** Lightweight memory system observability metrics (zero hot-path sync writes). */
+export interface MemoryObservabilityMetrics {
+  readonly totalQueries: number
+  readonly hitQueries: number
+  readonly hitRatePercent: number | null
+  readonly hitRateStatus: 'warming' | 'low' | 'healthy' | 'high'
+  readonly helpfulTotal: number
+  readonly harmfulTotal: number
+  readonly helpfulRatePercent: number | null
+  readonly growthLast7d: number
+  readonly prospectivePending: number
+  readonly taintedCount: number
+}
 
 /** Immutable revision action recorded in memory_revisions audit table. */
 export type RevisionAction =
@@ -202,6 +231,8 @@ export interface MemoryRecord {
   readonly errSigLo?: number | null
   readonly helpfulCount?: number
   readonly harmfulCount?: number
+  readonly tainted?: boolean
+  readonly triggerCondition?: ProspectiveTrigger | null
 }
 
 /** Audit trail entry for memory mutations. */
@@ -248,6 +279,8 @@ export interface UpsertMemoryInput {
   allowUnconfirmedSupersede?: boolean
   expiresAt?: number | null
   ttlDays?: number | null
+  tainted?: boolean
+  triggerCondition?: ProspectiveTrigger | null
 }
 
 /** Structured outcome of an upsert operation. */
@@ -1000,6 +1033,7 @@ export interface MemoryCortexApi {
   getLastSnapshotInfo?(): KnownGoodSnapshotInfo | null
   rollbackToLastSnapshot?(): Promise<{ restored: boolean; imported: number; skipped: number; reason?: string }>
   vacuumBackupTo?(destPath: string): void
+  getObservabilityMetrics?(now?: number): MemoryObservabilityMetrics
   renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string): string
   renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string): string
   recallFallbackForPreview?(params: {

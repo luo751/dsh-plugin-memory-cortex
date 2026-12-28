@@ -1,7 +1,7 @@
 import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
 import { type PrivacyGuard } from './privacy.js';
-import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, LlmUsagePurpose, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, RuntimeEmbeddingSettings, RuntimeEmbeddingStatus, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo, HistoricalReference, MemoryAuditEntry } from './types.js';
+import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, LlmUsagePurpose, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryObservabilityMetrics, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, RuntimeEmbeddingSettings, RuntimeEmbeddingStatus, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo, HistoricalReference, MemoryAuditEntry } from './types.js';
 import type { SoulBanterLevel, SoulInteractionDelta, SoulProfile, SoulPushbackLevel, SoulRapportMode, SoulSeedType, SoulTrait } from './types.js';
 /**
  * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
@@ -30,6 +30,9 @@ export declare class MemoryStore {
     private readonly pendingLinks;
     private readonly pendingOutcomes;
     private readonly pendingCompactionSoulAnchors;
+    private supportsExternalToolSourceKind;
+    private pendingTelemetryQueries;
+    private pendingTelemetryHits;
     private flushStatsTimer;
     private stmtGetById;
     private stmtGetSession;
@@ -53,6 +56,8 @@ export declare class MemoryStore {
     get structuralVersion(): number;
     private bumpMutation;
     hasPendingStats(): boolean;
+    /** Buffer lightweight recall hit/miss telemetry in memory (0 hot-path SQLite writes). */
+    recordRecallTelemetry(hit: boolean): void;
     /**
      * Queue hot-path hit counts, co-occurrence links, and recall outcomes in memory (0 sync SQLite writes).
      * Debounced batch commit runs every 1500ms and automatically flushes before reads/maintenance/close (Read-Your-Writes).
@@ -299,7 +304,10 @@ export declare class MemoryStore {
     /** Strengthen bidirectional associative link between two memories (weight capped at 10.0). */
     linkMemories(idA: string, idB: string, weightDelta?: number, now?: number): void;
     private autoLinkNewMemory;
-    /** Retrieve strongly associated memories linked via co-occurrence, same session, or shared tags. */
+    /**
+     * SYNAPSE 2-Hop Spreading Activation + Fan-Out Dampening + Lateral Inhibition.
+     * Discovers both direct (1-hop) and bridge-node (2-hop) associative memories while preventing hub explosion.
+     */
     getRelatedMemories(memoryId: string, options?: {
         workspaceId?: string;
         projectKey?: string | null;
@@ -309,6 +317,20 @@ export declare class MemoryStore {
         now?: number;
         skipFlush?: boolean;
     }): MemoryRecord[];
+    /** Match active unfired prospective triggers against user query or tool command/file path. */
+    findMatchingProspectiveTrigger(params: {
+        readonly queryText?: string;
+        readonly pathHint?: string;
+        readonly workspaceId: string;
+        readonly projectKey?: string | null;
+        readonly personaId?: string;
+        readonly sessionId?: string | null;
+        readonly now?: number;
+    }): MemoryRecord | null;
+    /** Mark a prospective trigger as fired (one-shot consumption so it never nags repeatedly). */
+    markProspectiveTriggerFired(memoryId: string, now?: number): void;
+    /** Compute lightweight observability health metrics (hit rate, helpfulness, 7d growth, prospective & tainted counts). */
+    getObservabilityMetrics(now?: number): MemoryObservabilityMetrics;
     list(filter?: {
         workspaceId?: string;
         projectKey?: string | null;

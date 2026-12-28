@@ -12,9 +12,9 @@ export { computeProjectMemoryKey, computeWorkspaceId, resolveConfig, resolveDefa
 export { PrivacyGuard, PrivacyInterceptError, detectMemoryPoisoning, shannonEntropy, stripInvisibleChars, } from './privacy.js';
 export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, computeJaccardSimilarity, estimateTokens, extractCjkContentTerms, packWithinBudget, truncateToTokenBudget, } from './tokenizer.js';
 export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
-export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
+export { PROVENANCE_CONFIDENCE_CAP, applyProvenanceConfidenceCap, computeDuplicateSimilarity, computeEffectiveConfidence, } from './metabolism.js';
 export { MemoryStore } from './store.js';
-export { AsyncDistiller, buildFactBasedSessionSummary, buildLocalSessionSummary, cleanSessionSummaryText, extractForgetQuery, isNoiseSessionSummary, isQuestionClause, } from './distiller.js';
+export { AsyncDistiller, anchorRelativeDates, buildFactBasedSessionSummary, buildLocalSessionSummary, cleanSessionSummaryText, extractForgetQuery, extractProspectiveTrigger, isNoiseSessionSummary, isQuestionClause, } from './distiller.js';
 export { extractPhoneticPhrases, toPinyinSyllables } from './phonetic.js';
 export { PromptInjector, detectTemporalHistoryIntent } from './injector.js';
 export { IntelligenceEngine } from './intelligence.js';
@@ -328,6 +328,7 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         reason?: string;
     }>;
     vacuumBackupTo(destPath: string): void;
+    getObservabilityMetrics(now?: number): import("./types.js").MemoryObservabilityMetrics;
     renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null, isSubagent?: boolean): string;
     renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null, isSubagent?: boolean): string;
     buildRecallReminder(params: {
@@ -338,6 +339,7 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         turn?: number;
         personaId?: string;
         isSubagent?: boolean;
+        now?: number;
     }): Promise<{
         text: string | null;
         injectedIds: string[];

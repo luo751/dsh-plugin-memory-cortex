@@ -22,6 +22,21 @@ export declare function buildLocalSessionSummary(userText: string, assistantText
 export declare function extractForgetQuery(userText: string): string | null;
 /** Detect Chinese/English interrogative or choice questions so they are never distilled as rules or facts. */
 export declare function isQuestionClause(text: string): boolean;
+/**
+ * AutoDream relative-date anchoring: idempotently annotate relative date expressions
+ * ("明天" / "昨天" / "tomorrow" / "yesterday") with their absolute calendar date (YYYY-MM-DD)
+ * so memories recalled days later never suffer temporal hallucinations.
+ */
+export declare function anchorRelativeDates(text: string, now?: number): string;
+/**
+ * Extract a condition-triggered prospective intention (PRO-MEMORY) from natural ZH/EN phrasing.
+ * Example: "下次改 auth 模块时记得轮换密钥" -> { keywords: ["auth 模块", "auth"], actionText: "轮换密钥" }
+ */
+export declare function extractProspectiveTrigger(userText: string): {
+    readonly triggerKeywords: readonly string[];
+    readonly actionText: string;
+    readonly title: string;
+} | null;
 /** Infer temporary expiration TTL (in days) from natural short-term time cues. */
 export declare function inferTtlDays(text: string, category?: string): number | null;
 /**

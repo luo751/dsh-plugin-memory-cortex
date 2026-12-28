@@ -18,9 +18,9 @@ export { computeProjectMemoryKey, computeWorkspaceId, resolveConfig, resolveDefa
 export { PrivacyGuard, PrivacyInterceptError, detectMemoryPoisoning, shannonEntropy, stripInvisibleChars, } from './privacy.js';
 export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, computeJaccardSimilarity, estimateTokens, extractCjkContentTerms, packWithinBudget, truncateToTokenBudget, } from './tokenizer.js';
 export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
-export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
+export { PROVENANCE_CONFIDENCE_CAP, applyProvenanceConfidenceCap, computeDuplicateSimilarity, computeEffectiveConfidence, } from './metabolism.js';
 export { MemoryStore } from './store.js';
-export { AsyncDistiller, buildFactBasedSessionSummary, buildLocalSessionSummary, cleanSessionSummaryText, extractForgetQuery, isNoiseSessionSummary, isQuestionClause, } from './distiller.js';
+export { AsyncDistiller, anchorRelativeDates, buildFactBasedSessionSummary, buildLocalSessionSummary, cleanSessionSummaryText, extractForgetQuery, extractProspectiveTrigger, isNoiseSessionSummary, isQuestionClause, } from './distiller.js';
 export { extractPhoneticPhrases, toPinyinSyllables } from './phonetic.js';
 export { PromptInjector, detectTemporalHistoryIntent } from './injector.js';
 export { IntelligenceEngine } from './intelligence.js';
@@ -1091,6 +1091,9 @@ export class MemoryCortexService {
     vacuumBackupTo(destPath) {
         this.store.vacuumBackupTo(destPath);
     }
+    getObservabilityMetrics(now) {
+        return this.store.getObservabilityMetrics(now);
+    }
     renderPinnedSection(workspaceId, personaId, sessionId, projectKey, isSubagent = false) {
         const targetWs = workspaceId ?? this.workspaceId;
         const resolvedProjectKey = projectKey !== undefined ? projectKey : targetWs === this.workspaceId ? this.projectMemoryKey : null;
@@ -1110,6 +1113,7 @@ export class MemoryCortexService {
         const res = await this.injector.buildRecallReminder({
             ...params,
             projectKey: resolvedProjectKey,
+            now: params.now,
         });
         if (res.injectedIds.length > 0 && params.sessionId && !params.isSubagent) {
             if (this.lastRecalledBySession.size >= 200) {
@@ -1741,21 +1745,46 @@ export async function apply(ctx, rawConfig) {
             if (sessionId && service.getSessionSettings(sessionId)?.memoryPaused) {
                 return decision;
             }
-            if (!result?.isError)
-                return decision;
-            const rawErrText = contentToText(result.content).trim();
-            if (rawErrText.length < 6)
-                return decision;
             const cwd = exec.cwd ?? exec.agent?.session?.cwd ?? exec.agent?.session?.header?.cwd;
             const workspaceId = service.resolveWorkspaceId(cwd);
             const projectKey = service.resolveProjectMemoryKey(cwd);
             const ctxInfo = extractToolContext(exec.name, exec.args, service.privacy);
+            const personaId = (sessionId ? service.getSessionSettings(sessionId)?.personaOverride : null) ??
+                service.getActivePersona();
+            if (!result?.isError) {
+                // Prospective trigger on tool execution path/command (e.g. touching auth/ or running npm publish)
+                if (!isSubagent && (ctxInfo.filePath || ctxInfo.commandHead)) {
+                    const prosp = service.store.findMatchingProspectiveTrigger({
+                        pathHint: [ctxInfo.filePath, ctxInfo.commandHead].filter(Boolean).join(' '),
+                        workspaceId,
+                        projectKey,
+                        personaId,
+                        sessionId,
+                    });
+                    if (prosp) {
+                        const existingContent = Array.isArray(decision.content) ? decision.content : [];
+                        const existingText = contentToText(existingContent);
+                        if (!existingText.includes('[前瞻提醒]')) {
+                            service.store.markProspectiveTriggerFired(prosp.id);
+                            const safeProsp = truncateToTokenBudget(sanitizeControlAndBidi(service.privacy.sanitize(`${prosp.title} — ${prosp.summary}`, 'redact').text), 90);
+                            if (safeProsp) {
+                                return {
+                                    ...decision,
+                                    content: [...existingContent, { type: 'text', text: `\n[前瞻提醒] ${safeProsp}` }],
+                                };
+                            }
+                        }
+                    }
+                }
+                return decision;
+            }
+            const rawErrText = contentToText(result.content).trim();
+            if (rawErrText.length < 6)
+                return decision;
             if (!isSubagent && !ctxInfo.isTransientNetworkTool) {
                 const prefix = ctxInfo.commandHead ? `${ctxInfo.commandHead}: ` : `${exec.name}: `;
                 service.recordSessionDeadEnd(sessionId, workspaceId, `${prefix}${rawErrText.slice(0, 110)}`);
             }
-            const personaId = (sessionId ? service.getSessionSettings(sessionId)?.personaOverride : null) ??
-                service.getActivePersona();
             const matched = service.findMatchingPitfallReflex(rawErrText, {
                 workspaceId,
                 projectKey,

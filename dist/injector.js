@@ -125,6 +125,8 @@ export class PromptInjector {
     pinnedCache = new Map();
     /** Bounded session-level KV-Cache freeze snapshots for renderWorkingContext */
     workingCache = new Map();
+    /** Last recall timestamp per session for breathing retrieval depth (NCA re-entry widening) */
+    lastQueryAtBySession = new Map();
     static MAX_WORKING_CACHE = 64;
     constructor(config, store, privacy, intelligence) {
         this.config = config;
@@ -136,9 +138,11 @@ export class PromptInjector {
     clearSessionCache(sessionId) {
         if (sessionId) {
             this.sessionSeen.delete(sessionId);
+            this.lastQueryAtBySession.delete(sessionId);
         }
         else {
             this.sessionSeen.clear();
+            this.lastQueryAtBySession.clear();
             this.pinnedCache.clear();
             this.workingCache.clear();
         }
@@ -403,6 +407,20 @@ export class PromptInjector {
         const now = params.now ?? Date.now();
         const turn = params.turn ?? 1;
         const cooldown = this.config.retrieval.dedupCooldownTurns;
+        // Breathing retrieval depth: widen recall radius slightly when user returns after >= 2h idle gap
+        const prevQueryAt = params.sessionId ? this.lastQueryAtBySession.get(params.sessionId) : undefined;
+        const isReentryGap = typeof prevQueryAt === 'number' && now - prevQueryAt >= 2 * 3_600_000;
+        if (params.sessionId) {
+            if (!this.lastQueryAtBySession.has(params.sessionId) && this.lastQueryAtBySession.size >= 200) {
+                const oldest = this.lastQueryAtBySession.keys().next().value;
+                if (oldest !== undefined)
+                    this.lastQueryAtBySession.delete(oldest);
+            }
+            this.lastQueryAtBySession.set(params.sessionId, now);
+        }
+        const effectiveMaxRecall = isReentryGap
+            ? this.config.budgets.maxRecallItems + 1
+            : this.config.budgets.maxRecallItems;
         const sess = params.sessionId ? this.store.getSession(params.sessionId) : null;
         if (sess?.memoryPaused) {
             return { text: null, injectedIds: [], estimatedTokens: 0 };
@@ -498,15 +516,38 @@ export class PromptInjector {
                 turn > prevSeen.lastTurn &&
                 turn - prevSeen.lastTurn <= 3;
             const baseScore = entry.record.category === 'pitfall' ? entry.score * 1.15 : entry.score;
-            const rotatedScore = recentlyShown && entry.record.category !== 'pitfall' ? baseScore * 0.72 : baseScore;
+            const rotatedScore = recentlyShown && !isReentryGap && entry.record.category !== 'pitfall' ? baseScore * 0.72 : baseScore;
             return { record: entry.record, score: rotatedScore };
         })
             .sort((a, b) => b.score - a.score);
         const freshCandidates = [];
         const addedIds = new Set();
         let hasIndexLine = false;
+        // Prospective Memory Trigger (PRO-MEMORY): fire up to 1 condition-matched future intention proactively
+        let firedProspectiveId = null;
+        if (!isSubagent) {
+            const matchedProspective = this.store.findMatchingProspectiveTrigger({
+                queryText: query,
+                workspaceId: params.workspaceId,
+                projectKey: params.projectKey,
+                personaId: effectivePersona,
+                sessionId: params.sessionId,
+                now,
+            });
+            if (matchedProspective) {
+                firedProspectiveId = matchedProspective.id;
+                freshCandidates.push({
+                    item: matchedProspective,
+                    score: 1.5,
+                    line: this.store.getUiLanguage() === 'en'
+                        ? `- [${matchedProspective.id}|prospective-reminder] Triggered reminder: ${this.safeLine(matchedProspective.title)} — ${this.safeLine(matchedProspective.summary)}`
+                        : `- [${matchedProspective.id}|前瞻提醒] 已触发预设提醒：${this.safeLine(matchedProspective.title)} — ${this.safeLine(matchedProspective.summary)}`,
+                });
+                addedIds.add(matchedProspective.id);
+            }
+        }
         for (const hit of rankedRecallEntries) {
-            if (!isFresh(hit.record))
+            if (addedIds.has(hit.record.id) || !isFresh(hit.record))
                 continue;
             const rec = hit.record;
             if (isUrgent) {
@@ -558,11 +599,11 @@ export class PromptInjector {
                 line,
             });
             addedIds.add(rec.id);
-            if (freshCandidates.length >= this.config.budgets.maxRecallItems)
+            if (freshCandidates.length >= effectiveMaxRecall)
                 break;
         }
         // Associative Recall: pull up to 2 strongly linked memories from top-1 hit (zero LLM cost)
-        if (recallEntries.length > 0 && freshCandidates.length < this.config.budgets.maxRecallItems) {
+        if (recallEntries.length > 0 && freshCandidates.length < effectiveMaxRecall) {
             const related = this.store.getRelatedMemories(recallEntries[0].record.id, {
                 workspaceId: params.workspaceId,
                 projectKey: params.projectKey,
@@ -589,7 +630,7 @@ export class PromptInjector {
                 });
                 addedIds.add(rel.id);
                 hasIndexLine = true;
-                if (freshCandidates.length >= this.config.budgets.maxRecallItems)
+                if (freshCandidates.length >= effectiveMaxRecall)
                     break;
             }
         }
@@ -643,6 +684,8 @@ export class PromptInjector {
             ? renderCompactionSoulAnchor(soul, this.store.getUiLanguage(), this.privacy)
             : '';
         if (freshCandidates.length === 0 && !compactionAnchorLine) {
+            if (!isSubagent)
+                this.store.recordRecallTelemetry(false);
             return { text: null, injectedIds: [], estimatedTokens: 0 };
         }
         const isEn = this.store.getUiLanguage() === 'en';
@@ -701,6 +744,12 @@ export class PromptInjector {
         }
         if (followUpCandidateId && injectedIds.includes(followUpCandidateId)) {
             this.store.markFollowUpDone(followUpCandidateId);
+        }
+        if (firedProspectiveId && injectedIds.includes(firedProspectiveId)) {
+            this.store.markProspectiveTriggerFired(firedProspectiveId, now);
+        }
+        if (!isSubagent) {
+            this.store.recordRecallTelemetry(injectedIds.length > 0);
         }
         if (!isSubagent && soul.enabled && injectedIds.length > 0) {
             this.store.recordSoulInteraction(effectivePersona, { memoryHits: injectedIds.length }, now);

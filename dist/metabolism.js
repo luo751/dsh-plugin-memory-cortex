@@ -2,8 +2,34 @@ import { cosineSimilarity } from './embedding.js';
 import { computeJaccardSimilarity, extractSimilarityShingles } from './tokenizer.js';
 const MS_PER_DAY = 86_400_000;
 /**
- * Compute Ebbinghaus-inspired effective confidence with access reinforcement.
- * L0 pinned rules never decay (half-life = Infinity).
+ * Provenance-capped maximum initial confidence by source channel (MemoryGraft defense).
+ * Unconfirmed external/untrusted sources are capped <= 0.45 so they can never overwrite or
+ * outrank user-confirmed facts until explicitly verified.
+ */
+export const PROVENANCE_CONFIDENCE_CAP = {
+    user_confirmed: 1.0,
+    tool_result: 0.85,
+    inferred: 0.78,
+    session_summary: 0.72,
+    imported: 0.75,
+    legacy: 0.85,
+    external_tool: 0.45,
+};
+/** Clamp confidence according to source provenance when a memory is not yet user-confirmed. */
+export function applyProvenanceConfidenceCap(confidence, sourceKind, confirmed) {
+    const clamped = Math.max(0.1, Math.min(1.0, confidence));
+    if (confirmed)
+        return clamped;
+    const cap = PROVENANCE_CONFIDENCE_CAP[sourceKind] ?? 0.78;
+    return Math.min(clamped, cap);
+}
+const SEMANTIC_TRUTH_CATEGORIES = new Set(['fact', 'decision', 'preference', 'rule', 'pitfall']);
+const EPISODIC_DECAY_CATEGORIES = new Set(['experience', 'todo']);
+/**
+ * Compute FadeMem differential forgetting confidence with access reinforcement.
+ * - L0 pinned rules never decay (half-life = Infinity).
+ * - Semantic truth categories (fact/decision/preference/rule/pitfall) use sub-linear beta = 0.8 (long tail).
+ * - Episodic categories (experience/todo) use super-linear beta = 1.2 (faster forgetting of transient episodes).
  */
 export function computeEffectiveConfidence(record, config, now = Date.now()) {
     if (record.tier === 'L0') {
@@ -14,7 +40,26 @@ export function computeEffectiveConfidence(record, config, now = Date.now()) {
     const ageDays = Math.max(0, (now - anchorTime) / MS_PER_DAY);
     const reinforcement = 1 + 0.25 * Math.log(1 + Math.max(0, record.hitCount));
     const effectiveHalfLife = halfLifeDays * reinforcement;
-    const decayed = record.confidence * Math.pow(2, -ageDays / effectiveHalfLife);
+    const beta = record.category
+        ? SEMANTIC_TRUTH_CATEGORIES.has(record.category)
+            ? 0.8
+            : EPISODIC_DECAY_CATEGORIES.has(record.category)
+                ? 1.2
+                : 1.0
+        : 1.0;
+    const categoryScale = record.category
+        ? SEMANTIC_TRUTH_CATEGORIES.has(record.category)
+            ? 1.25
+            : EPISODIC_DECAY_CATEGORIES.has(record.category)
+                ? 0.75
+                : 1.0
+        : 1.0;
+    const scaledHalfLife = effectiveHalfLife * categoryScale;
+    const decayed = ageDays <= 0
+        ? record.confidence
+        : beta === 1.0
+            ? record.confidence * Math.pow(2, -ageDays / scaledHalfLife)
+            : record.confidence * Math.exp(-(Math.LN2 / scaledHalfLife) * Math.pow(ageDays, beta));
     return Math.max(config.minConfidence, Math.min(1.0, decayed));
 }
 const DATE_PROVENANCE_PAREN_RE = /[（(]\s*\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?[^）)]{0,16}[）)]/g;

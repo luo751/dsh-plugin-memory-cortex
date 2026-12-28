@@ -56,6 +56,8 @@ export interface RawMemoryRow {
   err_sig_lo?: number | null
   helpful_count?: number | null
   harmful_count?: number | null
+  tainted?: number | null
+  trigger_condition?: string | null
 }
 
 export interface RawRevisionRow {
@@ -126,6 +128,24 @@ export function rowToRecord(row: RawMemoryRow): MemoryRecord {
     errSigLo: row.err_sig_lo != null ? Number(row.err_sig_lo) : null,
     helpfulCount: Number(row.helpful_count ?? 0),
     harmfulCount: Number(row.harmful_count ?? 0),
+    tainted: Boolean(row.tainted),
+    triggerCondition: (() => {
+      if (!row.trigger_condition) return null
+      try {
+        const parsed = JSON.parse(row.trigger_condition) as Record<string, unknown>
+        if (!parsed || typeof parsed !== 'object') return null
+        return {
+          keywords: Array.isArray(parsed['keywords'])
+            ? parsed['keywords'].filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+            : undefined,
+          pathPattern: typeof parsed['pathPattern'] === 'string' ? parsed['pathPattern'] : undefined,
+          afterTs: typeof parsed['afterTs'] === 'number' ? parsed['afterTs'] : undefined,
+          fired: Boolean(parsed['fired']),
+        }
+      } catch {
+        return null
+      }
+    })(),
   }
 }
 
@@ -214,7 +234,7 @@ export function initStoreSchema(db: DatabaseSync, dbPath: string): void {
       superseded_by TEXT,
       change_reason TEXT,
       source_session_id TEXT,
-      source_kind TEXT NOT NULL DEFAULT 'user_confirmed' CHECK (source_kind IN ('user_confirmed', 'session_summary', 'tool_result', 'inferred', 'imported', 'legacy')),
+      source_kind TEXT NOT NULL DEFAULT 'user_confirmed' CHECK (source_kind IN ('user_confirmed', 'session_summary', 'tool_result', 'inferred', 'imported', 'legacy', 'external_tool')),
       confirmed INTEGER NOT NULL DEFAULT 1,
       last_validated_at INTEGER,
       redaction_count INTEGER NOT NULL DEFAULT 0,
@@ -493,6 +513,8 @@ export function migrateStoreSchema(db: DatabaseSync): void {
   if (!colSet.has('err_sig_lo')) db.exec('ALTER TABLE memories ADD COLUMN err_sig_lo INTEGER;')
   if (!colSet.has('helpful_count')) db.exec('ALTER TABLE memories ADD COLUMN helpful_count INTEGER NOT NULL DEFAULT 0;')
   if (!colSet.has('harmful_count')) db.exec('ALTER TABLE memories ADD COLUMN harmful_count INTEGER NOT NULL DEFAULT 0;')
+  if (!colSet.has('tainted')) db.exec('ALTER TABLE memories ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0;')
+  if (!colSet.has('trigger_condition')) db.exec('ALTER TABLE memories ADD COLUMN trigger_condition TEXT;')
   db.exec(`
     CREATE TABLE IF NOT EXISTS memory_tombstones (
       id TEXT PRIMARY KEY,

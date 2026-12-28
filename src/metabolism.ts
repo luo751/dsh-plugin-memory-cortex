@@ -1,16 +1,50 @@
 import type { MetabolismConfig } from './config.js'
 import { cosineSimilarity } from './embedding.js'
 import { computeJaccardSimilarity, extractSimilarityShingles } from './tokenizer.js'
-import type { MemoryRecord, MemoryTier } from './types.js'
+import type { MemoryCategory, MemoryRecord, MemorySourceKind, MemoryTier } from './types.js'
 
 const MS_PER_DAY = 86_400_000
 
 /**
- * Compute Ebbinghaus-inspired effective confidence with access reinforcement.
- * L0 pinned rules never decay (half-life = Infinity).
+ * Provenance-capped maximum initial confidence by source channel (MemoryGraft defense).
+ * Unconfirmed external/untrusted sources are capped <= 0.45 so they can never overwrite or
+ * outrank user-confirmed facts until explicitly verified.
+ */
+export const PROVENANCE_CONFIDENCE_CAP: Readonly<Record<MemorySourceKind, number>> = {
+  user_confirmed: 1.0,
+  tool_result: 0.85,
+  inferred: 0.78,
+  session_summary: 0.72,
+  imported: 0.75,
+  legacy: 0.85,
+  external_tool: 0.45,
+}
+
+/** Clamp confidence according to source provenance when a memory is not yet user-confirmed. */
+export function applyProvenanceConfidenceCap(
+  confidence: number,
+  sourceKind: MemorySourceKind,
+  confirmed: boolean,
+): number {
+  const clamped = Math.max(0.1, Math.min(1.0, confidence))
+  if (confirmed) return clamped
+  const cap = PROVENANCE_CONFIDENCE_CAP[sourceKind] ?? 0.78
+  return Math.min(clamped, cap)
+}
+
+const SEMANTIC_TRUTH_CATEGORIES = new Set<MemoryCategory>(['fact', 'decision', 'preference', 'rule', 'pitfall'])
+const EPISODIC_DECAY_CATEGORIES = new Set<MemoryCategory>(['experience', 'todo'])
+
+/**
+ * Compute FadeMem differential forgetting confidence with access reinforcement.
+ * - L0 pinned rules never decay (half-life = Infinity).
+ * - Semantic truth categories (fact/decision/preference/rule/pitfall) use sub-linear beta = 0.8 (long tail).
+ * - Episodic categories (experience/todo) use super-linear beta = 1.2 (faster forgetting of transient episodes).
  */
 export function computeEffectiveConfidence(
-  record: Pick<MemoryRecord, 'tier' | 'confidence' | 'hitCount' | 'lastAccessedAt' | 'updatedAt'>,
+  record: Pick<MemoryRecord, 'tier' | 'confidence' | 'hitCount' | 'lastAccessedAt' | 'updatedAt'> & {
+    readonly category?: MemoryCategory
+  },
   config: MetabolismConfig,
   now = Date.now(),
 ): number {
@@ -23,7 +57,27 @@ export function computeEffectiveConfidence(
   const ageDays = Math.max(0, (now - anchorTime) / MS_PER_DAY)
   const reinforcement = 1 + 0.25 * Math.log(1 + Math.max(0, record.hitCount))
   const effectiveHalfLife = halfLifeDays * reinforcement
-  const decayed = record.confidence * Math.pow(2, -ageDays / effectiveHalfLife)
+  const beta = record.category
+    ? SEMANTIC_TRUTH_CATEGORIES.has(record.category)
+      ? 0.8
+      : EPISODIC_DECAY_CATEGORIES.has(record.category)
+        ? 1.2
+        : 1.0
+    : 1.0
+  const categoryScale = record.category
+    ? SEMANTIC_TRUTH_CATEGORIES.has(record.category)
+      ? 1.25
+      : EPISODIC_DECAY_CATEGORIES.has(record.category)
+        ? 0.75
+        : 1.0
+    : 1.0
+  const scaledHalfLife = effectiveHalfLife * categoryScale
+  const decayed =
+    ageDays <= 0
+      ? record.confidence
+      : beta === 1.0
+        ? record.confidence * Math.pow(2, -ageDays / scaledHalfLife)
+        : record.confidence * Math.exp(-(Math.LN2 / scaledHalfLife) * Math.pow(ageDays, beta))
   return Math.max(config.minConfidence, Math.min(1.0, decayed))
 }
 

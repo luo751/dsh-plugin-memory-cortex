@@ -1,4 +1,5 @@
 import { deserializeEmbedding } from '../embedding.js';
+import { anchorRelativeDates } from '../distiller.js';
 import { computeDuplicateSimilarity, computeEffectiveConfidence, extractCanonicalConcepts, mergeTags, reinforceConfidence, shouldAutoArchive, shouldPurgeTrashed, stripBoilerplateForDedup, } from '../metabolism.js';
 import { buildCjkGrams, extractSimilarityShingles } from '../tokenizer.js';
 import { rowToRecord, tierRank } from './schema.js';
@@ -240,13 +241,50 @@ export function executeMaintenance(ctx, now = Date.now()) {
                 purged += 1;
             }
         }
-        // Dream Consolidation 1: Promote high-utility workspace L2 -> L1 (strictly excluding pitfalls & soul-highlights)
+        // AutoDream relative-date anchoring pass: anchor unanchored relative words ("明天"/"昨天"/etc.) using created_at
+        const dateAnchorRows = ctx.db
+            .prepare(`SELECT id, title, content, summary, tags_json, created_at FROM memories
+         WHERE status = 'active' AND tier != 'L0'
+           AND (content LIKE '%明天%' OR content LIKE '%昨天%' OR content LIKE '%后天%' OR content LIKE '%前天%'
+             OR content LIKE '%tomorrow%' OR content LIKE '%yesterday%' OR content LIKE '%Tomorrow%' OR content LIKE '%Yesterday%')
+         LIMIT 50`)
+            .all();
+        for (const dr of dateAnchorRows) {
+            const nextTitle = anchorRelativeDates(dr.title, Number(dr.created_at));
+            const nextContent = anchorRelativeDates(dr.content, Number(dr.created_at));
+            const nextSummary = anchorRelativeDates(dr.summary, Number(dr.created_at));
+            if (nextTitle !== dr.title || nextContent !== dr.content || nextSummary !== dr.summary) {
+                let parsedTags = [];
+                try {
+                    const t = JSON.parse(dr.tags_json);
+                    if (Array.isArray(t))
+                        parsedTags = t.filter((x) => typeof x === 'string');
+                }
+                catch {
+                    parsedTags = [];
+                }
+                const nextGrams = buildCjkGrams(`${nextTitle}\n${nextSummary}\n${nextContent}\n${parsedTags.join(' ')}`);
+                ctx.db
+                    .prepare('UPDATE memories SET title = ?, content = ?, summary = ?, cjk_grams = ? WHERE id = ?')
+                    .run(nextTitle, nextContent, nextSummary, nextGrams, dr.id);
+                ctx.indexFts({
+                    id: dr.id,
+                    title: nextTitle,
+                    summary: nextSummary,
+                    content: nextContent,
+                    tags: parsedTags,
+                    cjkGrams: nextGrams,
+                });
+            }
+        }
+        // Dream Consolidation 1: Promote high-utility workspace L2 -> L1 (strictly excluding pitfalls, soul-highlights & tainted external items)
         const promoCandidates = ctx.db
             .prepare(`SELECT * FROM memories
          WHERE status = 'active'
            AND tier = 'L2'
            AND scope = 'workspace'
            AND COALESCE(paused, 0) = 0
+           AND COALESCE(tainted, 0) = 0
            AND COALESCE(harmful_count, 0) = 0
            AND COALESCE(session_only, 0) = 0
            AND expires_at IS NULL

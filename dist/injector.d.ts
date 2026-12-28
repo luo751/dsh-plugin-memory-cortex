@@ -30,6 +30,8 @@ export declare class PromptInjector {
     private readonly pinnedCache;
     /** Bounded session-level KV-Cache freeze snapshots for renderWorkingContext */
     private readonly workingCache;
+    /** Last recall timestamp per session for breathing retrieval depth (NCA re-entry widening) */
+    private readonly lastQueryAtBySession;
     private static readonly MAX_WORKING_CACHE;
     constructor(config: Config, store: MemoryStore, privacy: PrivacyGuard, intelligence?: IntelligenceEngine);
     /** Clear all in-memory session deduplication caches (called on plugin unload). */

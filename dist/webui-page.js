@@ -349,6 +349,15 @@ ${WEBUI_STYLES}
               </div>
             </div>
           </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" id="obsSettingTitle">${t['obsSettingTitle']}</div>
+              <div class="setting-desc" id="obsSettingDesc">${t['obsSettingDesc']}</div>
+            </div>
+            <div class="setting-control">
+              <span id="obsSummaryText" class="setting-meta-text" style="text-align:right;line-height:1.45;"></span>
+            </div>
+          </div>
         </div>
       </section>
 

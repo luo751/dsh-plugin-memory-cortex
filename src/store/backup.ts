@@ -415,7 +415,9 @@ export async function executeImportJson(
            helpful_count = MAX(helpful_count, ?),
            harmful_count = MAX(harmful_count, ?),
            err_sig_hi = COALESCE(err_sig_hi, ?),
-           err_sig_lo = COALESCE(err_sig_lo, ?)
+           err_sig_lo = COALESCE(err_sig_lo, ?),
+           tainted = CASE WHEN ? = 1 THEN 1 ELSE tainted END,
+           trigger_condition = COALESCE(trigger_condition, ?)
        WHERE id = ?`,
     )
 
@@ -451,7 +453,9 @@ export async function executeImportJson(
         item.followupDone === true ||
         (typeof item.helpfulCount === 'number' && item.helpfulCount > 0) ||
         (typeof item.harmfulCount === 'number' && item.harmfulCount > 0) ||
-        typeof item.errSigHi === 'number'
+        typeof item.errSigHi === 'number' ||
+        item.tainted === true ||
+        Boolean(item.triggerCondition)
       ) {
         metaUpdateStmt.run(
           Math.max(0, Math.round(item.preventedCount ?? 0)),
@@ -462,6 +466,8 @@ export async function executeImportJson(
           Math.max(0, Math.round(item.harmfulCount ?? 0)),
           typeof item.errSigHi === 'number' ? item.errSigHi : null,
           typeof item.errSigLo === 'number' ? item.errSigLo : null,
+          item.tainted ? 1 : 0,
+          item.triggerCondition ? JSON.stringify(item.triggerCondition) : null,
           res.record.id,
         )
       }

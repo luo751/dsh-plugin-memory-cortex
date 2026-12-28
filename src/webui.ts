@@ -648,6 +648,7 @@ export class MemoryWebUiServer {
       uiLanguage: this.service.getUiLanguage(),
       reviewBeforeSave: this.service.getReviewBeforeSave(),
       health,
+      observability: this.service.getObservabilityMetrics?.() ?? null,
       counts: {
         permanent: permanent.length,
         project: project.length,

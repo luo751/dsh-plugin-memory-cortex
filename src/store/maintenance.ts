@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Config } from '../config.js'
 import { deserializeEmbedding } from '../embedding.js'
+import { anchorRelativeDates } from '../distiller.js'
 import {
   computeDuplicateSimilarity,
   computeEffectiveConfidence,
@@ -323,7 +324,44 @@ export function executeMaintenance(
       }
     }
 
-    // Dream Consolidation 1: Promote high-utility workspace L2 -> L1 (strictly excluding pitfalls & soul-highlights)
+    // AutoDream relative-date anchoring pass: anchor unanchored relative words ("明天"/"昨天"/etc.) using created_at
+    const dateAnchorRows = ctx.db
+      .prepare(
+        `SELECT id, title, content, summary, tags_json, created_at FROM memories
+         WHERE status = 'active' AND tier != 'L0'
+           AND (content LIKE '%明天%' OR content LIKE '%昨天%' OR content LIKE '%后天%' OR content LIKE '%前天%'
+             OR content LIKE '%tomorrow%' OR content LIKE '%yesterday%' OR content LIKE '%Tomorrow%' OR content LIKE '%Yesterday%')
+         LIMIT 50`,
+      )
+      .all() as Array<{ id: string; title: string; content: string; summary: string; tags_json: string; created_at: number }>
+    for (const dr of dateAnchorRows) {
+      const nextTitle = anchorRelativeDates(dr.title, Number(dr.created_at))
+      const nextContent = anchorRelativeDates(dr.content, Number(dr.created_at))
+      const nextSummary = anchorRelativeDates(dr.summary, Number(dr.created_at))
+      if (nextTitle !== dr.title || nextContent !== dr.content || nextSummary !== dr.summary) {
+        let parsedTags: string[] = []
+        try {
+          const t = JSON.parse(dr.tags_json) as unknown
+          if (Array.isArray(t)) parsedTags = t.filter((x): x is string => typeof x === 'string')
+        } catch {
+          parsedTags = []
+        }
+        const nextGrams = buildCjkGrams(`${nextTitle}\n${nextSummary}\n${nextContent}\n${parsedTags.join(' ')}`)
+        ctx.db
+          .prepare('UPDATE memories SET title = ?, content = ?, summary = ?, cjk_grams = ? WHERE id = ?')
+          .run(nextTitle, nextContent, nextSummary, nextGrams, dr.id)
+        ctx.indexFts({
+          id: dr.id,
+          title: nextTitle,
+          summary: nextSummary,
+          content: nextContent,
+          tags: parsedTags,
+          cjkGrams: nextGrams,
+        })
+      }
+    }
+
+    // Dream Consolidation 1: Promote high-utility workspace L2 -> L1 (strictly excluding pitfalls, soul-highlights & tainted external items)
     const promoCandidates = ctx.db
       .prepare(
         `SELECT * FROM memories
@@ -331,6 +369,7 @@ export function executeMaintenance(
            AND tier = 'L2'
            AND scope = 'workspace'
            AND COALESCE(paused, 0) = 0
+           AND COALESCE(tainted, 0) = 0
            AND COALESCE(harmful_count, 0) = 0
            AND COALESCE(session_only, 0) = 0
            AND expires_at IS NULL

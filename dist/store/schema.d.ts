@@ -45,6 +45,8 @@ export interface RawMemoryRow {
     err_sig_lo?: number | null;
     helpful_count?: number | null;
     harmful_count?: number | null;
+    tainted?: number | null;
+    trigger_condition?: string | null;
 }
 export interface RawRevisionRow {
     id: number;

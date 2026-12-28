@@ -317,6 +317,107 @@ function inferTopicKey(text: string): string | null {
   return null
 }
 
+function formatCalendarDate(ts: number): string {
+  const d = new Date(ts)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+const ZH_REL_DATE_OFFSETS: ReadonlyArray<readonly [string, number]> = [
+  ['大后天', 3],
+  ['后天', 2],
+  ['明天', 1],
+  ['明日', 1],
+  ['今天', 0],
+  ['今日', 0],
+  ['昨天', -1],
+  ['昨日', -1],
+  ['前天', -2],
+]
+
+const EN_REL_DATE_OFFSETS: ReadonlyArray<readonly [string, number]> = [
+  ['tomorrow', 1],
+  ['yesterday', -1],
+  ['today', 0],
+]
+
+/**
+ * AutoDream relative-date anchoring: idempotently annotate relative date expressions
+ * ("明天" / "昨天" / "tomorrow" / "yesterday") with their absolute calendar date (YYYY-MM-DD)
+ * so memories recalled days later never suffer temporal hallucinations.
+ */
+export function anchorRelativeDates(text: string, now = Date.now()): string {
+  if (!text || text.length < 2) return text
+  const DAY_MS = 86_400_000
+  // Preserve fenced code blocks untouched
+  const segments = text.split(/(```[\s\S]*?```)/g)
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    if (idx % 2 === 1) continue
+    let seg = segments[idx]!
+    for (const [word, offsetDays] of ZH_REL_DATE_OFFSETS) {
+      if (!seg.includes(word)) continue
+      const iso = formatCalendarDate(now + offsetDays * DAY_MS)
+      // Skip if already followed by a parenthesized date like 明天（2026-12-30）
+      const re = new RegExp(`${word}(?!\\s*[（(]\\s*20\\d{2}-\\d{2}-\\d{2})`, 'g')
+      seg = seg.replace(re, `${word}（${iso}）`)
+    }
+    for (const [word, offsetDays] of EN_REL_DATE_OFFSETS) {
+      const re = new RegExp(`\\b(${word})\\b(?!\\s*[（(]\\s*20\\d{2}-\\d{2}-\\d{2})`, 'gi')
+      if (!re.test(seg)) continue
+      re.lastIndex = 0
+      const iso = formatCalendarDate(now + offsetDays * DAY_MS)
+      seg = seg.replace(re, `$1 (${iso})`)
+    }
+    segments[idx] = seg
+  }
+  return segments.join('')
+}
+
+const PROSPECTIVE_ZH_RE =
+  /(?:下次|下回|以后|回头|等下一次)(?:改|修改|碰|动|编辑|发布|发版|部署|打开|处理|遇到|聊到|用到)([^，,。！？!?\n]{2,24}?)(?:时|的时候|前|之前|的话)?[，,\s]*(?:记得|提醒我|别忘了|千万别忘|顺手|要)([^。！？!?\n]{4,90})/
+
+const PROSPECTIVE_EN_RE =
+  /(?:next time|whenever)\s+(?:i|we)\s+(?:edit|touch|modify|deploy|publish|work on|open|change|update)\s+([^,.\n]{2,28}?)[,\s]+(?:remind me to|remember to|don't forget to)\s+([^.!?\n]{4,90})/i
+
+/**
+ * Extract a condition-triggered prospective intention (PRO-MEMORY) from natural ZH/EN phrasing.
+ * Example: "下次改 auth 模块时记得轮换密钥" -> { keywords: ["auth 模块", "auth"], actionText: "轮换密钥" }
+ */
+export function extractProspectiveTrigger(
+  userText: string,
+): { readonly triggerKeywords: readonly string[]; readonly actionText: string; readonly title: string } | null {
+  const clean = userText.trim()
+  if (clean.length < 10 || isQuestionClause(clean)) return null
+  const zhMatch = clean.match(PROSPECTIVE_ZH_RE)
+  const enMatch = !zhMatch ? clean.match(PROSPECTIVE_EN_RE) : null
+  const rawCue = (zhMatch?.[1] ?? enMatch?.[1] ?? '').trim()
+  const rawAction = (zhMatch?.[2] ?? enMatch?.[2] ?? '').trim()
+  if (rawCue.length < 2 || rawAction.length < 4) return null
+
+  const cueCleaned = rawCue.replace(/^(?:这个|那个|一下|the\s+|my\s+)/i, '').trim()
+  if (cueCleaned.length < 2) return null
+
+  const keywords = new Set<string>([cueCleaned])
+  for (const part of cueCleaned.split(/[\s/\\,，、]+/)) {
+    const p = part.trim()
+    if (p.length >= 2) keywords.add(p)
+  }
+  const zhNoSuffix = cueCleaned.replace(/(?:模块|文件|目录|代码|功能|接口|脚本|项目)$/, '').trim()
+  if (zhNoSuffix.length >= 2) keywords.add(zhNoSuffix)
+
+  const titleRaw = zhMatch
+    ? `下次涉及「${cueCleaned}」时：${rawAction}`
+    : `Next time touching "${cueCleaned}": ${rawAction}`
+  const title = titleRaw.length <= 44 ? titleRaw : `${titleRaw.slice(0, 41)}…`
+  return {
+    triggerKeywords: [...keywords].slice(0, 5),
+    actionText: rawAction,
+    title,
+  }
+}
+
 /** Infer temporary expiration TTL (in days) from natural short-term time cues. */
 export function inferTtlDays(text: string, category?: string): number | null {
   if (category === 'rule') return null
@@ -476,6 +577,7 @@ export class AsyncDistiller {
       const sid = payload.sessionId
       const hasImmediateSignal =
         this.extractCoreIdentityCandidates(userText).length > 0 ||
+        Boolean(extractProspectiveTrigger(userText)) ||
         EXPLICIT_IMMEDIATE_SIGNAL_RE.test(userText) ||
         Boolean(extractForgetQuery(userText)) ||
         Boolean(payload.toolSteps?.some(s => s.isError))
@@ -743,6 +845,45 @@ export class AsyncDistiller {
       }
     }
 
+    // Capture condition-triggered prospective reminders (PRO-MEMORY) immediately
+    const prospective = extractProspectiveTrigger(userText)
+    if (prospective && !this.disposed && !this.store.isClosed) {
+      const anchoredAction = anchorRelativeDates(prospective.actionText)
+      const prospInput = {
+        tier: 'L2' as const,
+        category: 'todo' as const,
+        scope: 'workspace' as const,
+        workspaceId: payload.workspaceId,
+        projectKey: payload.projectKey ?? null,
+        profile: payload.profile,
+        personaId: effectiveConfig,
+        title: prospective.title,
+        content: anchorRelativeDates(userText).slice(0, 300),
+        summary: anchoredAction.length <= 120 ? anchoredAction : `${anchoredAction.slice(0, 117)}…`,
+        tags: ['auto-distilled', 'prospective', ...prospective.triggerKeywords.slice(0, 3)],
+        confidence: 0.9,
+        importance: 1.25,
+        sourceSessionId: payload.sessionId ?? null,
+        sourceKind: 'user_confirmed' as const,
+        confirmed: true,
+        lastValidatedAt: Date.now(),
+        triggerCondition: {
+          keywords: [...prospective.triggerKeywords],
+          fired: false,
+        },
+      }
+      try {
+        if (reviewMode) {
+          this.store.addPendingReview(prospInput)
+        } else {
+          const prospRes = await this.store.upsertMemory(prospInput)
+          persisted.push(prospRes)
+        }
+      } catch {
+        // Ignore privacy/poisoning rejection
+      }
+    }
+
     const coreIdentityCandidates = this.extractCoreIdentityCandidates(userText)
 
     if (
@@ -832,6 +973,9 @@ export class AsyncDistiller {
           if (coveredByDoc) continue
         }
 
+        const anchoredTitle = anchorRelativeDates(cand.title)
+        const anchoredContent = anchorRelativeDates(cand.content)
+        const anchoredSummary = anchorRelativeDates(cand.summary)
         const ttlDays =
           cand.tier === 'L0' ? null : inferTtlDays(`${cand.title}\n${cand.content}`, cand.category)
         const candInput = {
@@ -843,9 +987,9 @@ export class AsyncDistiller {
           profile: payload.profile,
           personaId: effectiveConfig,
           topicKey: cand.topicKey ?? null,
-          title: cand.title,
-          content: cand.content,
-          summary: cand.summary,
+          title: anchoredTitle,
+          content: anchoredContent,
+          summary: anchoredSummary,
           tags: cand.tags,
           confidence: cand.confidence,
           ttlDays,

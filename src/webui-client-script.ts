@@ -117,7 +117,7 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
         'settingsGeneralTitle','settingsExtractionTitle','settingsPrivacyTitle','settingsDataTitle',
         'masterSettingTitle','masterSettingDesc',
         'refHistorySettingTitle','refHistorySettingDesc',
-        'healthSettingTitle','healthSettingDesc',
+        'healthSettingTitle','healthSettingDesc','obsSettingTitle','obsSettingDesc',
         'engineSettingDesc','smartModelTitle','smartModelDesc',
         'usageSettingTitle','usageSettingDesc',
         'reviewSettingTitle','reviewSettingDesc',
@@ -510,6 +510,23 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
       const meter = $('healthMeter');
       meter.style.width = Math.max(6, Math.min(100, ov.health.percent)) + '%';
       meter.className = 'meter-fill meter-' + ov.health.level;
+
+      const obsEl = $('obsSummaryText');
+      if (obsEl && ov.observability) {
+        const ob = ov.observability;
+        const isEn = state.lang === 'en';
+        const hitText = ob.hitRatePercent === null
+          ? (isEn ? 'Hit rate: warming up' : '命中率：样本积累中')
+          : (isEn ? 'Hit rate ' + ob.hitRatePercent + '%' : '命中率 ' + ob.hitRatePercent + '%');
+        const helpText = ob.helpfulRatePercent === null
+          ? ''
+          : (isEn ? ' · Helpful ' + ob.helpfulRatePercent + '%' : ' · 实战有效 ' + ob.helpfulRatePercent + '%');
+        const growthText = isEn ? ' · 7d +' + ob.growthLast7d : ' · 近7天 +' + ob.growthLast7d;
+        const prospText = ob.prospectivePending > 0
+          ? (isEn ? ' · ' + ob.prospectivePending + ' scheduled reminder(s)' : ' · 待触发提醒 ' + ob.prospectivePending)
+          : '';
+        obsEl.textContent = hitText + helpText + growthText + prospText;
+      }
 
       const isSmart = ov.engineMode === 'smart';
       $('gearFastBtn').classList.toggle('active', !isSmart);

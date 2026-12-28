@@ -8,7 +8,7 @@ import { executeBucketedTidy, executeMaintenance } from './store/maintenance.js'
 import { executeExportJson, executeImportJson } from './store/backup.js';
 import { resolveDefaultDbPath } from './config.js';
 import { createEmbeddingProvider, deserializeEmbedding, serializeEmbedding, } from './embedding.js';
-import { computeDuplicateSimilarity, mergeTags, reinforceConfidence, } from './metabolism.js';
+import { applyProvenanceConfidenceCap, computeDuplicateSimilarity, mergeTags, reinforceConfidence, } from './metabolism.js';
 import { PrivacyInterceptError, detectMemoryPoisoning } from './privacy.js';
 import { buildCjkGrams, computeFingerprint, extractSimilarityShingles, } from './tokenizer.js';
 import { computeErrorSimHash, hammingDistance64, normalizeErrorFrame, sanitizeControlAndBidi, } from './antibody.js';
@@ -41,6 +41,9 @@ export class MemoryStore {
     pendingLinks = new Map();
     pendingOutcomes = [];
     pendingCompactionSoulAnchors = new Set();
+    supportsExternalToolSourceKind = true;
+    pendingTelemetryQueries = 0;
+    pendingTelemetryHits = 0;
     flushStatsTimer = null;
     stmtGetById;
     stmtGetSession;
@@ -85,6 +88,10 @@ export class MemoryStore {
         }
         this.initSchema();
         this.migrateSchema();
+        const ddlRow = this.db
+            .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories'")
+            .get();
+        this.supportsExternalToolSourceKind = Boolean(!ddlRow?.sql || !ddlRow.sql.includes('CHECK (source_kind IN') || ddlRow.sql.includes("'external_tool'"));
         this.initPreparedStatements();
         this.loadCachedSettings();
     }
@@ -101,7 +108,30 @@ export class MemoryStore {
         }
     }
     hasPendingStats() {
-        return this.pendingHits.size > 0 || this.pendingLinks.size > 0 || this.pendingOutcomes.length > 0;
+        return (this.pendingHits.size > 0 ||
+            this.pendingLinks.size > 0 ||
+            this.pendingOutcomes.length > 0 ||
+            this.pendingTelemetryQueries > 0);
+    }
+    /** Buffer lightweight recall hit/miss telemetry in memory (0 hot-path SQLite writes). */
+    recordRecallTelemetry(hit) {
+        if (this.closed)
+            return;
+        this.pendingTelemetryQueries += 1;
+        if (hit)
+            this.pendingTelemetryHits += 1;
+        if (!this.flushStatsTimer) {
+            this.flushStatsTimer = setTimeout(() => {
+                this.flushStatsTimer = null;
+                try {
+                    this.flushPendingStats();
+                }
+                catch {
+                    // Non-fatal background flush failure
+                }
+            }, 1500);
+            this.flushStatsTimer.unref?.();
+        }
     }
     /**
      * Queue hot-path hit counts, co-occurrence links, and recall outcomes in memory (0 sync SQLite writes).
@@ -170,8 +200,12 @@ export class MemoryStore {
         const hits = [...this.pendingHits.entries()];
         const links = [...this.pendingLinks.values()];
         const outcomes = this.pendingOutcomes.splice(0, this.pendingOutcomes.length);
+        const telQueries = this.pendingTelemetryQueries;
+        const telHits = this.pendingTelemetryHits;
         this.pendingHits.clear();
         this.pendingLinks.clear();
+        this.pendingTelemetryQueries = 0;
+        this.pendingTelemetryHits = 0;
         this.runInTransaction(() => {
             if (hits.length > 0) {
                 const updateHit = this.db.prepare('UPDATE memories SET hit_count = hit_count + ?, last_accessed_at = MAX(last_accessed_at, ?) WHERE id = ?');
@@ -184,6 +218,14 @@ export class MemoryStore {
             }
             for (const out of outcomes) {
                 this.recordRecallOutcome(out.ids, out.outcome, out.now);
+            }
+            if (telQueries > 0) {
+                const prev = this.getSetting('recall_telemetry');
+                this.setSetting('recall_telemetry', {
+                    totalQueries: Number(prev?.totalQueries ?? 0) + telQueries,
+                    hitQueries: Number(prev?.hitQueries ?? 0) + telHits,
+                    lastUpdatedAt: Date.now(),
+                });
             }
         });
     }
@@ -958,6 +1000,35 @@ export class MemoryStore {
             }
             if (pausedIds.length > 0) {
                 this.bumpMutation();
+            }
+            // REALM Post-Recall Edge Reconsolidation: adjust link topology weights among co-recalled memories
+            if (uniqueIds.length >= 2) {
+                const capped = uniqueIds.slice(0, 4);
+                for (let i = 0; i < capped.length; i += 1) {
+                    for (let j = i + 1; j < capped.length; j += 1) {
+                        const a = capped[i];
+                        const b = capped[j];
+                        if (outcome === 'helpful') {
+                            this.db
+                                .prepare(`UPDATE memory_links
+                   SET weight = MIN(5.0, weight + 0.35), updated_at = ?
+                   WHERE (source_id = ? AND target_id = ?) OR (source_id = ? AND target_id = ?)`)
+                                .run(now, a, b, b, a);
+                        }
+                        else {
+                            this.db
+                                .prepare(`UPDATE memory_links
+                   SET weight = weight - 0.25, updated_at = ?
+                   WHERE (source_id = ? AND target_id = ?) OR (source_id = ? AND target_id = ?)`)
+                                .run(now, a, b, b, a);
+                            this.db
+                                .prepare(`DELETE FROM memory_links
+                   WHERE weight <= 0.1
+                     AND ((source_id = ? AND target_id = ?) OR (source_id = ? AND target_id = ?))`)
+                                .run(a, b, b, a);
+                        }
+                    }
+                }
             }
         });
         return { pausedIds };
@@ -1802,9 +1873,13 @@ export class MemoryStore {
         const topicKey = input.topicKey?.trim() ? input.topicKey.trim().toLowerCase() : null;
         const projectKey = input.projectKey?.trim() || null;
         const sourceKind = input.sourceKind ?? 'user_confirmed';
+        const dbSourceKind = sourceKind === 'external_tool' && !this.supportsExternalToolSourceKind ? 'tool_result' : sourceKind;
         const confirmed = input.confirmed ?? sourceKind === 'user_confirmed';
         const lastValidatedAt = input.lastValidatedAt === undefined ? (confirmed ? now : null) : input.lastValidatedAt;
-        const confidence = Math.max(0.1, Math.min(1.0, input.confidence ?? (tier === 'L0' ? 1.0 : 0.8)));
+        const rawConfidence = input.confidence ?? (tier === 'L0' ? 1.0 : 0.8);
+        const confidence = applyProvenanceConfidenceCap(rawConfidence, sourceKind, confirmed);
+        const tainted = !confirmed && (Boolean(input.tainted) || sourceKind === 'external_tool');
+        const triggerJson = input.triggerCondition ? JSON.stringify(input.triggerCondition) : null;
         const importance = Math.max(0.1, Math.min(3.0, input.importance ?? (tier === 'L0' ? 2.0 : 1.0)));
         const resolvedExpiresAt = tier === 'L0'
             ? null
@@ -2039,9 +2114,9 @@ export class MemoryStore {
              confidence, importance, hit_count, revision, status,
              supersedes_id, superseded_by, change_reason, source_session_id, session_only, paused,
               redaction_count, created_at, updated_at, last_accessed_at, trashed_at, expires_at,
-              source_kind, confirmed, last_validated_at, project_key
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`)
-                .run(newId, tier, category, scope, workspaceId, profile, personaId, topicKey, titleSan.text, contentSan.text, summarySan.text, pitfallTriggerSan?.text ?? null, pitfallFixSan?.text ?? null, JSON.stringify(cleanTags), cjkGrams, fingerprint, embeddingBlob, confidence, importance, nextRevision, supersedesId, changeReason, input.sourceSessionId ?? null, input.sessionOnly ? 1 : 0, input.paused ? 1 : 0, totalRedactions, now, now, now, resolvedExpiresAt, sourceKind, confirmed ? 1 : 0, lastValidatedAt, projectKey);
+              source_kind, confirmed, last_validated_at, project_key, tainted, trigger_condition
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`)
+                .run(newId, tier, category, scope, workspaceId, profile, personaId, topicKey, titleSan.text, contentSan.text, summarySan.text, pitfallTriggerSan?.text ?? null, pitfallFixSan?.text ?? null, JSON.stringify(cleanTags), cjkGrams, fingerprint, embeddingBlob, confidence, importance, nextRevision, supersedesId, changeReason, input.sourceSessionId ?? null, input.sessionOnly ? 1 : 0, input.paused ? 1 : 0, totalRedactions, now, now, now, resolvedExpiresAt, dbSourceKind, confirmed ? 1 : 0, lastValidatedAt, projectKey, tainted ? 1 : 0, triggerJson);
             if (category === 'pitfall') {
                 const sig = computeErrorSimHash(pitfallTriggerSan?.text || contentSan.text);
                 if (sig) {
@@ -2502,19 +2577,73 @@ export class MemoryStore {
             }
         }
     }
-    /** Retrieve strongly associated memories linked via co-occurrence, same session, or shared tags. */
+    /**
+     * SYNAPSE 2-Hop Spreading Activation + Fan-Out Dampening + Lateral Inhibition.
+     * Discovers both direct (1-hop) and bridge-node (2-hop) associative memories while preventing hub explosion.
+     */
     getRelatedMemories(memoryId, options) {
         this.assertOpen();
         if (!options?.skipFlush && this.hasPendingStats())
             this.flushPendingStats();
         const limit = Math.max(1, Math.min(8, options?.limit ?? 2));
         const now = options?.now ?? Date.now();
-        const linkRows = this.stmtGetRelatedIds.all(memoryId, limit * 4);
-        if (linkRows.length === 0)
+        const hop1Rows = this.db
+            .prepare(`SELECT target_id, weight FROM memory_links
+         WHERE source_id = ?
+         ORDER BY weight DESC, updated_at DESC
+         LIMIT 12`)
+            .all(memoryId);
+        if (hop1Rows.length === 0)
             return [];
+        const degreeCache = new Map();
+        const getDegree = (id) => {
+            const cached = degreeCache.get(id);
+            if (cached !== undefined)
+                return cached;
+            const row = this.db
+                .prepare('SELECT COUNT(*) AS deg FROM memory_links WHERE source_id = ?')
+                .get(id);
+            const deg = Math.max(1, Number(row?.deg ?? 1));
+            degreeCache.set(id, deg);
+            return deg;
+        };
+        const activation = new Map();
+        const seedFan = Math.sqrt(getDegree(memoryId));
+        for (const r1 of hop1Rows) {
+            if (r1.target_id === memoryId)
+                continue;
+            const energy = Number(r1.weight) / seedFan;
+            activation.set(r1.target_id, (activation.get(r1.target_id) ?? 0) + energy);
+        }
+        // 2nd hop spreading (S = 0.65) from top 6 1-hop bridge nodes, dampened by bridge node fan-out
+        const hop2Stmt = this.db.prepare(`SELECT target_id, weight FROM memory_links
+       WHERE source_id = ?
+       ORDER BY weight DESC, updated_at DESC
+       LIMIT 6`);
+        const bridgeNodes = [...activation.entries()]
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 6);
+        for (const [midId, midEnergy] of bridgeNodes) {
+            const midFan = Math.sqrt(getDegree(midId));
+            const hop2Rows = hop2Stmt.all(midId);
+            for (const r2 of hop2Rows) {
+                if (r2.target_id === memoryId || r2.target_id === midId)
+                    continue;
+                const spread = (midEnergy * 0.65 * Math.min(2.5, Number(r2.weight))) / midFan;
+                activation.set(r2.target_id, (activation.get(r2.target_id) ?? 0) + spread);
+            }
+        }
+        const sortedCandidates = [...activation.entries()].sort((a, b) => b[1] - a[1]);
+        const maxAct = sortedCandidates[0]?.[1] ?? 0;
+        if (maxAct <= 0)
+            return [];
+        // Lateral inhibition: suppress weak background activations (< 25% of strongest neighbor)
+        const minAct = maxAct * 0.25;
         const results = [];
-        for (const lr of linkRows) {
-            const raw = this.stmtGetById.get(lr.target_id);
+        for (const [candId, score] of sortedCandidates) {
+            if (score < minAct)
+                break;
+            const raw = this.stmtGetById.get(candId);
             const rec = raw ? rowToRecord(raw) : null;
             if (!rec || rec.status !== 'active' || rec.paused)
                 continue;
@@ -2532,6 +2661,122 @@ export class MemoryStore {
                 break;
         }
         return results;
+    }
+    /** Match active unfired prospective triggers against user query or tool command/file path. */
+    findMatchingProspectiveTrigger(params) {
+        this.assertOpen();
+        const now = params.now ?? Date.now();
+        const hay = `${params.queryText ?? ''}\n${params.pathHint ?? ''}`.toLowerCase();
+        if (hay.trim().length < 2)
+            return null;
+        const rows = this.db
+            .prepare(`SELECT * FROM memories
+         WHERE profile = ? AND status = 'active' AND paused = 0
+           AND trigger_condition IS NOT NULL
+           AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY updated_at DESC
+         LIMIT 40`)
+            .all(this.config.profile, now);
+        for (const row of rows) {
+            const rec = rowToRecord(row);
+            const trig = rec.triggerCondition;
+            if (!trig || trig.fired)
+                continue;
+            if (typeof trig.afterTs === 'number' && now < trig.afterTs)
+                continue;
+            const sharedProjectMatch = Boolean(params.projectKey && rec.projectKey === params.projectKey && !rec.sessionOnly);
+            if (rec.scope === 'workspace' && rec.workspaceId !== params.workspaceId && !sharedProjectMatch)
+                continue;
+            if (params.personaId && params.personaId !== 'all' && rec.personaId !== 'all' && rec.personaId !== params.personaId)
+                continue;
+            if (rec.sessionOnly && rec.sourceSessionId !== (params.sessionId ?? null))
+                continue;
+            const kwMatch = (trig.keywords ?? []).some(k => {
+                const needle = k.trim().toLowerCase();
+                return needle.length >= 2 && hay.includes(needle);
+            });
+            const pathMatch = Boolean(trig.pathPattern &&
+                params.pathHint &&
+                params.pathHint.toLowerCase().includes(trig.pathPattern.trim().toLowerCase()));
+            if (kwMatch || pathMatch) {
+                return rec;
+            }
+        }
+        return null;
+    }
+    /** Mark a prospective trigger as fired (one-shot consumption so it never nags repeatedly). */
+    markProspectiveTriggerFired(memoryId, now = Date.now()) {
+        this.assertOpen();
+        const row = this.stmtGetById.get(memoryId);
+        if (!row || !row.trigger_condition)
+            return;
+        try {
+            const parsed = JSON.parse(row.trigger_condition);
+            const next = { ...parsed, fired: true };
+            this.db
+                .prepare('UPDATE memories SET trigger_condition = ?, last_accessed_at = MAX(last_accessed_at, ?) WHERE id = ?')
+                .run(JSON.stringify(next), now, memoryId);
+        }
+        catch {
+            // ignore malformed trigger json
+        }
+    }
+    /** Compute lightweight observability health metrics (hit rate, helpfulness, 7d growth, prospective & tainted counts). */
+    getObservabilityMetrics(now = Date.now()) {
+        this.assertOpen();
+        if (this.hasPendingStats())
+            this.flushPendingStats();
+        const tel = this.getSetting('recall_telemetry');
+        const totalQueries = Number(tel?.totalQueries ?? 0);
+        const hitQueries = Number(tel?.hitQueries ?? 0);
+        const hitRatePercent = totalQueries >= 5 ? Math.round((hitQueries / totalQueries) * 100) : null;
+        const hitRateStatus = hitRatePercent === null
+            ? 'warming'
+            : hitRatePercent < 30
+                ? 'low'
+                : hitRatePercent > 90
+                    ? 'high'
+                    : 'healthy';
+        const agg = this.db
+            .prepare(`SELECT
+           COALESCE(SUM(helpful_count), 0) AS helpful_total,
+           COALESCE(SUM(harmful_count), 0) AS harmful_total,
+           SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS growth_7d,
+           SUM(CASE WHEN tainted = 1 AND confirmed = 0 THEN 1 ELSE 0 END) AS tainted_cnt
+         FROM memories
+         WHERE profile = ? AND status = 'active'`)
+            .get(now - 7 * 86_400_000, this.config.profile);
+        const helpfulTotal = Number(agg?.helpful_total ?? 0);
+        const harmfulTotal = Number(agg?.harmful_total ?? 0);
+        const totalFeedback = helpfulTotal + harmfulTotal;
+        const helpfulRatePercent = totalFeedback > 0 ? Math.round((helpfulTotal / totalFeedback) * 100) : null;
+        const prospRows = this.db
+            .prepare(`SELECT trigger_condition FROM memories
+         WHERE profile = ? AND status = 'active' AND paused = 0 AND trigger_condition IS NOT NULL`)
+            .all(this.config.profile);
+        let prospectivePending = 0;
+        for (const r of prospRows) {
+            try {
+                const p = JSON.parse(r.trigger_condition);
+                if (!p.fired)
+                    prospectivePending += 1;
+            }
+            catch {
+                // ignore
+            }
+        }
+        return {
+            totalQueries,
+            hitQueries,
+            hitRatePercent,
+            hitRateStatus,
+            helpfulTotal,
+            harmfulTotal,
+            helpfulRatePercent,
+            growthLast7d: Number(agg?.growth_7d ?? 0),
+            prospectivePending,
+            taintedCount: Number(agg?.tainted_cnt ?? 0),
+        };
     }
     list(filter) {
         this.assertOpen();

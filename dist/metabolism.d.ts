@@ -1,10 +1,22 @@
 import type { MetabolismConfig } from './config.js';
-import type { MemoryRecord, MemoryTier } from './types.js';
+import type { MemoryCategory, MemoryRecord, MemorySourceKind, MemoryTier } from './types.js';
 /**
- * Compute Ebbinghaus-inspired effective confidence with access reinforcement.
- * L0 pinned rules never decay (half-life = Infinity).
+ * Provenance-capped maximum initial confidence by source channel (MemoryGraft defense).
+ * Unconfirmed external/untrusted sources are capped <= 0.45 so they can never overwrite or
+ * outrank user-confirmed facts until explicitly verified.
  */
-export declare function computeEffectiveConfidence(record: Pick<MemoryRecord, 'tier' | 'confidence' | 'hitCount' | 'lastAccessedAt' | 'updatedAt'>, config: MetabolismConfig, now?: number): number;
+export declare const PROVENANCE_CONFIDENCE_CAP: Readonly<Record<MemorySourceKind, number>>;
+/** Clamp confidence according to source provenance when a memory is not yet user-confirmed. */
+export declare function applyProvenanceConfidenceCap(confidence: number, sourceKind: MemorySourceKind, confirmed: boolean): number;
+/**
+ * Compute FadeMem differential forgetting confidence with access reinforcement.
+ * - L0 pinned rules never decay (half-life = Infinity).
+ * - Semantic truth categories (fact/decision/preference/rule/pitfall) use sub-linear beta = 0.8 (long tail).
+ * - Episodic categories (experience/todo) use super-linear beta = 1.2 (faster forgetting of transient episodes).
+ */
+export declare function computeEffectiveConfidence(record: Pick<MemoryRecord, 'tier' | 'confidence' | 'hitCount' | 'lastAccessedAt' | 'updatedAt'> & {
+    readonly category?: MemoryCategory;
+}, config: MetabolismConfig, now?: number): number;
 /** Strip date annotations and meta-commentary noise before near-duplicate comparison. */
 export declare function stripBoilerplateForDedup(text: string): string;
 /** Extract salient quoted entities (e.g. 「主人」) to catch paraphrased duplicates targeting the same value. */
