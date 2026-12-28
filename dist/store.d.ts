@@ -23,8 +23,13 @@ export declare class MemoryStore {
     private cachedShowSoulTab;
     private cachedSmartModel;
     private _mutationVersion;
+    private _structuralVersion;
     private txDepth;
     private cachedTotalRedactions;
+    private readonly pendingHits;
+    private readonly pendingLinks;
+    private readonly pendingOutcomes;
+    private flushStatsTimer;
     private stmtGetById;
     private stmtGetSession;
     private stmtDeleteFtsUnicode;
@@ -44,7 +49,24 @@ export declare class MemoryStore {
     private stmtDeleteLinksForMemory;
     constructor(config: Config, privacy: PrivacyGuard, embedder: EmbeddingProvider);
     get mutationVersion(): number;
+    get structuralVersion(): number;
     private bumpMutation;
+    hasPendingStats(): boolean;
+    /**
+     * Queue hot-path hit counts, co-occurrence links, and recall outcomes in memory (0 sync SQLite writes).
+     * Debounced batch commit runs every 1500ms and automatically flushes before reads/maintenance/close (Read-Your-Writes).
+     */
+    enqueueHotPathStats(params: {
+        hitIds?: readonly string[];
+        linkPair?: readonly [string, string];
+        outcome?: {
+            ids: readonly string[];
+            kind: 'helpful' | 'harmful';
+        };
+        now?: number;
+    }): void;
+    /** Commit all buffered hot-path stats in a single SQLite transaction. */
+    flushPendingStats(): void;
     private initPreparedStatements;
     getTotalRedactions(): number;
     get isClosed(): boolean;
@@ -226,6 +248,8 @@ export declare class MemoryStore {
     }, now?: number): RuleConflict | null;
     listPendingConflicts(profile?: string): RuleConflict[];
     resolveRuleConflict(conflictId: string, decision: 'keep_left' | 'keep_right' | 'keep_both', now?: number): RuleConflict | null;
+    private sleepSync;
+    private isSqliteBusyError;
     private runInTransaction;
     private indexFts;
     private removeFts;
@@ -296,6 +320,7 @@ export declare class MemoryStore {
         includeExpired?: boolean;
         now?: number;
         limit?: number;
+        offset?: number;
     }): MemoryRecord[];
     getRevisions(memoryId: string): MemoryRevision[];
     private rowToSession;

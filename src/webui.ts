@@ -744,7 +744,11 @@ export class MemoryWebUiServer {
         const sessionParam = (parsedUrl.searchParams.get('session') ?? '').trim() || null
         const onlyThisChat = parsedUrl.searchParams.get('onlyThisChat') === '1'
         const ov = this.buildOverview(folderKey, lang, sessionParam, onlyThisChat)
-        sendJson(res, 200, { ...ov, availableModels: models })
+        sendJson(res, 200, {
+          ...ov,
+          availableModels: models,
+          coexistingPlugins: this.service.getCoexistingPlugins?.() ?? [],
+        })
         return
       }
 
@@ -1316,6 +1320,11 @@ export class MemoryWebUiServer {
         const personas = this.getPersonaMap()
         const now = Date.now()
 
+        const rawLimit = Number(parsedUrl.searchParams.get('limit'))
+        const pageLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 50
+        const rawOffset = Number(parsedUrl.searchParams.get('offset'))
+        const pageOffset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
+
         if (q.length > 0) {
           const hits = await this.service.search({
             query: q,
@@ -1329,8 +1338,11 @@ export class MemoryWebUiServer {
             limit: 30,
             recordHits: false,
           })
+          const mapped = hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score, sessionTitles, activePersona))
           sendJson(res, 200, {
-            items: hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score, sessionTitles, activePersona)),
+            items: mapped.slice(pageOffset, pageOffset + pageLimit),
+            total: mapped.length,
+            hasMore: pageOffset + pageLimit < mapped.length,
           })
           return
         }
@@ -1343,7 +1355,7 @@ export class MemoryWebUiServer {
             onlySessionMemories: !isGlobalOnly && onlyThisChat && Boolean(sessionParam),
             status: 'trashed',
             scope: isGlobalOnly ? 'global' : 'all',
-            limit: 100,
+            limit: 500,
           })
         } else if (group === 'pitfalls') {
           records = this.service.list({
@@ -1356,7 +1368,7 @@ export class MemoryWebUiServer {
             status: 'active',
             scope: isGlobalOnly ? 'global' : 'all',
             includePaused: true,
-            limit: 100,
+            limit: 500,
           })
         } else {
           records = this.service
@@ -1370,7 +1382,7 @@ export class MemoryWebUiServer {
               status: 'active',
               scope: isGlobalOnly ? 'global' : 'all',
               includePaused: true,
-              limit: 100,
+              limit: 500,
             })
             .filter(r => r.category !== 'pitfall')
         }
@@ -1379,9 +1391,13 @@ export class MemoryWebUiServer {
         const filteredRecords = tagFilter
           ? records.filter(r => r.tags.some(t => t.toLowerCase() === tagFilter.toLowerCase()))
           : records
+        const total = filteredRecords.length
+        const pageSlice = filteredRecords.slice(pageOffset, pageOffset + pageLimit)
 
         sendJson(res, 200, {
-          items: filteredRecords.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles, activePersona)),
+          items: pageSlice.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, undefined, sessionTitles, activePersona)),
+          total,
+          hasMore: pageOffset + pageSlice.length < total,
         })
         return
       }

@@ -889,6 +889,8 @@ export interface MemoryCortexApi {
   ): SoulProfile
   importSoulMarkdown(personaId: string, markdown: string): SoulProfile
   exportSoulMarkdown(personaId: string, lang?: UiLanguage): string
+  getCoexistingPlugins?(): readonly string[]
+  flushPendingStats?(): void
   addSoulTrait(personaId: string, text: string): SoulProfile
   removeSoulTrait(personaId: string, traitId: string): SoulProfile
   crystallizeSoul(personaId?: string, options?: { force?: boolean }): { profile: SoulProfile; updated: boolean; addedTraits: SoulTrait[] }
@@ -969,6 +971,7 @@ export interface MemoryCortexApi {
     includeExpired?: boolean
     now?: number
     limit?: number
+    offset?: number
   }): MemoryRecord[]
   getRevisions(memoryId: string): MemoryRevision[]
   runMaintenance(now?: number): MaintenanceReport

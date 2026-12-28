@@ -114,7 +114,7 @@ export function initStoreSchema(db, dbPath) {
     db.exec(`
     PRAGMA synchronous = NORMAL;
     PRAGMA foreign_keys = ON;
-    PRAGMA busy_timeout = 3000;
+    PRAGMA busy_timeout = 5000;
     PRAGMA temp_store = MEMORY;
     PRAGMA cache_size = -8000;
 
@@ -530,6 +530,14 @@ export function migrateStoreSchema(db) {
       ON memories (profile, status, persona_id, session_only, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_memories_expires
       ON memories (status, expires_at);
+    CREATE INDEX IF NOT EXISTS idx_memories_updated
+      ON memories (profile, status, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_pitfall
+      ON memories (profile, status, category, paused, importance DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_project
+      ON memories (profile, status, project_key);
+    CREATE INDEX IF NOT EXISTS idx_sessions_recent
+      ON sessions (archived, memory_paused, last_seen_at DESC);
     CREATE TABLE IF NOT EXISTS memory_links (
       source_id TEXT NOT NULL,
       target_id TEXT NOT NULL,

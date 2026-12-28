@@ -52,6 +52,11 @@ interface CachedDocPhonetics {
 const DOC_PHONETIC_CACHE = new Map<string, CachedDocPhonetics>()
 const MAX_DOC_PHONETIC_CACHE = 2048
 
+/** Clear cached document phonetic phrases (called on MemoryStore.close()). */
+export function clearDocPhoneticCache(): void {
+  DOC_PHONETIC_CACHE.clear()
+}
+
 function getCachedDocPhonetics(row: RawMemoryRow, tags: readonly string[]): CachedDocPhonetics {
   const key = `${row.id}:${row.revision}`
   const hit = DOC_PHONETIC_CACHE.get(key)
@@ -65,7 +70,13 @@ function getCachedDocPhonetics(row: RawMemoryRow, tags: readonly string[]): Cach
     allPhrases: new Set(bodyProfile.phrases),
   }
   if (DOC_PHONETIC_CACHE.size >= MAX_DOC_PHONETIC_CACHE) {
-    DOC_PHONETIC_CACHE.clear()
+    const evictCount = Math.max(1, Math.floor(MAX_DOC_PHONETIC_CACHE * 0.2))
+    let removed = 0
+    for (const k of DOC_PHONETIC_CACHE.keys()) {
+      DOC_PHONETIC_CACHE.delete(k)
+      removed += 1
+      if (removed >= evictCount) break
+    }
   }
   DOC_PHONETIC_CACHE.set(key, entry)
   return entry
@@ -286,15 +297,63 @@ export async function executeHybridSearch(
   }
 
   // Expanded bounded semantic fallback pool (800 rows when lexical recall is sparse)
+  // Push paused/expired/persona/tier/category/session/scope filters directly into SQL to avoid loading irrelevant rows.
   const semanticLimit = candidateIds.size >= limit * 2 ? 120 : 800
   const statusClause = includeHistory ? "status != 'trashed'" : "status = 'active'"
+  const poolWhere: string[] = ['profile = ?', statusClause]
+  const poolParams: Array<string | number | null> = [profile]
+
+  if (scopeFilter === 'global') {
+    poolWhere.push("scope = 'global'")
+  } else if (scopeFilter === 'workspace') {
+    poolWhere.push(
+      "scope = 'workspace' AND (workspace_id = ? OR (? IS NOT NULL AND project_key = ? AND COALESCE(session_only, 0) = 0 AND category != 'todo'))",
+    )
+    poolParams.push(workspaceId, projectKey, projectKey)
+  } else {
+    poolWhere.push(
+      "(scope = 'global' OR workspace_id = ? OR (? IS NOT NULL AND project_key = ? AND COALESCE(session_only, 0) = 0 AND category != 'todo'))",
+    )
+    poolParams.push(workspaceId, projectKey, projectKey)
+  }
+
+  if (!options.includePaused) {
+    poolWhere.push("(status != 'active' OR COALESCE(paused, 0) = 0)")
+  }
+  if (!options.includeExpired) {
+    poolWhere.push("(status != 'active' OR expires_at IS NULL OR expires_at > ?)")
+    poolParams.push(now)
+  }
+  if (options.personaId && options.personaId !== 'all') {
+    poolWhere.push("(COALESCE(persona_id, 'all') = 'all' OR persona_id = ?)")
+    poolParams.push(options.personaId)
+  }
+  if (options.onlySessionMemories && options.sessionId) {
+    poolWhere.push('source_session_id = ?')
+    poolParams.push(options.sessionId)
+  } else if (options.sessionId) {
+    poolWhere.push('(COALESCE(session_only, 0) = 0 OR source_session_id = ?)')
+    poolParams.push(options.sessionId)
+  } else {
+    poolWhere.push('COALESCE(session_only, 0) = 0')
+  }
+  if (options.tiers && options.tiers.length > 0) {
+    poolWhere.push(`tier IN (${options.tiers.map(() => '?').join(',')})`)
+    poolParams.push(...options.tiers)
+  }
+  if (options.categories && options.categories.length > 0) {
+    poolWhere.push(`category IN (${options.categories.map(() => '?').join(',')})`)
+    poolParams.push(...options.categories)
+  }
+
+  poolParams.push(semanticLimit)
   const semanticPool = ctx.db
     .prepare(
       `SELECT * FROM memories
-       WHERE profile = ? AND ${statusClause} AND (scope = 'global' OR workspace_id = ? OR (? IS NOT NULL AND project_key = ? AND COALESCE(session_only, 0) = 0 AND category != 'todo'))
+       WHERE ${poolWhere.join(' AND ')}
        ORDER BY updated_at DESC LIMIT ?`,
     )
-    .all(profile, workspaceId, projectKey, projectKey, semanticLimit) as unknown as RawMemoryRow[]
+    .all(...poolParams) as unknown as RawMemoryRow[]
   for (const row of semanticPool) {
     if (!rowsById.has(row.id)) rowsById.set(row.id, row)
   }

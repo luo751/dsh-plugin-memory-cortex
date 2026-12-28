@@ -16,7 +16,7 @@ import {
   type RawMemoryRow,
   type RawRevisionRow,
 } from './store/schema.js'
-import { executeHybridSearch } from './store/search.js'
+import { clearDocPhoneticCache, executeHybridSearch } from './store/search.js'
 import { executeBucketedTidy, executeMaintenance } from './store/maintenance.js'
 import { executeExportJson, executeImportJson } from './store/backup.js'
 import type { Config, EmbeddingConfig } from './config.js'
@@ -124,8 +124,13 @@ export class MemoryStore {
   private cachedShowSoulTab = true
   private cachedSmartModel: { provider: string; model: string } | null = null
   private _mutationVersion = 0
+  private _structuralVersion = 0
   private txDepth = 0
   private cachedTotalRedactions: { version: number; total: number } | null = null
+  private readonly pendingHits = new Map<string, { count: number; lastAccessedAt: number }>()
+  private readonly pendingLinks = new Map<string, { a: string; b: string; weightDelta: number; now: number }>()
+  private readonly pendingOutcomes: Array<{ ids: string[]; outcome: 'helpful' | 'harmful'; now: number }> = []
+  private flushStatsTimer: ReturnType<typeof setTimeout> | null = null
   private stmtGetById!: StatementSync
   private stmtGetSession!: StatementSync
   private stmtDeleteFtsUnicode!: StatementSync
@@ -160,7 +165,17 @@ export class MemoryStore {
       mkdirSync(dirname(this.dbPath), { recursive: true })
     }
 
-    this.db = new DatabaseSync(this.dbPath)
+    try {
+      this.db = new DatabaseSync(this.dbPath)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? '')
+      if (/sqlite|DatabaseSync|not a constructor|Cannot find module/i.test(msg)) {
+        throw new Error(
+          `dsh-memory-cortex requires Node.js >= 22.13.0 with built-in node:sqlite (当前 Node 版本 ${process.version} 过低，请升级至 Node.js 22.13+): ${msg}`,
+        )
+      }
+      throw err
+    }
     this.initSchema()
     this.migrateSchema()
     this.initPreparedStatements()
@@ -171,8 +186,106 @@ export class MemoryStore {
     return this._mutationVersion
   }
 
-  private bumpMutation(): void {
+  get structuralVersion(): number {
+    return this._structuralVersion
+  }
+
+  private bumpMutation(structural = true): void {
     this._mutationVersion += 1
+    if (structural) {
+      this._structuralVersion += 1
+    }
+  }
+
+  hasPendingStats(): boolean {
+    return this.pendingHits.size > 0 || this.pendingLinks.size > 0 || this.pendingOutcomes.length > 0
+  }
+
+  /**
+   * Queue hot-path hit counts, co-occurrence links, and recall outcomes in memory (0 sync SQLite writes).
+   * Debounced batch commit runs every 1500ms and automatically flushes before reads/maintenance/close (Read-Your-Writes).
+   */
+  enqueueHotPathStats(params: {
+    hitIds?: readonly string[]
+    linkPair?: readonly [string, string]
+    outcome?: { ids: readonly string[]; kind: 'helpful' | 'harmful' }
+    now?: number
+  }): void {
+    if (this.closed) return
+    const now = params.now ?? Date.now()
+    if (params.hitIds && params.hitIds.length > 0) {
+      for (const id of params.hitIds) {
+        if (!id) continue
+        const prev = this.pendingHits.get(id)
+        if (prev) {
+          prev.count += 1
+          if (now > prev.lastAccessedAt) prev.lastAccessedAt = now
+        } else {
+          this.pendingHits.set(id, { count: 1, lastAccessedAt: now })
+        }
+      }
+    }
+    if (params.linkPair && params.linkPair[0] && params.linkPair[1] && params.linkPair[0] !== params.linkPair[1]) {
+      const [rawA, rawB] = params.linkPair
+      const key = rawA < rawB ? `${rawA}|${rawB}` : `${rawB}|${rawA}`
+      const prev = this.pendingLinks.get(key)
+      if (prev) {
+        prev.weightDelta += 0.4
+        if (now > prev.now) prev.now = now
+      } else {
+        this.pendingLinks.set(key, { a: rawA, b: rawB, weightDelta: 0.4, now })
+      }
+    }
+    if (params.outcome && params.outcome.ids.length > 0) {
+      this.pendingOutcomes.push({
+        ids: [...params.outcome.ids],
+        outcome: params.outcome.kind,
+        now,
+      })
+    }
+    if (this.hasPendingStats() && !this.flushStatsTimer) {
+      this.flushStatsTimer = setTimeout(() => {
+        this.flushStatsTimer = null
+        try {
+          this.flushPendingStats()
+        } catch {
+          // Never crash background flush
+        }
+      }, 1500)
+      this.flushStatsTimer.unref?.()
+    }
+  }
+
+  /** Commit all buffered hot-path stats in a single SQLite transaction. */
+  flushPendingStats(): void {
+    if (this.flushStatsTimer) {
+      clearTimeout(this.flushStatsTimer)
+      this.flushStatsTimer = null
+    }
+    if (this.closed || !this.hasPendingStats()) return
+
+    const hits = [...this.pendingHits.entries()]
+    const links = [...this.pendingLinks.values()]
+    const outcomes = this.pendingOutcomes.splice(0, this.pendingOutcomes.length)
+    this.pendingHits.clear()
+    this.pendingLinks.clear()
+
+    this.runInTransaction(() => {
+      if (hits.length > 0) {
+        const updateHit = this.db.prepare(
+          'UPDATE memories SET hit_count = hit_count + ?, last_accessed_at = MAX(last_accessed_at, ?) WHERE id = ?',
+        )
+        for (const [id, entry] of hits) {
+          updateHit.run(entry.count, entry.lastAccessedAt, id)
+        }
+      }
+      for (const link of links) {
+        this.linkMemories(link.a, link.b, link.weightDelta, link.now)
+      }
+      for (const out of outcomes) {
+        this.recordRecallOutcome(out.ids, out.outcome, out.now)
+      }
+    })
   }
 
   private initPreparedStatements(): void {
@@ -1127,6 +1240,7 @@ export class MemoryStore {
     for (const row of existing) {
       if (computeDuplicateSimilarity(safe, row.summary, null, null) >= 0.72) {
         this.db.prepare('UPDATE session_dead_ends SET summary = ?, updated_at = ? WHERE id = ?').run(safe, now, row.id)
+        if (alreadyCompacted === 1) this.bumpMutation(true)
         return
       }
     }
@@ -1144,6 +1258,7 @@ export class MemoryStore {
       const del = this.db.prepare('DELETE FROM session_dead_ends WHERE id = ?')
       for (const old of toDrop) del.run(old.id)
     }
+    if (alreadyCompacted === 1) this.bumpMutation(true)
   }
 
   /** Mark a session as compacted so its recorded dead-ends surface in future working context. */
@@ -1152,6 +1267,7 @@ export class MemoryStore {
     const sid = sessionId.trim()
     if (!sid) return
     this.db.prepare('UPDATE session_dead_ends SET compacted = 1 WHERE session_id = ?').run(sid)
+    this.bumpMutation(true)
   }
 
   /** List dead-ends for a session that has undergone context compaction. */
@@ -2047,23 +2163,47 @@ export class MemoryStore {
     }
   }
 
+  private sleepSync(ms: number): void {
+    try {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+    } catch {
+      // Fallback if SharedArrayBuffer is unavailable in restricted environments
+    }
+  }
+
+  private isSqliteBusyError(error: unknown): boolean {
+    const msg = error instanceof Error ? error.message : String(error ?? '')
+    return /SQLITE_BUSY|database is locked|database table is locked/i.test(msg)
+  }
+
   private runInTransaction<T>(fn: () => T): T {
     if (this.txDepth === 0) {
-      this.db.exec('BEGIN IMMEDIATE')
-      this.txDepth = 1
-      try {
-        const result = fn()
-        this.db.exec('COMMIT')
-        return result
-      } catch (error) {
+      const backoffs = [25, 60, 120]
+      for (let attempt = 0; attempt <= backoffs.length; attempt += 1) {
         try {
-          this.db.exec('ROLLBACK')
-        } catch {
-          // Ignore rollback failure if transaction already aborted
+          this.db.exec('BEGIN IMMEDIATE')
+          this.txDepth = 1
+          try {
+            const result = fn()
+            this.db.exec('COMMIT')
+            return result
+          } catch (error) {
+            try {
+              this.db.exec('ROLLBACK')
+            } catch {
+              // Ignore rollback failure if transaction already aborted
+            }
+            throw error
+          } finally {
+            this.txDepth = 0
+          }
+        } catch (error) {
+          if (attempt < backoffs.length && this.isSqliteBusyError(error)) {
+            this.sleepSync(backoffs[attempt]!)
+            continue
+          }
+          throw error
         }
-        throw error
-      } finally {
-        this.txDepth = 0
       }
     }
     const sp = `sp_${this.txDepth}`
@@ -2239,7 +2379,7 @@ export class MemoryStore {
     const embeddingBlob = serializeEmbedding(embeddingVec)
 
     return this.runInTransaction(() => {
-      this.bumpMutation()
+      this.bumpMutation(tier !== 'L2')
       // 1. Check explicit supersession or same-topicKey conflict first
       let targetToSupersede: RawMemoryRow | undefined
       if (input.supersedesId) {
@@ -2936,6 +3076,7 @@ export class MemoryStore {
 
   getById(id: string): MemoryRecord | null {
     this.assertOpen()
+    if (this.hasPendingStats()) this.flushPendingStats()
     const row = this.stmtGetById.get(id) as RawMemoryRow | undefined
     return row ? rowToRecord(row) : null
   }
@@ -3020,6 +3161,7 @@ export class MemoryStore {
 
   getByIds(ids: readonly string[]): MemoryRecord[] {
     this.assertOpen()
+    if (this.hasPendingStats()) this.flushPendingStats()
     const clean = [...new Set(ids.filter(id => typeof id === 'string' && id.trim().length > 0))].slice(0, 20)
     if (clean.length === 0) return []
     const placeholders = clean.map(() => '?').join(',')
@@ -3098,6 +3240,7 @@ export class MemoryStore {
     },
   ): MemoryRecord[] {
     this.assertOpen()
+    if (this.hasPendingStats()) this.flushPendingStats()
     const limit = Math.max(1, Math.min(8, options?.limit ?? 2))
     const now = options?.now ?? Date.now()
     const linkRows = this.stmtGetRelatedIds.all(memoryId, limit * 4) as Array<{ target_id: string }>
@@ -3134,11 +3277,14 @@ export class MemoryStore {
     includeExpired?: boolean
     now?: number
     limit?: number
+    offset?: number
   }): MemoryRecord[] {
     this.assertOpen()
+    if (this.hasPendingStats()) this.flushPendingStats()
     const profile = filter?.profile ?? this.config.profile
     const status = filter?.status ?? 'active'
     const limit = Math.max(1, Math.min(500, filter?.limit ?? 100))
+    const offset = Math.max(0, Math.floor(filter?.offset ?? 0))
 
     const where: string[] = ['profile = ?', 'status = ?']
     const params: Array<string | number> = [profile, status]
@@ -3200,13 +3346,13 @@ export class MemoryStore {
       }
     }
 
-    params.push(limit)
+    params.push(limit, offset)
     const rows = this.db
       .prepare(
         `SELECT * FROM memories
          WHERE ${where.join(' AND ')}
          ORDER BY importance DESC, confidence DESC, updated_at DESC
-         LIMIT ?`,
+         LIMIT ? OFFSET ?`,
       )
       .all(...params) as unknown as RawMemoryRow[]
     return rows.map(rowToRecord)
@@ -3407,7 +3553,7 @@ export class MemoryStore {
     this.db
       .prepare('UPDATE sessions SET summary = ?, last_seen_at = MAX(last_seen_at, ?) WHERE session_id = ?')
       .run(sanitized, now, cleanId)
-    this.bumpMutation()
+    this.bumpMutation(false)
     return this.getSession(cleanId)
   }
 
@@ -3587,6 +3733,7 @@ export class MemoryStore {
    */
   tidy(workspaceId?: string, now = Date.now()): TidyReport {
     this.assertOpen()
+    if (this.hasPendingStats()) this.flushPendingStats()
     return executeBucketedTidy(
       {
         db: this.db,
@@ -3606,6 +3753,7 @@ export class MemoryStore {
 
   runMaintenance(now = Date.now()): MaintenanceReport {
     this.assertOpen()
+    if (this.hasPendingStats()) this.flushPendingStats()
     const report = executeMaintenance(
       {
         db: this.db,
@@ -3657,6 +3805,7 @@ export class MemoryStore {
 
   stats(): StoreStats {
     this.assertOpen()
+    if (this.hasPendingStats()) this.flushPendingStats()
     const byStatus: Record<MemoryStatus, number> = { active: 0, superseded: 0, trashed: 0 }
     const byTier: Record<MemoryTier, number> = { L0: 0, L1: 0, L2: 0 }
     const byScope: Record<MemoryScope, number> = { global: 0, workspace: 0 }
@@ -3845,6 +3994,7 @@ export class MemoryStore {
 
   exportJson(workspaceId?: string): string {
     this.assertOpen()
+    if (this.hasPendingStats()) this.flushPendingStats()
     return executeExportJson(
       {
         db: this.db,
@@ -3881,7 +4031,20 @@ export class MemoryStore {
 
   close(): void {
     if (this.closed) return
+    try {
+      this.flushPendingStats()
+    } catch {
+      // ignore flush errors during shutdown
+    }
     this.closed = true
+    clearDocPhoneticCache()
+    if (this.dbPath !== ':memory:') {
+      try {
+        this.db.exec('PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);')
+      } catch {
+        // ignore optimization/checkpoint errors during shutdown
+      }
+    }
     this.db.close()
   }
 }

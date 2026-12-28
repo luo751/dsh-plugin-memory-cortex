@@ -121,6 +121,9 @@ export class PromptInjector {
     sessionSeen = new Map();
     /** Cached L0 rendered sections keyed by mutationVersion + scope + persona + sessionId */
     pinnedCache = new Map();
+    /** Bounded session-level KV-Cache freeze snapshots for renderWorkingContext */
+    workingCache = new Map();
+    static MAX_WORKING_CACHE = 64;
     constructor(config, store, privacy, intelligence) {
         this.config = config;
         this.store = store;
@@ -135,6 +138,7 @@ export class PromptInjector {
         else {
             this.sessionSeen.clear();
             this.pinnedCache.clear();
+            this.workingCache.clear();
         }
     }
     safeLine(text) {
@@ -219,6 +223,15 @@ export class PromptInjector {
         if (sess?.memoryPaused)
             return '';
         const effectivePersona = personaId ?? sess?.personaOverride ?? this.store.getActivePersona();
+        const useFreezeCache = Math.abs(now - Date.now()) <= 60_000;
+        const cacheKey = sessionId
+            ? `s:${this.store.structuralVersion}:${workspaceId}:${projectKey ?? ''}:${effectivePersona}:${sessionId}:${isSubagent ? 1 : 0}`
+            : `m:${this.store.mutationVersion}:${workspaceId}:${projectKey ?? ''}:${effectivePersona}::${isSubagent ? 1 : 0}`;
+        if (useFreezeCache) {
+            const cached = this.workingCache.get(cacheKey);
+            if (cached !== undefined)
+                return cached;
+        }
         const records = this.store
             .list({
             workspaceId,
@@ -351,9 +364,17 @@ export class PromptInjector {
                     ? '## Recent Sessions (read-only historical references; never save automatically)'
                     : '## Recent Sessions（历史会话只读引用；不得自动保存为长期记忆）');
                 if (packedSessions.text) {
-                    workingText = workingText ? `${workingText}\n\n${packedSessions.text}` : packedSessions.text;
+                    tryAppendSection(packedSessions.text);
                 }
             }
+        }
+        if (useFreezeCache) {
+            if (this.workingCache.size >= PromptInjector.MAX_WORKING_CACHE) {
+                const oldest = this.workingCache.keys().next().value;
+                if (oldest !== undefined)
+                    this.workingCache.delete(oldest);
+            }
+            this.workingCache.set(cacheKey, workingText);
         }
         return workingText;
     }
@@ -395,7 +416,7 @@ export class PromptInjector {
             minConfidence: this.config.retrieval.minRecallConfidence,
             limit: this.config.budgets.maxRecallItems * 2,
             now,
-            recordHits: true,
+            recordHits: false,
         });
         // Collect merged candidate pool: resolve superseded hits to active head & deduplicate by active ID
         const mergedByActiveId = new Map();
@@ -622,6 +643,13 @@ export class PromptInjector {
                 this.sessionSeen.delete(oldestSession);
         }
         this.sessionSeen.set(params.sessionId, seenMap);
+        if (injectedIds.length > 0) {
+            this.store.enqueueHotPathStats({
+                hitIds: injectedIds,
+                linkPair: injectedIds.length >= 2 ? [injectedIds[0], injectedIds[1]] : undefined,
+                now,
+            });
+        }
         if (pitfallIds.length > 0) {
             this.store.incrementPreventedCount(pitfallIds, params.now);
         }

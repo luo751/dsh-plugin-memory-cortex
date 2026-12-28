@@ -165,6 +165,7 @@ ${WEBUI_STYLES}
 
     <!-- VIEW 2: Evolving Soul -->
     <div id="viewSoul" class="view-panel">
+      <div id="soulCoexistBanner" class="alert-box alert-warn" style="display:none;margin-bottom:10px;"></div>
       <div class="scope-bar">
         <div class="config-group" style="width:100%;justify-content:space-between;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">

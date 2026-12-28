@@ -32,34 +32,47 @@ window.__ModuleLoader__.load({
       '--dsw-alias-state-error-primary',
     ]
 
-    var mountPrefix = (function () {
-      try {
-        var p = String((typeof location !== 'undefined' && location.pathname) || '/')
-        var idx = p.lastIndexOf(MOUNT_PATH)
-        if (idx >= 0) return p.slice(0, idx)
-        while (p.length > 1 && p.charAt(p.length - 1) === '/') p = p.slice(0, -1)
-        return p === '/' ? '' : p
-      } catch (e) {
-        return ''
-      }
-    })()
-
-    function withBase(path) {
-      var s = String(path == null ? '' : path)
-      if (s.charAt(0) !== '/') return s
-      return mountPrefix + s
+    function normalizePrefix(raw) {
+      var s = String(raw == null ? '' : raw).trim()
+      if (!s || s === '/') return ''
+      if (s.charAt(0) !== '/') s = '/' + s
+      while (s.length > 1 && s.charAt(s.length - 1) === '/') s = s.slice(0, -1)
+      return s === '/' ? '' : s
     }
 
     function resolvePanelUrl(query) {
+      var q = query || ''
       try {
-        if (typeof document !== 'undefined' && document.baseURI) {
-          var u = new URL('dsh-memory-cortex/' + (query || ''), document.baseURI)
-          return u.pathname + u.search
+        if (typeof window !== 'undefined' && typeof window.__DSH_BASE_PATH__ === 'string') {
+          var explicitPrefix = normalizePrefix(window.__DSH_BASE_PATH__)
+          if (explicitPrefix) return explicitPrefix + MOUNT_PATH + '/' + q
         }
       } catch (e) {
-        /* fall back to mountPrefix */
+        /* ignore */
       }
-      return withBase(MOUNT_PATH + '/' + (query || ''))
+      try {
+        if (typeof document !== 'undefined') {
+          if (typeof document.querySelector === 'function') {
+            var baseEl = document.querySelector('base[href]')
+            var href = baseEl && typeof baseEl.getAttribute === 'function' ? baseEl.getAttribute('href') : ''
+            if (href) {
+              var resolvedFromTag = new URL('dsh-memory-cortex/' + q, new URL(href, typeof location !== 'undefined' && location.origin ? location.origin : 'http://localhost'))
+              return resolvedFromTag.pathname + resolvedFromTag.search
+            }
+          }
+          if (document.baseURI) {
+            var baseUrl = new URL(document.baseURI)
+            var locPath = typeof location !== 'undefined' && location.pathname ? String(location.pathname) : '/'
+            if (baseUrl.pathname && baseUrl.pathname !== '/' && baseUrl.pathname !== locPath) {
+              var resolvedFromBase = new URL('dsh-memory-cortex/' + q, document.baseURI)
+              return resolvedFromBase.pathname + resolvedFromBase.search
+            }
+          }
+        }
+      } catch (e) {
+        /* fall back to root mount */
+      }
+      return MOUNT_PATH + '/' + q
     }
 
     function detectHostTheme() {
@@ -96,10 +109,16 @@ window.__ModuleLoader__.load({
       var loadedState = react.useState(false)
       var loaded = loadedState[0]
       var setLoaded = loadedState[1]
+      var timedOutState = react.useState(false)
+      var timedOut = timedOutState[0]
+      var setTimedOut = timedOutState[1]
+      var reloadKeyState = react.useState(0)
+      var reloadKey = reloadKeyState[0]
+      var setReloadKey = reloadKeyState[1]
       var iframeRef = typeof react.useRef === 'function' ? react.useRef(null) : { current: null }
 
       var theme = detectHostTheme()
-      var query = '?embedded=1' + (theme ? '&theme=' + theme : '')
+      var query = '?embedded=1' + (theme ? '&theme=' + theme : '') + (reloadKey > 0 ? '&r=' + reloadKey : '')
       var src = resolvePanelUrl(query)
 
       var sendTheme = function () {
@@ -128,6 +147,17 @@ window.__ModuleLoader__.load({
             try { observer.disconnect() } catch (e) { /* ignore */ }
           }
         }, [])
+
+        react.useEffect(function () {
+          if (loaded) return
+          if (typeof setTimeout !== 'function') return
+          var timer = setTimeout(function () {
+            setTimedOut(true)
+          }, 4000)
+          return function () {
+            try { clearTimeout(timer) } catch (e) { /* ignore */ }
+          }
+        }, [loaded, reloadKey])
       }
 
       var containerStyle = {
@@ -157,23 +187,67 @@ window.__ModuleLoader__.load({
         position: 'absolute',
         inset: 0,
         display: loaded ? 'none' : 'flex',
+        flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
+        gap: '10px',
         fontSize: '13px',
         color: 'var(--dsw-alias-label-tertiary, #717680)',
-        pointerEvents: 'none',
+        pointerEvents: timedOut ? 'auto' : 'none',
       }
+
+      var linkStyle = {
+        color: 'var(--dsw-alias-state-business-primary, #2563eb)',
+        textDecoration: 'underline',
+        cursor: 'pointer',
+        background: 'transparent',
+        border: 'none',
+        fontSize: '13px',
+        padding: '2px 6px',
+      }
+
+      var fallbackNode = timedOut
+        ? h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+            h(
+              'button',
+              {
+                type: 'button',
+                style: linkStyle,
+                onClick: function () {
+                  setTimedOut(false)
+                  setLoaded(false)
+                  setReloadKey(function (k) { return k + 1 })
+                },
+              },
+              '重试',
+            ),
+            h(
+              'a',
+              {
+                href: src,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                style: linkStyle,
+              },
+              '在新标签页打开',
+            ),
+          )
+        : null
 
       return h(
         'div',
         { style: containerStyle },
-        h('div', { style: loadingStyle }, '正在加载…'),
+        h('div', { style: loadingStyle }, h('span', null, timedOut ? '面板加载较慢，可尝试：' : '正在加载…'), fallbackNode),
         h('iframe', {
+          key: String(reloadKey),
           ref: iframeRef,
           src: src,
           title: '记忆管理',
           style: iframeStyle,
           onLoad: function () {
+            setTimedOut(false)
             setLoaded(true)
             sendTheme()
           },

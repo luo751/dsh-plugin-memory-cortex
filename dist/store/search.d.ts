@@ -14,6 +14,8 @@ export interface StoreSearchContext {
     runInTransaction<T>(fn: () => T): T;
     linkMemories(idA: string, idB: string, weightDelta?: number, now?: number): void;
 }
+/** Clear cached document phonetic phrases (called on MemoryStore.close()). */
+export declare function clearDocPhoneticCache(): void;
 /**
  * 4-arm hybrid CJK + lexical + semantic Proposal retrieval with dynamic CRAG abstention.
  * Arms: (1) FTS5 unicode61, (2) FTS5 trigram (>=3 chars), (3) FTS5 CJK unigram+bigram,

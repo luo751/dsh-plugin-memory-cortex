@@ -377,6 +377,7 @@ export class MemoryCortexService implements MemoryCortexApi {
   private readonly seenProjectKeys = new Map<string, { key: string; touchedAt: number }>()
   private readonly lastRecalledBySession = new Map<string, string[]>()
   private readonly reflexSentBySession = new Map<string, Set<string>>()
+  private coexistingPlugins: string[] = []
 
   constructor(config: Config, llmAdapter?: DistillLlmAdapter) {
     this.config = config
@@ -1200,7 +1201,10 @@ export class MemoryCortexService implements MemoryCortexApi {
     sessionId?: string | null
     onlySessionMemories?: boolean
     includePaused?: boolean
+    includeExpired?: boolean
+    now?: number
     limit?: number
+    offset?: number
   }): MemoryRecord[] {
     return this.store.list({
       ...filter,
@@ -1337,6 +1341,27 @@ export class MemoryCortexService implements MemoryCortexApi {
       }
     }
     return syncProjectAgentsFile(ws.folderPath, bullets, lang, this.privacy)
+  }
+
+  setCoexistingPlugins(names: readonly string[]): void {
+    this.coexistingPlugins = [...new Set(names.filter(Boolean))]
+  }
+
+  getCoexistingPlugins(): readonly string[] {
+    return this.coexistingPlugins
+  }
+
+  enqueueHotPathStats(params: {
+    hitIds?: readonly string[]
+    linkPair?: readonly [string, string]
+    outcome?: { ids: readonly string[]; kind: 'helpful' | 'harmful' }
+    now?: number
+  }): void {
+    this.store.enqueueHotPathStats(params)
+  }
+
+  flushPendingStats(): void {
+    this.store.flushPendingStats()
   }
 
   recordRecallOutcome(memoryIds: readonly string[], outcome: 'helpful' | 'harmful'): { pausedIds: string[] } {
@@ -1601,6 +1626,29 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
         await webUi.stop()
       })
     }
+  }
+
+  // 3b. Read-only, zero-intrusion detection of coexisting soul/memory plugins
+  try {
+    const detected: string[] = []
+    const probeKeys: ReadonlyArray<readonly [string, string]> = [
+      ['soul', 'dsh-soul'],
+      ['dshSoul', 'dsh-soul'],
+      ['soulMd', 'dsh-soul-md'],
+      ['dshSoulMd', 'dsh-soul-md'],
+    ]
+    for (const [key, label] of probeKeys) {
+      try {
+        if ((ctx as unknown as { get?: (k: string) => unknown }).get?.(key)) {
+          if (!detected.includes(label)) detected.push(label)
+        }
+      } catch {
+        // ignore read-only probe error
+      }
+    }
+    service.setCoexistingPlugins(detected)
+  } catch {
+    // ignore
   }
 
   // 4. Inject into DSH `systemPrompt` service when mounted (L0 KV-Cache stable section + L1 working context)
@@ -1887,6 +1935,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
     isSubagent: boolean,
     memoryDisabled: boolean,
   ): Extract<DshPreStepDecision, { kind: 'enter' }> => {
+    if (Object.isFrozen(decision)) return decision
     const rawTools = (decision as { tools?: unknown }).tools
     if (!Array.isArray(rawTools)) return decision
     const blocked = memoryDisabled ? ALL_MEMORY_TOOLS : isSubagent ? WRITE_MEMORY_TOOLS : null
@@ -1940,7 +1989,12 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
               /(?:不对|不是这个意思|别这么改|改错了|不要这样|帮倒忙|说错了|记错了|wrong|not what i meant|don't do that|that's incorrect)/i.test(
                 queryText,
               )
-            service.recordRecallOutcome(prevRecalledIds, isUserCorrection ? 'harmful' : 'helpful')
+            service.enqueueHotPathStats({
+              outcome: {
+                ids: prevRecalledIds,
+                kind: isUserCorrection ? 'harmful' : 'helpful',
+              },
+            })
           }
         }
       }
@@ -2077,6 +2131,11 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
       if (!matched || service.hasReflexSent(sessionId, matched.id)) {
         return decision
       }
+      const existingContent = Array.isArray(decision.content) ? decision.content : []
+      const existingDecisionText = contentToText(existingContent)
+      if (/\[(?:避坑提醒|Antibody|Pitfall)\]/i.test(existingDecisionText)) {
+        return decision
+      }
       service.markReflexSent(sessionId, matched.id)
       service.store.incrementPreventedCount([matched.id])
 
@@ -2088,7 +2147,6 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
         110,
       )
       if (!safeCue) return decision
-      const existingContent = Array.isArray(decision.content) ? decision.content : []
       return {
         ...decision,
         content: [
@@ -2124,6 +2182,13 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
         userText,
         assistantText,
         deferPersistence: true,
+      })
+      queueMicrotask(() => {
+        try {
+          if (!service.disposed) service.flushPendingStats()
+        } catch {
+          // Never disturb host turn shutdown
+        }
       })
     } catch {
       // Never disturb host turn shutdown

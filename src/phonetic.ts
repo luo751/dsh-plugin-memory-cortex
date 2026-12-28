@@ -167,7 +167,13 @@ export function charToPinyinSyllable(ch: string): string {
   }
   const syl = SORTED_ANCHORS[best]?.[0] ?? ''
   if (CHAR_SYLLABLE_CACHE.size >= MAX_CHAR_CACHE) {
-    CHAR_SYLLABLE_CACHE.clear()
+    const evictCount = Math.max(1, Math.floor(MAX_CHAR_CACHE * 0.2))
+    let removed = 0
+    for (const k of CHAR_SYLLABLE_CACHE.keys()) {
+      CHAR_SYLLABLE_CACHE.delete(k)
+      removed += 1
+      if (removed >= evictCount) break
+    }
   }
   CHAR_SYLLABLE_CACHE.set(ch, syl)
   return syl

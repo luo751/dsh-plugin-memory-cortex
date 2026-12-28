@@ -49,6 +49,7 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     private readonly seenProjectKeys;
     private readonly lastRecalledBySession;
     private readonly reflexSentBySession;
+    private coexistingPlugins;
     constructor(config: Config, llmAdapter?: DistillLlmAdapter);
     get disposed(): boolean;
     get webUiUrl(): string | null;
@@ -262,7 +263,10 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         sessionId?: string | null;
         onlySessionMemories?: boolean;
         includePaused?: boolean;
+        includeExpired?: boolean;
+        now?: number;
         limit?: number;
+        offset?: number;
     }): MemoryRecord[];
     getRevisions(memoryId: string): MemoryRevision[];
     runMaintenance(now?: number): MaintenanceReport;
@@ -282,6 +286,18 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         filePath: string;
         writtenCount: number;
     };
+    setCoexistingPlugins(names: readonly string[]): void;
+    getCoexistingPlugins(): readonly string[];
+    enqueueHotPathStats(params: {
+        hitIds?: readonly string[];
+        linkPair?: readonly [string, string];
+        outcome?: {
+            ids: readonly string[];
+            kind: 'helpful' | 'harmful';
+        };
+        now?: number;
+    }): void;
+    flushPendingStats(): void;
     recordRecallOutcome(memoryIds: readonly string[], outcome: 'helpful' | 'harmful'): {
         pausedIds: string[];
     };

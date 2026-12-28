@@ -340,6 +340,8 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
           renderOverview(ov);
           if (seq === listReqSeq) {
             state.items = listData.items || [];
+            state.hasMore = Boolean(listData.hasMore);
+            state.totalItems = typeof listData.total === 'number' ? listData.total : state.items.length;
             if (!state.query.trim()) tabCache.set(getTabCacheKey(), state.items);
             renderCards();
           }
@@ -593,6 +595,8 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
         const data = await api('/api/memories?' + params.toString(), { signal: ctrl.signal });
         if (seq !== listReqSeq) return;
         state.items = data.items || [];
+        state.hasMore = Boolean(data.hasMore);
+        state.totalItems = typeof data.total === 'number' ? data.total : state.items.length;
         if (!hasQuery) tabCache.set(cacheKey, state.items);
         renderCards();
       } catch (err) {
@@ -761,7 +765,32 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
         return;
       }
 
-      container.innerHTML = state.items.map(buildCardHtml).join('');
+      const cardsHtml = state.items.map(buildCardHtml).join('');
+      const loadMoreHtml = state.hasMore
+        ? '<div style="display:flex;justify-content:center;padding:12px 0;"><button type="button" id="loadMoreBtn" class="btn btn-sm">' + escapeHtml(tr('loadMoreBtn')) + '</button></div>'
+        : '';
+      container.innerHTML = cardsHtml + loadMoreHtml;
+      if ($('loadMoreBtn')) {
+        $('loadMoreBtn').addEventListener('click', async () => {
+          try {
+            const params = new URLSearchParams();
+            params.set('folder', state.activeFolder);
+            params.set('group', state.activeGroup);
+            params.set('limit', '50');
+            params.set('offset', String(state.items.length));
+            if (state.activeSession) params.set('session', state.activeSession);
+            if (state.onlyThisChat && state.activeSession) params.set('onlyThisChat', '1');
+            if (state.query.trim()) params.set('q', state.query.trim());
+            if (state.activeTag.trim()) params.set('tag', state.activeTag.trim());
+            const more = await api('/api/memories?' + params.toString());
+            const nextItems = more.items || [];
+            state.items = state.items.concat(nextItems);
+            state.hasMore = Boolean(more.hasMore);
+            state.totalItems = typeof more.total === 'number' ? more.total : state.items.length;
+            renderCards();
+          } catch (err) { showToast(err.message); }
+        });
+      }
     }
 
     function populateScopeSelect(editingItem) {
@@ -1943,6 +1972,15 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
         pSel.value = p.personaId || state.soulPersonaId || personas[0].id;
       }
       if ($('soulStageBadge')) $('soulStageBadge').textContent = getSoulStageText(p.rapportStage);
+      if ($('soulCoexistBanner')) {
+        const coexist = (state.overview && state.overview.coexistingPlugins) || [];
+        if (p.enabled && coexist.length > 0) {
+          $('soulCoexistBanner').style.display = 'block';
+          $('soulCoexistBanner').textContent = tr('soulCoexistNoticePrefix') + coexist.join(', ') + tr('soulCoexistNoticeSuffix');
+        } else {
+          $('soulCoexistBanner').style.display = 'none';
+        }
+      }
       if ($('soulEnabledToggle')) $('soulEnabledToggle').checked = Boolean(p.enabled);
       if ($('soulRapportSeg')) $('soulRapportSeg').style.display = p.enabled ? '' : 'none';
       if ($('soulModeNaturalBtn')) $('soulModeNaturalBtn').classList.toggle('active', p.rapportMode !== 'instant_close');

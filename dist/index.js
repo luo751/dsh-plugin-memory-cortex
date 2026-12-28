@@ -278,6 +278,7 @@ export class MemoryCortexService {
     seenProjectKeys = new Map();
     lastRecalledBySession = new Map();
     reflexSentBySession = new Map();
+    coexistingPlugins = [];
     constructor(config, llmAdapter) {
         this.config = config;
         this.profile = config.profile;
@@ -1033,6 +1034,18 @@ export class MemoryCortexService {
         }
         return syncProjectAgentsFile(ws.folderPath, bullets, lang, this.privacy);
     }
+    setCoexistingPlugins(names) {
+        this.coexistingPlugins = [...new Set(names.filter(Boolean))];
+    }
+    getCoexistingPlugins() {
+        return this.coexistingPlugins;
+    }
+    enqueueHotPathStats(params) {
+        this.store.enqueueHotPathStats(params);
+    }
+    flushPendingStats() {
+        this.store.flushPendingStats();
+    }
     recordRecallOutcome(memoryIds, outcome) {
         return this.store.recordRecallOutcome(memoryIds, outcome);
     }
@@ -1244,6 +1257,31 @@ export async function apply(ctx, rawConfig) {
                 await webUi.stop();
             });
         }
+    }
+    // 3b. Read-only, zero-intrusion detection of coexisting soul/memory plugins
+    try {
+        const detected = [];
+        const probeKeys = [
+            ['soul', 'dsh-soul'],
+            ['dshSoul', 'dsh-soul'],
+            ['soulMd', 'dsh-soul-md'],
+            ['dshSoulMd', 'dsh-soul-md'],
+        ];
+        for (const [key, label] of probeKeys) {
+            try {
+                if (ctx.get?.(key)) {
+                    if (!detected.includes(label))
+                        detected.push(label);
+                }
+            }
+            catch {
+                // ignore read-only probe error
+            }
+        }
+        service.setCoexistingPlugins(detected);
+    }
+    catch {
+        // ignore
     }
     // 4. Inject into DSH `systemPrompt` service when mounted (L0 KV-Cache stable section + L1 working context)
     try {
@@ -1523,6 +1561,8 @@ export async function apply(ctx, rawConfig) {
     const ALL_MEMORY_TOOLS = new Set(['memory_save', 'memory_search', 'memory_correct', 'memory_forget']);
     const WRITE_MEMORY_TOOLS = new Set(['memory_save', 'memory_correct', 'memory_forget']);
     const pruneDecisionTools = (decision, isSubagent, memoryDisabled) => {
+        if (Object.isFrozen(decision))
+            return decision;
         const rawTools = decision.tools;
         if (!Array.isArray(rawTools))
             return decision;
@@ -1570,7 +1610,12 @@ export async function apply(ctx, rawConfig) {
                     const prevRecalledIds = service.consumeLastRecalled(sessionId);
                     if (prevRecalledIds.length > 0) {
                         const isUserCorrection = /(?:不对|不是这个意思|别这么改|改错了|不要这样|帮倒忙|说错了|记错了|wrong|not what i meant|don't do that|that's incorrect)/i.test(queryText);
-                        service.recordRecallOutcome(prevRecalledIds, isUserCorrection ? 'harmful' : 'helpful');
+                        service.enqueueHotPathStats({
+                            outcome: {
+                                ids: prevRecalledIds,
+                                kind: isUserCorrection ? 'harmful' : 'helpful',
+                            },
+                        });
                     }
                 }
             }
@@ -1710,6 +1755,11 @@ export async function apply(ctx, rawConfig) {
             if (!matched || service.hasReflexSent(sessionId, matched.id)) {
                 return decision;
             }
+            const existingContent = Array.isArray(decision.content) ? decision.content : [];
+            const existingDecisionText = contentToText(existingContent);
+            if (/\[(?:避坑提醒|Antibody|Pitfall)\]/i.test(existingDecisionText)) {
+                return decision;
+            }
             service.markReflexSent(sessionId, matched.id);
             service.store.incrementPreventedCount([matched.id]);
             const cureBody = matched.pitfallFix
@@ -1718,7 +1768,6 @@ export async function apply(ctx, rawConfig) {
             const safeCue = truncateToTokenBudget(sanitizeControlAndBidi(service.privacy.sanitize(cureBody, 'redact').text), 110);
             if (!safeCue)
                 return decision;
-            const existingContent = Array.isArray(decision.content) ? decision.content : [];
             return {
                 ...decision,
                 content: [
@@ -1758,6 +1807,15 @@ export async function apply(ctx, rawConfig) {
                 userText,
                 assistantText,
                 deferPersistence: true,
+            });
+            queueMicrotask(() => {
+                try {
+                    if (!service.disposed)
+                        service.flushPendingStats();
+                }
+                catch {
+                    // Never disturb host turn shutdown
+                }
             });
         }
         catch {

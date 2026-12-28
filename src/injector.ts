@@ -152,6 +152,9 @@ export class PromptInjector {
   private readonly sessionSeen = new Map<string, Map<string, SessionDedupEntry>>()
   /** Cached L0 rendered sections keyed by mutationVersion + scope + persona + sessionId */
   private readonly pinnedCache = new Map<string, string>()
+  /** Bounded session-level KV-Cache freeze snapshots for renderWorkingContext */
+  private readonly workingCache = new Map<string, string>()
+  private static readonly MAX_WORKING_CACHE = 64
 
   constructor(config: Config, store: MemoryStore, privacy: PrivacyGuard, intelligence?: IntelligenceEngine) {
     this.config = config
@@ -167,6 +170,7 @@ export class PromptInjector {
     } else {
       this.sessionSeen.clear()
       this.pinnedCache.clear()
+      this.workingCache.clear()
     }
   }
 
@@ -267,6 +271,14 @@ export class PromptInjector {
     const sess = sessionId ? this.store.getSession(sessionId) : null
     if (sess?.memoryPaused) return ''
     const effectivePersona = personaId ?? sess?.personaOverride ?? this.store.getActivePersona()
+    const useFreezeCache = Math.abs(now - Date.now()) <= 60_000
+    const cacheKey = sessionId
+      ? `s:${this.store.structuralVersion}:${workspaceId}:${projectKey ?? ''}:${effectivePersona}:${sessionId}:${isSubagent ? 1 : 0}`
+      : `m:${this.store.mutationVersion}:${workspaceId}:${projectKey ?? ''}:${effectivePersona}::${isSubagent ? 1 : 0}`
+    if (useFreezeCache) {
+      const cached = this.workingCache.get(cacheKey)
+      if (cached !== undefined) return cached
+    }
     const records = this.store
       .list({
         workspaceId,
@@ -416,9 +428,17 @@ export class PromptInjector {
             : '## Recent Sessions（历史会话只读引用；不得自动保存为长期记忆）',
         )
         if (packedSessions.text) {
-          workingText = workingText ? `${workingText}\n\n${packedSessions.text}` : packedSessions.text
+          tryAppendSection(packedSessions.text)
         }
       }
+    }
+
+    if (useFreezeCache) {
+      if (this.workingCache.size >= PromptInjector.MAX_WORKING_CACHE) {
+        const oldest = this.workingCache.keys().next().value
+        if (oldest !== undefined) this.workingCache.delete(oldest)
+      }
+      this.workingCache.set(cacheKey, workingText)
     }
 
     return workingText
@@ -474,7 +494,7 @@ export class PromptInjector {
       minConfidence: this.config.retrieval.minRecallConfidence,
       limit: this.config.budgets.maxRecallItems * 2,
       now,
-      recordHits: true,
+      recordHits: false,
     })
 
     // Collect merged candidate pool: resolve superseded hits to active head & deduplicate by active ID
@@ -721,6 +741,13 @@ export class PromptInjector {
     }
     this.sessionSeen.set(params.sessionId, seenMap)
 
+    if (injectedIds.length > 0) {
+      this.store.enqueueHotPathStats({
+        hitIds: injectedIds,
+        linkPair: injectedIds.length >= 2 ? [injectedIds[0]!, injectedIds[1]!] : undefined,
+        now,
+      })
+    }
     if (pitfallIds.length > 0) {
       this.store.incrementPreventedCount(pitfallIds, params.now)
     }

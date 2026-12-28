@@ -28,6 +28,9 @@ export declare class PromptInjector {
     private readonly sessionSeen;
     /** Cached L0 rendered sections keyed by mutationVersion + scope + persona + sessionId */
     private readonly pinnedCache;
+    /** Bounded session-level KV-Cache freeze snapshots for renderWorkingContext */
+    private readonly workingCache;
+    private static readonly MAX_WORKING_CACHE;
     constructor(config: Config, store: MemoryStore, privacy: PrivacyGuard, intelligence?: IntelligenceEngine);
     /** Clear all in-memory session deduplication caches (called on plugin unload). */
     clearSessionCache(sessionId?: string): void;
