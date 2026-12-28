@@ -1,3 +1,12 @@
+import { estimateTokens } from './tokenizer.js';
+/** Estimate total schema token overhead ("tool tax") for a set of tool definitions. */
+export function estimateToolDefinitionsTokens(tools) {
+    return estimateTokens(JSON.stringify(tools.map(t => ({
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+    }))));
+}
 function resolveExecWorkspace(api, exec) {
     const cwd = exec?.cwd ?? exec?.agent?.session?.cwd;
     return cwd ? api.resolveWorkspaceId(cwd) : api.workspaceId;
@@ -43,46 +52,24 @@ export function createMemoryTools(api) {
     const memorySave = {
         name: 'memory_save',
         host: 'independent',
-        description: 'Persist a durable long-term memory (L0 pinned rule, L1 project working decision/pitfall/todo, or L2 reusable experience). Use tier="L0" and scope="global" for core user identity, preferred form of address, or mandatory rules. AVOID duplicates: check existing context or memory_search first, use memory_correct to update existing entries, and combine related user profile details (e.g. name + preferred way to be addressed) into a single concise memory. Do NOT append date/provenance chatter like "(2026-xx-xx 自述)". Never store raw secrets, API keys, or passwords.',
+        description: 'Save durable memory (L0 rule/identity, L1 memo, L2 experience). Avoid duplicates; never store secrets.',
         isConcurrencySafe: () => false,
         parameters: {
             type: 'object',
             additionalProperties: false,
             properties: {
-                title: { type: 'string', description: 'Short descriptive title' },
-                content: { type: 'string', description: 'Concise factual conclusion or rule' },
-                tier: {
-                    type: 'string',
-                    enum: ['L0', 'L1', 'L2'],
-                    description: 'L0=mandatory rule, L1=project working memory, L2=long-term experience (default L2)',
-                },
+                title: { type: 'string' },
+                content: { type: 'string' },
+                tier: { type: 'string', enum: ['L0', 'L1', 'L2'] },
                 category: {
                     type: 'string',
                     enum: ['rule', 'decision', 'pitfall', 'todo', 'preference', 'fact', 'experience'],
-                    description: 'Semantic category',
                 },
-                scope: {
-                    type: 'string',
-                    enum: ['workspace', 'global'],
-                    description: 'workspace (repo-isolated) or global',
-                },
-                topicKey: {
-                    type: 'string',
-                    description: 'Optional stable topic key (e.g. "db:primary") to auto-supersede older conflicting facts',
-                },
-                tags: {
-                    type: 'array',
-                    items: { type: 'string' },
-                    description: 'Optional search tags',
-                },
-                confidence: {
-                    type: 'number',
-                    description: 'Initial confidence in [0.1, 1.0]',
-                },
-                ttlDays: {
-                    type: 'number',
-                    description: 'Optional expiration in days for temporary notes or short-term todos',
-                },
+                scope: { type: 'string', enum: ['workspace', 'global'] },
+                topicKey: { type: 'string' },
+                tags: { type: 'array', items: { type: 'string' } },
+                confidence: { type: 'number' },
+                ttlDays: { type: 'number' },
             },
             required: ['title', 'content'],
         },
@@ -158,22 +145,18 @@ export function createMemoryTools(api) {
     const memorySearch = {
         name: 'memory_search',
         host: 'independent',
-        description: 'Hybrid CJK + lexical + semantic search across long-term memories. Provide `query` to search, or `ids` to expand full content for index/related items from progressive recall.',
+        description: 'Search memories by query or expand full content by ids.',
         isConcurrencySafe: () => true,
         parameters: {
             type: 'object',
             additionalProperties: false,
             properties: {
-                query: { type: 'string', description: 'Search query in Chinese, English, or code tokens' },
-                ids: {
-                    type: 'array',
-                    items: { type: 'string' },
-                    description: 'Optional memory IDs to expand full content directly',
-                },
-                tier: { type: 'string', enum: ['L0', 'L1', 'L2'], description: 'Optional tier filter' },
-                scope: { type: 'string', enum: ['all', 'workspace', 'global'], description: 'Scope filter (default all)' },
-                includeHistory: { type: 'boolean', description: 'Include superseded historical versions (default false)' },
-                limit: { type: 'integer', description: 'Max results (default 6)' },
+                query: { type: 'string' },
+                ids: { type: 'array', items: { type: 'string' } },
+                tier: { type: 'string', enum: ['L0', 'L1', 'L2'] },
+                scope: { type: 'string', enum: ['all', 'workspace', 'global'] },
+                includeHistory: { type: 'boolean' },
+                limit: { type: 'integer' },
             },
             required: [],
         },
@@ -301,22 +284,18 @@ export function createMemoryTools(api) {
     const memoryCorrect = {
         name: 'memory_correct',
         host: 'independent',
-        description: 'Correct an outdated or inaccurate memory by creating a superseding revision (action="supersede"), or atomically revert a mistaken revision/deletion (action="rollback").',
+        description: 'Supersede outdated memory or rollback a revision.',
         isConcurrencySafe: () => false,
         parameters: {
             type: 'object',
             additionalProperties: false,
             properties: {
-                action: {
-                    type: 'string',
-                    enum: ['supersede', 'rollback'],
-                    description: 'supersede (default) creates a newer revision; rollback reverts to previous revision',
-                },
-                targetId: { type: 'string', description: 'Memory ID to correct or roll back' },
-                newContent: { type: 'string', description: 'Updated content (required when action="supersede")' },
-                newTitle: { type: 'string', description: 'Optional updated title' },
-                reason: { type: 'string', description: 'Audit reason for the correction or rollback' },
-                tags: { type: 'array', items: { type: 'string' }, description: 'Optional updated tags' },
+                action: { type: 'string', enum: ['supersede', 'rollback'] },
+                targetId: { type: 'string' },
+                newContent: { type: 'string' },
+                newTitle: { type: 'string' },
+                reason: { type: 'string' },
+                tags: { type: 'array', items: { type: 'string' } },
             },
             required: ['targetId', 'reason'],
         },
@@ -418,15 +397,15 @@ export function createMemoryTools(api) {
     const memoryForget = {
         name: 'memory_forget',
         host: 'independent',
-        description: 'Use when the user asks to forget/remove a memory or move an obsolete memory to the soft-delete recycle bin (action="trash"), or restore it from the recycle bin (action="restore").',
+        description: 'Trash or restore a memory.',
         isConcurrencySafe: () => false,
         parameters: {
             type: 'object',
             additionalProperties: false,
             properties: {
-                action: { type: 'string', enum: ['trash', 'restore'], description: 'trash (default) or restore' },
-                id: { type: 'string', description: 'Memory ID' },
-                reason: { type: 'string', description: 'Optional reason for trashing' },
+                action: { type: 'string', enum: ['trash', 'restore'] },
+                id: { type: 'string' },
+                reason: { type: 'string' },
             },
             required: ['id'],
         },

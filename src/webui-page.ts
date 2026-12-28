@@ -171,7 +171,12 @@ ${WEBUI_STYLES}
             <span class="control-label" id="soulConfigLabel">${t['focusLabel']}</span>
             <select id="soulPersonaSelect" class="folder-select"></select>
           </div>
-          <span id="soulStageBadge" class="badge badge-muted">${t['soulStageStranger']}</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="soulStageBadge" class="badge badge-muted">${t['soulStageStranger']}</span>
+            <input type="file" id="soulImportMdFile" accept=".md,text/markdown,text/plain" style="display:none;" />
+            <button type="button" id="soulImportMdBtn" class="btn btn-sm">${t['soulImportMdBtn']}</button>
+            <button type="button" id="soulExportMdBtn" class="btn btn-sm">${t['soulExportMdBtn']}</button>
+          </div>
         </div>
       </div>
 
@@ -199,6 +204,24 @@ ${WEBUI_STYLES}
             <div class="soul-seed-grid" id="soulSeedGrid"></div>
             <div id="soulCustomSeedWrap" style="display:none;margin-top:10px;">
               <input id="soulCustomSeedInput" class="form-input" type="text" placeholder="${t['soulCustomSeedPlaceholder']}" />
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="control-label" id="soulBanterLabel">${t['soulBanterLabel']}</span>
+                <div class="seg" id="soulBanterSeg">
+                  <button type="button" class="seg-btn" data-banter="restrained" id="soulBanterRestrainedBtn">${t['soulBanterRestrained']}</button>
+                  <button type="button" class="seg-btn active" data-banter="natural" id="soulBanterNaturalBtn">${t['soulBanterNatural']}</button>
+                  <button type="button" class="seg-btn" data-banter="lively" id="soulBanterLivelyBtn">${t['soulBanterLively']}</button>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="control-label" id="soulPushbackLabel">${t['soulPushbackLabel']}</span>
+                <div class="seg" id="soulPushbackSeg">
+                  <button type="button" class="seg-btn" data-pushback="gentle" id="soulPushbackGentleBtn">${t['soulPushbackGentle']}</button>
+                  <button type="button" class="seg-btn active" data-pushback="candid" id="soulPushbackCandidBtn">${t['soulPushbackCandid']}</button>
+                  <button type="button" class="seg-btn" data-pushback="sharp" id="soulPushbackSharpBtn">${t['soulPushbackSharp']}</button>
+                </div>
+              </div>
             </div>
             <div class="soul-stats-row">
               <div class="soul-stat-box">

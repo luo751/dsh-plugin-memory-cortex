@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Config } from '../config.js';
-import type { MaintenanceReport, MemoryStatus, RevisionAction, TidyReport } from '../types.js';
+import type { ActivityKind, MaintenanceReport, MemoryStatus, RevisionAction, TidyReport } from '../types.js';
 export interface StoreMaintenanceContext {
     readonly db: DatabaseSync;
     readonly config: Config;
@@ -23,6 +23,7 @@ export interface StoreMaintenanceContext {
         reason?: string | null;
         now: number;
     }): void;
+    logActivity?(kind: ActivityKind, title: string, detailZh: string, detailEn: string, now?: number): void;
     bumpMutation(): void;
 }
 /**
@@ -31,9 +32,11 @@ export interface StoreMaintenanceContext {
  */
 export declare function executeBucketedTidy(ctx: StoreMaintenanceContext, workspaceId?: string, now?: number): TidyReport;
 /**
- * Run periodic metabolism maintenance:
+ * Run periodic metabolism maintenance (Dream Consolidation):
  * - Archive stale/expired L2/L1 memories into recycle bin
  * - Physically purge trashed memories older than recycleBinRetentionDays
+ * - Promote frequently helpful workspace L2 experiences to L1 (never pitfalls or soul highlights)
+ * - Demote cold, unconfirmed, unused L1 memos (>=14d, 0 hits) to L2 on-demand recall
  */
 export declare function executeMaintenance(ctx: StoreMaintenanceContext, now?: number): MaintenanceReport;
 //# sourceMappingURL=maintenance.d.ts.map

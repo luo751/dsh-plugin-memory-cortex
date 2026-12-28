@@ -365,6 +365,8 @@ export function initStoreSchema(db: DatabaseSync, dbPath: string): void {
       custom_seed_text TEXT NOT NULL DEFAULT '',
       rapport_mode TEXT NOT NULL DEFAULT 'natural',
       rapport_stage TEXT NOT NULL DEFAULT 'stranger',
+      banter_level TEXT NOT NULL DEFAULT 'natural',
+      pushback_level TEXT NOT NULL DEFAULT 'candid',
       interaction_turns INTEGER NOT NULL DEFAULT 0,
       pending_turns INTEGER NOT NULL DEFAULT 0,
       positive_signals INTEGER NOT NULL DEFAULT 0,
@@ -524,6 +526,8 @@ export function migrateStoreSchema(db: DatabaseSync): void {
       custom_seed_text TEXT NOT NULL DEFAULT '',
       rapport_mode TEXT NOT NULL DEFAULT 'natural',
       rapport_stage TEXT NOT NULL DEFAULT 'stranger',
+      banter_level TEXT NOT NULL DEFAULT 'natural',
+      pushback_level TEXT NOT NULL DEFAULT 'candid',
       interaction_turns INTEGER NOT NULL DEFAULT 0,
       pending_turns INTEGER NOT NULL DEFAULT 0,
       positive_signals INTEGER NOT NULL DEFAULT 0,
@@ -566,6 +570,15 @@ export function migrateStoreSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_dead_ends_session
       ON session_dead_ends (session_id, updated_at DESC);
   `)
+  const soulCols = db.prepare('PRAGMA table_info(soul_profiles)').all() as Array<{ name: string }>
+  const soulSet = new Set(soulCols.map(c => c.name))
+  if (!soulSet.has('banter_level')) {
+    db.exec("ALTER TABLE soul_profiles ADD COLUMN banter_level TEXT NOT NULL DEFAULT 'natural';")
+  }
+  if (!soulSet.has('pushback_level')) {
+    db.exec("ALTER TABLE soul_profiles ADD COLUMN pushback_level TEXT NOT NULL DEFAULT 'candid';")
+  }
+
   const pendingCols = db.prepare('PRAGMA table_info(pending_reviews)').all() as Array<{ name: string }>
   const pendingSet = new Set(pendingCols.map(c => c.name))
   if (!pendingSet.has('topic_key')) db.exec('ALTER TABLE pending_reviews ADD COLUMN topic_key TEXT;')

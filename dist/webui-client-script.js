@@ -1984,6 +1984,18 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
       }
       if ($('soulCustomSeedWrap')) $('soulCustomSeedWrap').style.display = p.seedType === 'custom' ? 'block' : 'none';
       if ($('soulCustomSeedInput')) $('soulCustomSeedInput').value = p.customSeedText || '';
+      const curBanter = p.banterLevel || 'natural';
+      if ($('soulBanterSeg')) {
+        $('soulBanterSeg').querySelectorAll('[data-banter]').forEach(btn => {
+          btn.classList.toggle('active', btn.getAttribute('data-banter') === curBanter);
+        });
+      }
+      const curPushback = p.pushbackLevel || 'candid';
+      if ($('soulPushbackSeg')) {
+        $('soulPushbackSeg').querySelectorAll('[data-pushback]').forEach(btn => {
+          btn.classList.toggle('active', btn.getAttribute('data-pushback') === curPushback);
+        });
+      }
 
       if ($('soulTraitsList')) {
         const traits = p.traits || [];
@@ -2114,6 +2126,66 @@ export function buildWebUiClientScript(i18nJson, initialLang) {
           renderSoulView({ ...state.soulData, profile: res.profile });
           showToast(tr('soulToastSaved'));
         } catch (err) { showToast(err.message); }
+      });
+    }
+    if ($('soulBanterSeg')) {
+      $('soulBanterSeg').querySelectorAll('[data-banter]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          try {
+            const level = btn.getAttribute('data-banter');
+            const res = await api('/api/soul', { method: 'POST', body: JSON.stringify({ personaId: state.soulPersonaId || 'general', banterLevel: level }) });
+            renderSoulView({ ...state.soulData, profile: res.profile });
+            showToast(tr('soulToastSaved'));
+          } catch (err) { showToast(err.message); }
+        });
+      });
+    }
+    if ($('soulPushbackSeg')) {
+      $('soulPushbackSeg').querySelectorAll('[data-pushback]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          try {
+            const level = btn.getAttribute('data-pushback');
+            const res = await api('/api/soul', { method: 'POST', body: JSON.stringify({ personaId: state.soulPersonaId || 'general', pushbackLevel: level }) });
+            renderSoulView({ ...state.soulData, profile: res.profile });
+            showToast(tr('soulToastSaved'));
+          } catch (err) { showToast(err.message); }
+        });
+      });
+    }
+    if ($('soulImportMdBtn') && $('soulImportMdFile')) {
+      $('soulImportMdBtn').addEventListener('click', () => {
+        $('soulImportMdFile').value = '';
+        $('soulImportMdFile').click();
+      });
+      $('soulImportMdFile').addEventListener('change', async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          if (!text || !text.trim()) {
+            showToast(tr('soulErrEmptyCard'));
+            return;
+          }
+          const res = await api('/api/soul/import-md', {
+            method: 'POST',
+            body: JSON.stringify({ personaId: state.soulPersonaId || 'general', markdown: text })
+          });
+          renderSoulView({ ...state.soulData, profile: res.profile });
+          showToast(tr('soulToastCardImported'));
+        } catch (err) { showToast(err.message); }
+      });
+    }
+    if ($('soulExportMdBtn')) {
+      $('soulExportMdBtn').addEventListener('click', () => {
+        const pid = state.soulPersonaId || 'general';
+        const url = apiUrl('/api/soul/export-md?persona=' + encodeURIComponent(pid) + '&lang=' + encodeURIComponent(state.lang));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'SOUL.md';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showToast(tr('soulToastCardExported'));
       });
     }
     if ($('soulCrystallizeBtn')) {

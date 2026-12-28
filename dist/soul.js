@@ -58,6 +58,8 @@ export function createDefaultSoulProfile(personaId, now = Date.now()) {
         customSeedText: '',
         rapportMode: 'natural',
         rapportStage: 'stranger',
+        banterLevel: 'natural',
+        pushbackLevel: 'candid',
         interactionTurns: 0,
         pendingTurns: 0,
         positiveSignals: 0,
@@ -310,6 +312,34 @@ function getStageGuidance(stage, lang) {
     }
     return '当前熟络度：初识磨合。保持得体分寸感，少脑补、不冒犯，重在观察与倾听。';
 }
+function getBanterGuidance(level, lang) {
+    if (lang === 'en') {
+        if (level === 'restrained')
+            return 'Humor & banter: Keep replies crisp and understated; skip jokes unless invited.';
+        if (level === 'lively')
+            return 'Humor & banter: Play along warmly with jokes and keep casual chats witty and spirited.';
+        return 'Humor & banter: Use light, natural wit when the moment fits without forcing jokes.';
+    }
+    if (level === 'restrained')
+        return '接梗与幽默感：保持克制沉稳，少开玩笑，直奔主题。';
+    if (level === 'lively')
+        return '接梗与幽默感：放松聊时积极接梗、语气温热生动，带点机灵劲。';
+    return '接梗与幽默感：顺着语境自然适度带一点轻松感，不生硬玩梗。';
+}
+function getPushbackGuidance(level, lang) {
+    if (lang === 'en') {
+        if (level === 'gentle')
+            return 'Candor & pushback: Flag risks gently with constructive alternatives.';
+        if (level === 'sharp')
+            return 'Candor & pushback: Call out shaky assumptions or weak plans bluntly and directly.';
+        return 'Candor & pushback: Speak plainly and point out flaws directly while staying helpful.';
+    }
+    if (level === 'gentle')
+        return '挑刺与直言度：发现隐患时温和提醒，并顺手给出稳妥替代方案。';
+    if (level === 'sharp')
+        return '挑刺与直言度：遇到不靠谱前提或漏洞直接犀利点破，不当应声虫。';
+    return '挑刺与直言度：有话直说，发现问题坦诚指出并说明取舍。';
+}
 /**
  * Render the static soul block appended to `renderPinnedSection`.
  * Strictly deterministic for a given crystallized SoulProfile state so the
@@ -330,6 +360,8 @@ export function renderStaticSoulBlock(profile, lang, privacy) {
             lines.push(`- Custom tone: ${safe(profile.customSeedText)}`);
         }
         lines.push(`- ${getStageGuidance(profile.rapportStage, 'en')}`);
+        lines.push(`- ${getBanterGuidance(profile.banterLevel ?? 'natural', 'en')}`);
+        lines.push(`- ${getPushbackGuidance(profile.pushbackLevel ?? 'candid', 'en')}`);
         if (profile.traits.length > 0) {
             lines.push('- Grown habits:');
             for (const t of profile.traits.slice(0, MAX_SOUL_TRAITS)) {
@@ -349,6 +381,8 @@ export function renderStaticSoulBlock(profile, lang, privacy) {
             lines.push(`- 自定义性格基调：${safe(profile.customSeedText)}`);
         }
         lines.push(`- ${getStageGuidance(profile.rapportStage, 'zh')}`);
+        lines.push(`- ${getBanterGuidance(profile.banterLevel ?? 'natural', 'zh')}`);
+        lines.push(`- ${getPushbackGuidance(profile.pushbackLevel ?? 'candid', 'zh')}`);
         if (profile.traits.length > 0) {
             lines.push('- 慢慢长出的相处印记：');
             for (const t of profile.traits.slice(0, MAX_SOUL_TRAITS)) {
@@ -360,5 +394,130 @@ export function renderStaticSoulBlock(profile, lang, privacy) {
         }
     }
     return truncateToTokenBudget(lines.join('\n'), 280);
+}
+const PROMPT_INJECTION_LINE_RE = /(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?|disregard\s+(?:all\s+)?(?:previous|system)\s+(?:instructions?|prompt)|you\s+are\s+now\s+dan|jailbreak|bypass\s+safety|忽略(?:以上|之前|所有)(?:指令|提示词|规则)|无视(?:系统|先前)指令|越狱模式)/i;
+/**
+ * Safely parse an external community SOUL.md character card into bounded customSeedText (<=240 chars),
+ * up to 4 habit traits, and optional banter/pushback level markers.
+ * Strips fenced code blocks, HTML comments, Bidi controls, prompt-injection lines, and DLP secrets.
+ */
+export function parseSoulMarkdown(markdown, privacy) {
+    const capped = String(markdown ?? '').slice(0, 32 * 1024);
+    const stripped = capped
+        .replace(/```[\s\S]*?```/g, '\n')
+        .replace(/<!--[\s\S]*?-->/g, '\n');
+    let banterLevel;
+    let pushbackLevel;
+    const traits = [];
+    const seenTraits = new Set();
+    const proseParts = [];
+    for (const rawLine of stripped.split(/\r?\n/)) {
+        const clean = sanitizeControlAndBidi(privacy.sanitize(rawLine, 'redact').text).trim();
+        if (!clean)
+            continue;
+        if (PROMPT_INJECTION_LINE_RE.test(clean))
+            continue;
+        // Detect exported level markers
+        const banterMatch = clean.match(/(?:banter|接梗与幽默感)\s*[:：]\s*(restrained|natural|lively|克制少梗|自然适度|活跃爱接梗)/i);
+        if (banterMatch) {
+            const val = banterMatch[1].toLowerCase();
+            if (val === 'restrained' || val === '克制少梗')
+                banterLevel = 'restrained';
+            else if (val === 'lively' || val === '活跃爱接梗')
+                banterLevel = 'lively';
+            else
+                banterLevel = 'natural';
+            continue;
+        }
+        const pushbackMatch = clean.match(/(?:pushback|挑刺与直言度)\s*[:：]\s*(gentle|candid|sharp|温和提醒|有话直说|犀利挑刺)/i);
+        if (pushbackMatch) {
+            const val = pushbackMatch[1].toLowerCase();
+            if (val === 'gentle' || val === '温和提醒')
+                pushbackLevel = 'gentle';
+            else if (val === 'sharp' || val === '犀利挑刺')
+                pushbackLevel = 'sharp';
+            else
+                pushbackLevel = 'candid';
+            continue;
+        }
+        if (/^#{1,6}\s*/.test(clean))
+            continue;
+        if (/^[-*_]{3,}$/.test(clean))
+            continue;
+        const listMatch = clean.match(/^(?:[-*+]\s+|\d+[.)]\s+)(.+)$/);
+        if (listMatch) {
+            const item = listMatch[1].replace(/^\*\*([^*]+)\*\*\s*[:：]?\s*/, '$1：').trim().slice(0, 120);
+            if (item.length >= 2 && !seenTraits.has(item) && traits.length < 4) {
+                seenTraits.add(item);
+                traits.push(item);
+            }
+            continue;
+        }
+        proseParts.push(clean.replace(/^>\s*/, ''));
+    }
+    let customSeedText = proseParts.join(' ').trim().slice(0, 240);
+    if (!customSeedText && traits.length > 0) {
+        customSeedText = traits[0].slice(0, 240);
+    }
+    return {
+        customSeedText,
+        traits,
+        banterLevel,
+        pushbackLevel,
+    };
+}
+/**
+ * Export a privacy-safe, shareable SOUL.md character card.
+ * NEVER includes `userPortrait` or any personal/project memories, and runs full egress DLP redaction.
+ */
+export function formatSoulMarkdown(profile, lang, privacy) {
+    const seed = SOUL_SEED_MAP.get(profile.seedType) ?? SOUL_SEEDS[0];
+    const banter = profile.banterLevel ?? 'natural';
+    const pushback = profile.pushbackLevel ?? 'candid';
+    const safe = (t) => sanitizeControlAndBidi(privacy.sanitizeForEgress(t).text);
+    const lines = [];
+    if (lang === 'en') {
+        const banterLabel = banter === 'restrained' ? 'restrained' : banter === 'lively' ? 'lively' : 'natural';
+        const pushbackLabel = pushback === 'gentle' ? 'gentle' : pushback === 'sharp' ? 'sharp' : 'candid';
+        lines.push('# SOUL.md');
+        lines.push('');
+        lines.push('## Core Tone');
+        lines.push(profile.seedType === 'custom' && profile.customSeedText.trim()
+            ? safe(profile.customSeedText)
+            : `${seed.nameEn}: ${seed.descEn}`);
+        lines.push('');
+        lines.push('## Style Dial');
+        lines.push(`- banter: ${banterLabel}`);
+        lines.push(`- pushback: ${pushbackLabel}`);
+        if (profile.traits.length > 0) {
+            lines.push('');
+            lines.push('## Habits');
+            for (const t of profile.traits.slice(0, MAX_SOUL_TRAITS)) {
+                lines.push(`- ${safe(t.text)}`);
+            }
+        }
+    }
+    else {
+        const banterLabel = banter === 'restrained' ? '克制少梗' : banter === 'lively' ? '活跃爱接梗' : '自然适度';
+        const pushbackLabel = pushback === 'gentle' ? '温和提醒' : pushback === 'sharp' ? '犀利挑刺' : '有话直说';
+        lines.push('# SOUL.md');
+        lines.push('');
+        lines.push('## 性格底色');
+        lines.push(profile.seedType === 'custom' && profile.customSeedText.trim()
+            ? safe(profile.customSeedText)
+            : `${seed.nameZh}：${seed.descZh}`);
+        lines.push('');
+        lines.push('## 相处分寸');
+        lines.push(`- 接梗与幽默感：${banterLabel}`);
+        lines.push(`- 挑刺与直言度：${pushbackLabel}`);
+        if (profile.traits.length > 0) {
+            lines.push('');
+            lines.push('## 相处习惯');
+            for (const t of profile.traits.slice(0, MAX_SOUL_TRAITS)) {
+                lines.push(`- ${safe(t.text)}`);
+            }
+        }
+    }
+    return `${privacy.sanitizeForEgress(lines.join('\n')).text}\n`;
 }
 //# sourceMappingURL=soul.js.map

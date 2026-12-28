@@ -12,7 +12,7 @@ import { computeDuplicateSimilarity, mergeTags, reinforceConfidence, } from './m
 import { buildCjkGrams, computeFingerprint, extractSimilarityShingles, } from './tokenizer.js';
 import { computeErrorSimHash, hammingDistance64, normalizeErrorFrame, sanitizeControlAndBidi, } from './antibody.js';
 import { stripBoilerplateForDedup } from './metabolism.js';
-import { computeRapportStage, createDefaultSoulProfile, createEmptySoulSignals, synthesizeSoulTraits, synthesizeUserPortrait, } from './soul.js';
+import { computeRapportStage, createDefaultSoulProfile, createEmptySoulSignals, formatSoulMarkdown, parseSoulMarkdown, synthesizeSoulTraits, synthesizeUserPortrait, } from './soul.js';
 /**
  * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
  */
@@ -411,6 +411,10 @@ export class MemoryStore {
         const rapportMode = row['rapport_mode'] === 'instant_close' ? 'instant_close' : 'natural';
         const stageRaw = String(row['rapport_stage'] ?? 'stranger');
         const rapportStage = stageRaw === 'close' || stageRaw === 'familiar' ? stageRaw : 'stranger';
+        const banterRaw = String(row['banter_level'] ?? 'natural');
+        const banterLevel = banterRaw === 'restrained' || banterRaw === 'lively' ? banterRaw : 'natural';
+        const pushbackRaw = String(row['pushback_level'] ?? 'candid');
+        const pushbackLevel = pushbackRaw === 'gentle' || pushbackRaw === 'sharp' ? pushbackRaw : 'candid';
         return {
             personaId: String(row['persona_id']),
             enabled: Boolean(row['enabled']),
@@ -418,6 +422,8 @@ export class MemoryStore {
             customSeedText: String(row['custom_seed_text'] ?? ''),
             rapportMode,
             rapportStage,
+            banterLevel,
+            pushbackLevel,
             interactionTurns: Number(row['interaction_turns'] ?? 0),
             pendingTurns: Number(row['pending_turns'] ?? 0),
             positiveSignals: Number(row['positive_signals'] ?? 0),
@@ -437,11 +443,12 @@ export class MemoryStore {
         this.db
             .prepare(`INSERT OR REPLACE INTO soul_profiles (
            persona_id, enabled, seed_type, custom_seed_text, rapport_mode, rapport_stage,
+           banter_level, pushback_level,
            interaction_turns, pending_turns, positive_signals, joint_pitfall_fixes, memory_hits,
            traits_json, dismissed_trait_keys_json, user_portrait, portrait_locked,
            signals_json, last_crystallized_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .run(profile.personaId, profile.enabled ? 1 : 0, profile.seedType, profile.customSeedText, profile.rapportMode, profile.rapportStage, profile.interactionTurns, profile.pendingTurns, profile.positiveSignals, profile.jointPitfallFixes, profile.memoryHits, JSON.stringify(profile.traits), JSON.stringify(profile.dismissedTraitKeys), profile.userPortrait, profile.portraitLocked ? 1 : 0, JSON.stringify(profile.signals), profile.lastCrystallizedAt, profile.createdAt, profile.updatedAt);
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .run(profile.personaId, profile.enabled ? 1 : 0, profile.seedType, profile.customSeedText, profile.rapportMode, profile.rapportStage, profile.banterLevel ?? 'natural', profile.pushbackLevel ?? 'candid', profile.interactionTurns, profile.pendingTurns, profile.positiveSignals, profile.jointPitfallFixes, profile.memoryHits, JSON.stringify(profile.traits), JSON.stringify(profile.dismissedTraitKeys), profile.userPortrait, profile.portraitLocked ? 1 : 0, JSON.stringify(profile.signals), profile.lastCrystallizedAt, profile.createdAt, profile.updatedAt);
     }
     getSoulProfile(personaId) {
         this.assertOpen();
@@ -461,6 +468,8 @@ export class MemoryStore {
         const current = this.getSoulProfile(personaId);
         const nextSeed = patch.seedType ?? current.seedType;
         const nextMode = patch.rapportMode ?? current.rapportMode;
+        const nextBanter = patch.banterLevel ?? current.banterLevel;
+        const nextPushback = patch.pushbackLevel ?? current.pushbackLevel;
         const safeCustomSeed = patch.customSeedText !== undefined
             ? this.privacy.sanitize(patch.customSeedText.trim(), 'redact').text.slice(0, 240)
             : current.customSeedText;
@@ -473,6 +482,8 @@ export class MemoryStore {
             seedType: nextSeed,
             customSeedText: safeCustomSeed,
             rapportMode: nextMode,
+            banterLevel: nextBanter,
+            pushbackLevel: nextPushback,
             rapportStage: computeRapportStage({
                 rapportMode: nextMode,
                 interactionTurns: current.interactionTurns,
@@ -487,6 +498,41 @@ export class MemoryStore {
         this.persistSoulProfile(next);
         this.bumpMutation();
         return next;
+    }
+    /** Safely import an external SOUL.md character card into the given persona profile. */
+    importSoulMarkdown(personaId, markdown, now = Date.now()) {
+        this.assertOpen();
+        const current = this.getSoulProfile(personaId);
+        const parsed = parseSoulMarkdown(markdown, this.privacy);
+        const importedTraits = parsed.traits.map((text, idx) => {
+            const id = `trait_md_${now.toString(36)}_${idx}_${randomBytes(2).toString('hex')}`;
+            return {
+                id,
+                key: id,
+                text,
+                origin: 'manual',
+                createdAt: now,
+            };
+        });
+        const next = {
+            ...current,
+            enabled: true,
+            seedType: 'custom',
+            customSeedText: parsed.customSeedText || current.customSeedText,
+            banterLevel: parsed.banterLevel ?? current.banterLevel,
+            pushbackLevel: parsed.pushbackLevel ?? current.pushbackLevel,
+            traits: importedTraits.length > 0 ? importedTraits.slice(0, 4) : current.traits,
+            updatedAt: now,
+        };
+        this.persistSoulProfile(next);
+        this.bumpMutation();
+        return next;
+    }
+    /** Export a privacy-safe SOUL.md character card (strictly excludes userPortrait & memories). */
+    exportSoulMarkdown(personaId, lang) {
+        this.assertOpen();
+        const profile = this.getSoulProfile(personaId);
+        return formatSoulMarkdown(profile, lang ?? this.cachedUiLanguage, this.privacy);
     }
     addSoulTrait(personaId, text, now = Date.now()) {
         this.assertOpen();
@@ -2698,6 +2744,7 @@ export class MemoryStore {
             indexFts: r => this.indexFts(r),
             removeFts: id => this.removeFts(id),
             logRevision: p => this.logRevision(p),
+            logActivity: (kind, title, detailZh, detailEn, ts) => this.logActivity({ kind, title, detailZh, detailEn }, ts),
             bumpMutation: () => this.bumpMutation(),
         }, workspaceId, now);
     }
@@ -2710,6 +2757,7 @@ export class MemoryStore {
             indexFts: r => this.indexFts(r),
             removeFts: id => this.removeFts(id),
             logRevision: p => this.logRevision(p),
+            logActivity: (kind, title, detailZh, detailEn, ts) => this.logActivity({ kind, title, detailZh, detailEn }, ts),
             bumpMutation: () => this.bumpMutation(),
         }, now);
         for (const pid of this.listEnabledSoulIds()) {

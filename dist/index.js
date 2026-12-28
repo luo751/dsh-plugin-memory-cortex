@@ -21,9 +21,10 @@ export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, creat
 export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
 export { MemoryStore } from './store.js';
 export { AsyncDistiller, buildLocalSessionSummary, extractForgetQuery, isQuestionClause } from './distiller.js';
-export { PromptInjector } from './injector.js';
+export { extractPhoneticPhrases, toPinyinSyllables } from './phonetic.js';
+export { PromptInjector, detectTemporalHistoryIntent } from './injector.js';
 export { IntelligenceEngine } from './intelligence.js';
-export { createMemoryTools } from './tools.js';
+export { createMemoryTools, estimateToolDefinitionsTokens } from './tools.js';
 export { MemoryWebUiServer } from './webui.js';
 export { TurnCapture, contentToText } from './turn-capture.js';
 function extractMessageText(message) {
@@ -577,6 +578,12 @@ export class MemoryCortexService {
     }
     updateSoulProfile(personaId, patch) {
         return this.store.updateSoulProfile(personaId, patch);
+    }
+    importSoulMarkdown(personaId, markdown) {
+        return this.store.importSoulMarkdown(personaId, markdown);
+    }
+    exportSoulMarkdown(personaId, lang) {
+        return this.store.exportSoulMarkdown(personaId, lang);
     }
     addSoulTrait(personaId, text) {
         return this.store.addSoulTrait(personaId, text);
@@ -1513,21 +1520,43 @@ export async function apply(ctx, rawConfig) {
         // ignore on hosts without legacy sessions registry
     }
     // 6. Hook `agent/pre-step` for on-demand L2 dynamic recall (human user steps ONLY, skips tool/result loops)
+    const ALL_MEMORY_TOOLS = new Set(['memory_save', 'memory_search', 'memory_correct', 'memory_forget']);
+    const WRITE_MEMORY_TOOLS = new Set(['memory_save', 'memory_correct', 'memory_forget']);
+    const pruneDecisionTools = (decision, isSubagent, memoryDisabled) => {
+        const rawTools = decision.tools;
+        if (!Array.isArray(rawTools))
+            return decision;
+        const blocked = memoryDisabled ? ALL_MEMORY_TOOLS : isSubagent ? WRITE_MEMORY_TOOLS : null;
+        if (!blocked)
+            return decision;
+        const filtered = rawTools.filter(item => {
+            const toolName = typeof item === 'string'
+                ? item
+                : item && typeof item === 'object' && typeof item.name === 'string'
+                    ? item.name
+                    : null;
+            return !toolName || !blocked.has(toolName);
+        });
+        return { ...decision, tools: filtered };
+    };
     ctx.on('agent/pre-step', async (payload, next) => {
         captureModelRoute(payload.agent);
-        const decision = await next();
+        const rawDecision = await next();
         try {
-            if (service.disposed || decision.kind === 'reject' || payload.signal?.aborted) {
-                return decision;
+            if (service.disposed || rawDecision.kind === 'reject' || payload.signal?.aborted) {
+                return rawDecision;
             }
+            const sessionId = payload.agent?.session?.id ?? payload.agent?.id ?? 'default-session';
+            const isSubagent = payload.agent?.session?.header?.origin === 'subagent';
+            const sessionPaused = Boolean(sessionId && sessionId !== 'default-session' && service.getSessionSettings(sessionId)?.memoryPaused);
+            const memoryDisabled = !service.getMasterEnabled() || sessionPaused;
+            const decision = pruneDecisionTools(rawDecision, isSubagent, memoryDisabled);
             const userMsg = [...decision.messages].reverse().find(m => m.source?.kind === 'user');
             if (!userMsg)
                 return decision;
             const queryText = extractMessageText(userMsg).trim();
             if (queryText.length < 2)
                 return decision;
-            const sessionId = payload.agent?.session?.id ?? payload.agent?.id ?? 'default-session';
-            const isSubagent = payload.agent?.session?.header?.origin === 'subagent';
             const workspaceId = service.resolveWorkspaceId(payload.agent?.session?.cwd);
             if (!isSubagent && sessionId && sessionId !== 'default-session') {
                 const snippet = queryText.split(/[\r\n]/)[0]?.trim() ?? queryText;
@@ -1537,7 +1566,7 @@ export async function apply(ctx, rawConfig) {
                     title: snippet.length > 26 ? `${snippet.slice(0, 24)}…` : snippet,
                     isExplicitTitle: false,
                 });
-                if (service.getMasterEnabled() && !service.getSessionSettings(sessionId)?.memoryPaused) {
+                if (!memoryDisabled) {
                     const prevRecalledIds = service.consumeLastRecalled(sessionId);
                     if (prevRecalledIds.length > 0) {
                         const isUserCorrection = /(?:不对|不是这个意思|别这么改|改错了|不要这样|帮倒忙|说错了|记错了|wrong|not what i meant|don't do that|that's incorrect)/i.test(queryText);
@@ -1571,7 +1600,7 @@ export async function apply(ctx, rawConfig) {
             };
         }
         catch {
-            return decision;
+            return rawDecision;
         }
     });
     // 7. Hook turn completion events for non-blocking asynchronous distillation & pitfall tracking

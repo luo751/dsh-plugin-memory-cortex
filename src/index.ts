@@ -45,7 +45,9 @@ import type {
   RuleConflict,
   RuntimeEmbeddingSettings,
   RuntimeEmbeddingStatus,
+  SoulBanterLevel,
   SoulProfile,
+  SoulPushbackLevel,
   SoulRapportMode,
   SoulSeedType,
   SoulTrait,
@@ -86,9 +88,10 @@ export {
 export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js'
 export { MemoryStore } from './store.js'
 export { AsyncDistiller, buildLocalSessionSummary, extractForgetQuery, isQuestionClause } from './distiller.js'
-export { PromptInjector } from './injector.js'
+export { extractPhoneticPhrases, toPinyinSyllables } from './phonetic.js'
+export { PromptInjector, detectTemporalHistoryIntent } from './injector.js'
 export { IntelligenceEngine } from './intelligence.js'
-export { createMemoryTools } from './tools.js'
+export { createMemoryTools, estimateToolDefinitionsTokens } from './tools.js'
 export { MemoryWebUiServer } from './webui.js'
 export { TurnCapture, contentToText } from './turn-capture.js'
 export type * from './types.js'
@@ -744,11 +747,21 @@ export class MemoryCortexService implements MemoryCortexApi {
       seedType?: SoulSeedType
       customSeedText?: string
       rapportMode?: SoulRapportMode
+      banterLevel?: SoulBanterLevel
+      pushbackLevel?: SoulPushbackLevel
       userPortrait?: string
       portraitLocked?: boolean
     },
   ): SoulProfile {
     return this.store.updateSoulProfile(personaId, patch)
+  }
+
+  importSoulMarkdown(personaId: string, markdown: string): SoulProfile {
+    return this.store.importSoulMarkdown(personaId, markdown)
+  }
+
+  exportSoulMarkdown(personaId: string, lang?: UiLanguage): string {
+    return this.store.exportSoulMarkdown(personaId, lang)
   }
 
   addSoulTrait(personaId: string, text: string): SoulProfile {
@@ -1866,21 +1879,51 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
   }
 
   // 6. Hook `agent/pre-step` for on-demand L2 dynamic recall (human user steps ONLY, skips tool/result loops)
+  const ALL_MEMORY_TOOLS = new Set(['memory_save', 'memory_search', 'memory_correct', 'memory_forget'])
+  const WRITE_MEMORY_TOOLS = new Set(['memory_save', 'memory_correct', 'memory_forget'])
+
+  const pruneDecisionTools = (
+    decision: Extract<DshPreStepDecision, { kind: 'enter' }>,
+    isSubagent: boolean,
+    memoryDisabled: boolean,
+  ): Extract<DshPreStepDecision, { kind: 'enter' }> => {
+    const rawTools = (decision as { tools?: unknown }).tools
+    if (!Array.isArray(rawTools)) return decision
+    const blocked = memoryDisabled ? ALL_MEMORY_TOOLS : isSubagent ? WRITE_MEMORY_TOOLS : null
+    if (!blocked) return decision
+    const filtered = rawTools.filter(item => {
+      const toolName =
+        typeof item === 'string'
+          ? item
+          : item && typeof item === 'object' && typeof (item as { name?: unknown }).name === 'string'
+            ? (item as { name: string }).name
+            : null
+      return !toolName || !blocked.has(toolName)
+    })
+    return { ...decision, tools: filtered } as Extract<DshPreStepDecision, { kind: 'enter' }>
+  }
+
   ctx.on('agent/pre-step', async (payload, next): Promise<DshPreStepDecision> => {
     captureModelRoute(payload.agent)
-    const decision = await next()
+    const rawDecision = await next()
     try {
-      if (service.disposed || decision.kind === 'reject' || payload.signal?.aborted) {
-        return decision
+      if (service.disposed || rawDecision.kind === 'reject' || payload.signal?.aborted) {
+        return rawDecision
       }
+      const sessionId = payload.agent?.session?.id ?? payload.agent?.id ?? 'default-session'
+      const isSubagent = payload.agent?.session?.header?.origin === 'subagent'
+      const sessionPaused = Boolean(
+        sessionId && sessionId !== 'default-session' && service.getSessionSettings(sessionId)?.memoryPaused,
+      )
+      const memoryDisabled = !service.getMasterEnabled() || sessionPaused
+      const decision = pruneDecisionTools(rawDecision, isSubagent, memoryDisabled)
+
       const userMsg = [...decision.messages].reverse().find(m => m.source?.kind === 'user')
       if (!userMsg) return decision
 
       const queryText = extractMessageText(userMsg).trim()
       if (queryText.length < 2) return decision
 
-      const sessionId = payload.agent?.session?.id ?? payload.agent?.id ?? 'default-session'
-      const isSubagent = payload.agent?.session?.header?.origin === 'subagent'
       const workspaceId = service.resolveWorkspaceId(payload.agent?.session?.cwd)
       if (!isSubagent && sessionId && sessionId !== 'default-session') {
         const snippet = queryText.split(/[\r\n]/)[0]?.trim() ?? queryText
@@ -1890,7 +1933,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
           title: snippet.length > 26 ? `${snippet.slice(0, 24)}…` : snippet,
           isExplicitTitle: false,
         })
-        if (service.getMasterEnabled() && !service.getSessionSettings(sessionId)?.memoryPaused) {
+        if (!memoryDisabled) {
           const prevRecalledIds = service.consumeLastRecalled(sessionId)
           if (prevRecalledIds.length > 0) {
             const isUserCorrection =
@@ -1927,7 +1970,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
         messages: [...decision.messages, reminderMessage],
       }
     } catch {
-      return decision
+      return rawDecision
     }
   })
 

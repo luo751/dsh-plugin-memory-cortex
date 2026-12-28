@@ -5,7 +5,7 @@ import { PromptInjector } from './injector.js';
 import { IntelligenceEngine } from './intelligence.js';
 import { PrivacyGuard } from './privacy.js';
 import { MemoryStore } from './store.js';
-import type { ActivityKind, ActivityLogEntry, AvailableModelInfo, ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemorySourceKind, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, RuntimeEmbeddingSettings, RuntimeEmbeddingStatus, SoulProfile, SoulRapportMode, SoulSeedType, SoulTrait, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
+import type { ActivityKind, ActivityLogEntry, AvailableModelInfo, ChatSessionInfo, DistillLlmAdapter, DistillResult, DistillTurnPayload, EngineMode, HabitSuggestion, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryCortexApi, MemoryRecord, MemoryRevision, MemoryScope, MemorySourceKind, MemoryStatus, MemoryTier, PersonaMode, PendingMemoryReview, PrivacyShieldState, RuleConflict, RuntimeEmbeddingSettings, RuntimeEmbeddingStatus, SoulBanterLevel, SoulProfile, SoulPushbackLevel, SoulRapportMode, SoulSeedType, SoulTrait, SearchOptions, SearchResult, StoreStats, TidyReport, ToolStepRecord, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo } from './types.js';
 export declare const name = "memory-cortex";
 export { Config } from './config.js';
 export { computeProjectMemoryKey, computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
@@ -15,9 +15,10 @@ export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, creat
 export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
 export { MemoryStore } from './store.js';
 export { AsyncDistiller, buildLocalSessionSummary, extractForgetQuery, isQuestionClause } from './distiller.js';
-export { PromptInjector } from './injector.js';
+export { extractPhoneticPhrases, toPinyinSyllables } from './phonetic.js';
+export { PromptInjector, detectTemporalHistoryIntent } from './injector.js';
 export { IntelligenceEngine } from './intelligence.js';
-export { createMemoryTools } from './tools.js';
+export { createMemoryTools, estimateToolDefinitionsTokens } from './tools.js';
 export { MemoryWebUiServer } from './webui.js';
 export { TurnCapture, contentToText } from './turn-capture.js';
 export type * from './types.js';
@@ -153,9 +154,13 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         seedType?: SoulSeedType;
         customSeedText?: string;
         rapportMode?: SoulRapportMode;
+        banterLevel?: SoulBanterLevel;
+        pushbackLevel?: SoulPushbackLevel;
         userPortrait?: string;
         portraitLocked?: boolean;
     }): SoulProfile;
+    importSoulMarkdown(personaId: string, markdown: string): SoulProfile;
+    exportSoulMarkdown(personaId: string, lang?: UiLanguage): string;
     addSoulTrait(personaId: string, text: string): SoulProfile;
     removeSoulTrait(personaId: string, traitId: string): SoulProfile;
     crystallizeSoul(personaId?: string, options?: {

@@ -131,6 +131,18 @@ function formatExpiryHint(expiresAt: number | null, now: number): string {
  * - L2 (`episodic`): On-demand pre-step recall reminder triggered ONLY on human user inputs,
  *   guarded by session-level Seen-ID cooldown deduplication and egress DLP sanitization.
  */
+const TEMPORAL_HISTORY_INTENT_RE =
+  /(?:最早|最初|原来|原本|以前定|之前定|老版本|旧版|改过|变过|换过|怎么改|改了几次|从什么改|演进|历史脉络|originally|initially|previously|used to be|old version|change history|what was .* before)/i
+
+/** Detect whether a user query asks about historical evolution, prior values, or change timeline. */
+export function detectTemporalHistoryIntent(query: string): boolean {
+  return TEMPORAL_HISTORY_INTENT_RE.test(query.trim())
+}
+
+function formatIsoDate(ts: number): string {
+  return new Date(ts).toISOString().slice(0, 10)
+}
+
 export class PromptInjector {
   private readonly config: Config
   private readonly store: MemoryStore
@@ -448,6 +460,8 @@ export class PromptInjector {
     const turnMood = !isSubagent && soul.enabled ? detectTurnMood(query) : 'neutral'
     const isUrgent = (!isSubagent && soul.enabled && turnMood === 'urgent') || isSubagent
 
+    const isTemporalHistory = detectTemporalHistoryIntent(query)
+
     const hits = await this.store.search({
       query,
       workspaceId: params.workspaceId,
@@ -456,17 +470,29 @@ export class PromptInjector {
       personaId: effectivePersona,
       sessionId: params.sessionId,
       tiers: ['L2', 'L1'],
+      includeHistory: isTemporalHistory,
       minConfidence: this.config.retrieval.minRecallConfidence,
       limit: this.config.budgets.maxRecallItems * 2,
       now,
       recordHits: true,
     })
 
-    // Collect merged candidate pool: local hybrid search -> broad-intent local routing -> Smart LLM fallback
-    const recallEntries: Array<{ record: MemoryRecord; score: number }> = hits.map(h => ({
-      record: h.record,
-      score: h.score,
-    }))
+    // Collect merged candidate pool: resolve superseded hits to active head & deduplicate by active ID
+    const mergedByActiveId = new Map<string, { record: MemoryRecord; score: number }>()
+    for (const h of hits) {
+      const resolved =
+        h.record.status === 'superseded'
+          ? (this.store.resolveActiveReplacement(h.record.id) ?? h.record)
+          : h.record
+      if (resolved.status === 'trashed' || resolved.paused) continue
+      const existing = mergedByActiveId.get(resolved.id)
+      if (!existing || h.score > existing.score) {
+        mergedByActiveId.set(resolved.id, { record: resolved, score: h.score })
+      }
+    }
+    const recallEntries: Array<{ record: MemoryRecord; score: number }> = [...mergedByActiveId.values()].sort(
+      (a, b) => b.score - a.score,
+    )
     const seenHitIds = new Set(recallEntries.map(e => e.record.id))
 
     if (recallEntries.length < 2) {
@@ -531,10 +557,34 @@ export class PromptInjector {
       const recency = `${formatRelativeRecency(rec.updatedAt, now)}${formatExpiryHint(rec.expiresAt, now)}`
       const expandFull = freshCandidates.length < 2 || rec.category === 'pitfall'
       let line: string
-      if (rec.category === 'pitfall' && rec.pitfallTrigger && rec.pitfallFix) {
+      if (isTemporalHistory) {
+        const chain = this.store.getVersionChain(rec.id)
+        if (chain.length >= 2) {
+          const initialNode = chain[0]!
+          const currentNode = chain[chain.length - 1]!
+          const midNode = chain.length >= 3 ? chain[chain.length - 2]! : null
+          const timelineParts: string[] = [
+            `${formatIsoDate(initialNode.createdAt)} Initial: ${this.safeLine(initialNode.summary || initialNode.content)}`,
+          ]
+          if (midNode && midNode.id !== initialNode.id && midNode.id !== currentNode.id) {
+            timelineParts.push(
+              `${formatIsoDate(midNode.updatedAt)} Updated: ${this.safeLine(midNode.summary || midNode.content)}`,
+            )
+          }
+          timelineParts.push(
+            `${formatIsoDate(currentNode.updatedAt)} Current: ${this.safeLine(currentNode.summary || currentNode.content)}`,
+          )
+          line = `- [${rec.id}|${rec.category}|history-chain] ${this.safeLine(rec.title)}: ${this.safeLine(rec.summary)} (Timeline: ${timelineParts.join(' -> ')})`
+        } else if (rec.category === 'pitfall' && rec.pitfallTrigger && rec.pitfallFix) {
+          line = `- [${rec.id}|Pitfall Warning|${recency}] Avoid: ${this.safeLine(rec.pitfallTrigger)} -> Do instead: ${this.safeLine(rec.pitfallFix)}`
+        } else {
+          line = `- [${rec.id}|${rec.category}|${recency}] ${this.safeLine(rec.title)}: ${this.safeLine(rec.summary)}`
+        }
+      } else if (rec.category === 'pitfall' && rec.pitfallTrigger && rec.pitfallFix) {
         line = `- [${rec.id}|Pitfall Warning|${recency}] Avoid: ${this.safeLine(rec.pitfallTrigger)} -> Do instead: ${this.safeLine(rec.pitfallFix)}`
       } else if (expandFull) {
-        line = `- [${rec.id}|${rec.category}|${recency}] ${this.safeLine(rec.title)}: ${this.safeLine(rec.summary)}`
+        const revTag = rec.supersedesId !== null ? `|rev ${rec.revision}` : ''
+        line = `- [${rec.id}|${rec.category}|${recency}${revTag}] ${this.safeLine(rec.title)}: ${this.safeLine(rec.summary)}`
       } else {
         // Progressive Disclosure: compact index line saves ~60% tokens on lower-ranked hits
         line = `- [${rec.id}|index|${recency}] ${this.safeLine(rec.title)}`

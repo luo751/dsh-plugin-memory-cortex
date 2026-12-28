@@ -111,6 +111,8 @@ export function executeExportJson(ctx, workspaceId) {
             customSeedText: ctx.privacy.sanitizeForEgress(String(r['custom_seed_text'] ?? '')).text,
             rapportMode: String(r['rapport_mode'] ?? 'natural'),
             rapportStage: String(r['rapport_stage'] ?? 'stranger'),
+            banterLevel: r['banter_level'] === 'restrained' || r['banter_level'] === 'lively' ? r['banter_level'] : 'natural',
+            pushbackLevel: r['pushback_level'] === 'gentle' || r['pushback_level'] === 'sharp' ? r['pushback_level'] : 'candid',
             interactionTurns: Number(r['interaction_turns'] ?? 0),
             pendingTurns: Number(r['pending_turns'] ?? 0),
             positiveSignals: Number(r['positive_signals'] ?? 0),
@@ -336,10 +338,11 @@ export async function executeImportJson(ctx, jsonText) {
         if (Array.isArray(parsed.soulProfiles) && parsed.soulProfiles.length > 0) {
             const upsertSoul = ctx.db.prepare(`INSERT OR REPLACE INTO soul_profiles (
            persona_id, enabled, seed_type, custom_seed_text, rapport_mode, rapport_stage,
+           banter_level, pushback_level,
            interaction_turns, pending_turns, positive_signals, joint_pitfall_fixes, memory_hits,
            traits_json, dismissed_trait_keys_json, user_portrait, portrait_locked,
            signals_json, last_crystallized_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
             for (const sp of parsed.soulProfiles) {
                 if (!sp || typeof sp.personaId !== 'string' || !sp.personaId.trim())
                     continue;
@@ -358,7 +361,7 @@ export async function executeImportJson(ctx, jsonText) {
                     ? sp.dismissedTraitKeys.filter((k) => typeof k === 'string')
                     : [];
                 const nowTs = Date.now();
-                upsertSoul.run(sp.personaId.trim(), sp.enabled ? 1 : 0, typeof sp.seedType === 'string' ? sp.seedType : 'partner', safeSeedText, sp.rapportMode === 'instant_close' ? 'instant_close' : 'natural', sp.rapportStage === 'close' || sp.rapportStage === 'familiar' ? sp.rapportStage : 'stranger', Math.max(0, Math.round(Number(sp.interactionTurns ?? 0))), Math.max(0, Math.round(Number(sp.pendingTurns ?? 0))), Math.max(0, Math.round(Number(sp.positiveSignals ?? 0))), Math.max(0, Math.round(Number(sp.jointPitfallFixes ?? 0))), Math.max(0, Math.round(Number(sp.memoryHits ?? 0))), JSON.stringify(safeTraits), JSON.stringify(dismissed), safePortrait, sp.portraitLocked ? 1 : 0, JSON.stringify(sp.signals && typeof sp.signals === 'object' ? sp.signals : {}), typeof sp.lastCrystallizedAt === 'number' ? sp.lastCrystallizedAt : null, typeof sp.createdAt === 'number' ? sp.createdAt : nowTs, typeof sp.updatedAt === 'number' ? sp.updatedAt : nowTs);
+                upsertSoul.run(sp.personaId.trim(), sp.enabled ? 1 : 0, typeof sp.seedType === 'string' ? sp.seedType : 'partner', safeSeedText, sp.rapportMode === 'instant_close' ? 'instant_close' : 'natural', sp.rapportStage === 'close' || sp.rapportStage === 'familiar' ? sp.rapportStage : 'stranger', sp.banterLevel === 'restrained' || sp.banterLevel === 'lively' ? sp.banterLevel : 'natural', sp.pushbackLevel === 'gentle' || sp.pushbackLevel === 'sharp' ? sp.pushbackLevel : 'candid', Math.max(0, Math.round(Number(sp.interactionTurns ?? 0))), Math.max(0, Math.round(Number(sp.pendingTurns ?? 0))), Math.max(0, Math.round(Number(sp.positiveSignals ?? 0))), Math.max(0, Math.round(Number(sp.jointPitfallFixes ?? 0))), Math.max(0, Math.round(Number(sp.memoryHits ?? 0))), JSON.stringify(safeTraits), JSON.stringify(dismissed), safePortrait, sp.portraitLocked ? 1 : 0, JSON.stringify(sp.signals && typeof sp.signals === 'object' ? sp.signals : {}), typeof sp.lastCrystallizedAt === 'number' ? sp.lastCrystallizedAt : null, typeof sp.createdAt === 'number' ? sp.createdAt : nowTs, typeof sp.updatedAt === 'number' ? sp.updatedAt : nowTs);
                 restoredMeta = true;
             }
         }

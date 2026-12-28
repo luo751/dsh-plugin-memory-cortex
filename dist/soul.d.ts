@@ -1,5 +1,5 @@
 import type { PrivacyGuard } from './privacy.js';
-import type { MemoryRecord, SoulProfile, SoulRapportStage, SoulSeedType, SoulSignals, SoulTrait, TurnMood, UiLanguage } from './types.js';
+import type { MemoryRecord, SoulBanterLevel, SoulProfile, SoulPushbackLevel, SoulRapportStage, SoulSeedType, SoulSignals, SoulTrait, TurnMood, UiLanguage } from './types.js';
 export interface SoulSeedPreset {
     readonly id: SoulSeedType;
     readonly nameZh: string;
@@ -44,4 +44,21 @@ export declare function synthesizeUserPortrait(memories: readonly MemoryRecord[]
  * prompt prefix stays byte-identical between routine turns.
  */
 export declare function renderStaticSoulBlock(profile: SoulProfile, lang: UiLanguage, privacy: PrivacyGuard): string;
+export interface ParsedSoulCard {
+    readonly customSeedText: string;
+    readonly traits: readonly string[];
+    readonly banterLevel?: SoulBanterLevel;
+    readonly pushbackLevel?: SoulPushbackLevel;
+}
+/**
+ * Safely parse an external community SOUL.md character card into bounded customSeedText (<=240 chars),
+ * up to 4 habit traits, and optional banter/pushback level markers.
+ * Strips fenced code blocks, HTML comments, Bidi controls, prompt-injection lines, and DLP secrets.
+ */
+export declare function parseSoulMarkdown(markdown: string, privacy: PrivacyGuard): ParsedSoulCard;
+/**
+ * Export a privacy-safe, shareable SOUL.md character card.
+ * NEVER includes `userPortrait` or any personal/project memories, and runs full egress DLP redaction.
+ */
+export declare function formatSoulMarkdown(profile: SoulProfile, lang: UiLanguage, privacy: PrivacyGuard): string;
 //# sourceMappingURL=soul.d.ts.map

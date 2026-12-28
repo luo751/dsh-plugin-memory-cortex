@@ -7,6 +7,7 @@ import {
   type EmbeddingProvider,
 } from '../embedding.js'
 import { computeEffectiveConfidence } from '../metabolism.js'
+import { extractPhoneticProfile, type PhoneticPhraseProfile } from '../phonetic.js'
 import {
   buildCjkGramFtsQuery,
   buildTrigramFtsQuery,
@@ -40,6 +41,79 @@ interface EligibleCandidate {
   readonly rrfScore: number
   readonly semanticScore: number
   readonly hasValidEmbedding: boolean
+}
+
+interface CachedDocPhonetics {
+  readonly headerBigrams: ReadonlySet<string>
+  readonly allBigrams: ReadonlySet<string>
+  readonly allPhrases: ReadonlySet<string>
+}
+
+const DOC_PHONETIC_CACHE = new Map<string, CachedDocPhonetics>()
+const MAX_DOC_PHONETIC_CACHE = 2048
+
+function getCachedDocPhonetics(row: RawMemoryRow, tags: readonly string[]): CachedDocPhonetics {
+  const key = `${row.id}:${row.revision}`
+  const hit = DOC_PHONETIC_CACHE.get(key)
+  if (hit) return hit
+
+  const headerProfile = extractPhoneticProfile(`${row.title} ${row.summary} ${tags.join(' ')}`)
+  const bodyProfile = extractPhoneticProfile(`${row.title} ${row.summary} ${row.content} ${tags.join(' ')}`)
+  const entry: CachedDocPhonetics = {
+    headerBigrams: new Set(headerProfile.bigrams),
+    allBigrams: new Set(bodyProfile.bigrams),
+    allPhrases: new Set(bodyProfile.phrases),
+  }
+  if (DOC_PHONETIC_CACHE.size >= MAX_DOC_PHONETIC_CACHE) {
+    DOC_PHONETIC_CACHE.clear()
+  }
+  DOC_PHONETIC_CACHE.set(key, entry)
+  return entry
+}
+
+function computePhoneticFallbackScores(
+  eligible: readonly EligibleCandidate[],
+  queryPhonetic: PhoneticPhraseProfile,
+  rrfK: number,
+): Map<string, number> {
+  const scored: Array<{ id: string; matchedPhrases: number; matchedBigrams: number; coverage: number }> = []
+  const denom = Math.max(1, queryPhonetic.phrases.length * 2 + queryPhonetic.bigrams.length)
+
+  for (const item of eligible) {
+    const docPh = getCachedDocPhonetics(item.row, item.record.tags)
+    let matchedPhrases = 0
+    for (const p of queryPhonetic.phrases) {
+      if (docPh.allPhrases.has(p)) matchedPhrases += 1
+    }
+    let matchedBigrams = 0
+    const bgSet = queryPhonetic.maxTermLen <= 2 ? docPh.headerBigrams : docPh.allBigrams
+    for (const bg of queryPhonetic.bigrams) {
+      if (bgSet.has(bg)) matchedBigrams += 1
+    }
+
+    const passes =
+      queryPhonetic.maxTermLen <= 2
+        ? matchedBigrams >= 1
+        : matchedPhrases >= 1 || matchedBigrams >= 2
+    if (!passes) continue
+
+    const coverage = Math.min(1, (matchedPhrases * 2 + matchedBigrams) / denom)
+    scored.push({ id: item.row.id, matchedPhrases, matchedBigrams, coverage })
+  }
+
+  scored.sort(
+    (a, b) =>
+      b.matchedPhrases - a.matchedPhrases ||
+      b.matchedBigrams - a.matchedBigrams ||
+      b.coverage - a.coverage,
+  )
+
+  const out = new Map<string, number>()
+  scored.forEach((s, idx) => {
+    const rank = idx + 1
+    out.set(s.id, (0.55 / (rrfK + rank)) * (0.65 + 0.35 * s.coverage))
+  })
+  return out
 }
 
 interface SimilarityDistribution {
@@ -311,6 +385,14 @@ export async function executeHybridSearch(
 
   const dist = computeSimilarityDistribution(poolSims)
 
+  // Zero-hot-path-cost Chinese homophone fallback: ONLY when all 4 literal lexical arms returned 0 hits
+  const phoneticScores = (() => {
+    if (candidateIds.size > 0 || eligible.length === 0) return new Map<string, number>()
+    const qPh = extractPhoneticProfile(query)
+    if (qPh.bigrams.length === 0 && qPh.phrases.length === 0) return new Map<string, number>()
+    return computePhoneticFallbackScores(eligible, qPh, rrfK)
+  })()
+
   // Scale-locked two-layer scoring constants:
   // 1. Lexical tie-break cap: <= 12% of single-arm RRF Top-1 (<= 0.002 magnitude)
   const singleArmTop1 = 1.0 / (rrfK + 1)
@@ -334,7 +416,9 @@ export async function executeHybridSearch(
       ? (item.semanticScore - dist.meanSim) / Math.max(dist.stdSim, 1e-4)
       : 0
 
-    const isLexicalHit = item.rrfScore > 0
+    const phoneticRrf = phoneticScores.get(item.row.id) ?? 0
+    const effectiveRrf = item.rrfScore > 0 ? item.rrfScore : phoneticRrf
+    const isLexicalHit = effectiveRrf > 0
     if (!isLexicalHit) {
       if (semanticWeight <= 0) continue
       if (!passesSemanticProposalGate(item.semanticScore, relGap, zScore, dist, isDenseEmbedding)) {
@@ -352,7 +436,7 @@ export async function executeHybridSearch(
       // Lexical-dominant layer: vector similarity only serves as bounded tie-breaker (<= 12% of single-arm Top-1)
       const semNorm = Math.max(0, Math.min(1, item.semanticScore))
       const tieBreakBonus = lexicalTieBreakCap * semNorm
-      combinedBase = item.rrfScore + tieBreakBonus
+      combinedBase = effectiveRrf + tieBreakBonus
     } else if (!isDenseEmbedding && item.semanticScore >= 0.5 && relGap >= 0.3) {
       // Local zero-mean bilingual dictionary bridge (e.g. "authentication timeout retry" -> "JWT 鉴权超时重试")
       // Only active in deterministic local-hash mode, never for dense neural embeddings.
@@ -374,7 +458,7 @@ export async function executeHybridSearch(
         trigramRank: item.tRank,
         cjkGramRank: item.cRank,
         likeRank: item.lRank,
-        rrfScore: Number(item.rrfScore.toFixed(6)),
+        rrfScore: Number(effectiveRrf.toFixed(6)),
         semanticScore: Number(item.semanticScore.toFixed(4)),
         effectiveConfidence: Number(item.effectiveConfidence.toFixed(4)),
         scopeBoost,

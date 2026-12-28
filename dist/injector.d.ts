@@ -17,13 +17,8 @@ export declare function collectBroadIntentMemories(store: MemoryStore, profile: 
     limit?: number;
     now?: number;
 }): MemoryRecord[];
-/**
- * KV-Cache-aware three-tier Prompt Dynamic Injector.
- * - L0 (`pinned`): Stable system prompt section (never mutates on routine L2 writes -> preserves KV-Cache).
- * - L1 (`working`): Workspace-scoped active decisions, pitfalls, and todos injected as dynamic context.
- * - L2 (`episodic`): On-demand pre-step recall reminder triggered ONLY on human user inputs,
- *   guarded by session-level Seen-ID cooldown deduplication and egress DLP sanitization.
- */
+/** Detect whether a user query asks about historical evolution, prior values, or change timeline. */
+export declare function detectTemporalHistoryIntent(query: string): boolean;
 export declare class PromptInjector {
     private readonly config;
     private readonly store;

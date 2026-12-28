@@ -1061,10 +1061,48 @@ export class MemoryWebUiServer {
             body['rapportMode'] === 'natural' || body['rapportMode'] === 'instant_close'
               ? body['rapportMode']
               : undefined,
+          banterLevel:
+            body['banterLevel'] === 'restrained' ||
+            body['banterLevel'] === 'natural' ||
+            body['banterLevel'] === 'lively'
+              ? body['banterLevel']
+              : undefined,
+          pushbackLevel:
+            body['pushbackLevel'] === 'gentle' ||
+            body['pushbackLevel'] === 'candid' ||
+            body['pushbackLevel'] === 'sharp'
+              ? body['pushbackLevel']
+              : undefined,
           userPortrait: typeof body['userPortrait'] === 'string' ? body['userPortrait'] : undefined,
           portraitLocked: typeof body['portraitLocked'] === 'boolean' ? body['portraitLocked'] : undefined,
         })
         sendJson(res, 200, { profile })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/soul/import-md') {
+        const body = await readJsonBody(req)
+        const personaId =
+          typeof body['personaId'] === 'string' && body['personaId'].trim()
+            ? body['personaId'].trim()
+            : this.service.getActivePersona()
+        const markdown = typeof body['markdown'] === 'string' ? body['markdown'] : ''
+        if (!markdown.trim()) {
+          sendJson(res, 400, { error: 'markdown content is required' })
+          return
+        }
+        const profile = this.service.importSoulMarkdown(personaId, markdown)
+        sendJson(res, 200, { profile })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/api/soul/export-md') {
+        const personaId = (parsedUrl.searchParams.get('persona') ?? '').trim() || this.service.getActivePersona()
+        const md = this.service.exportSoulMarkdown(personaId, lang)
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
+        res.setHeader('Content-Disposition', 'attachment; filename="SOUL.md"')
+        res.end(md)
         return
       }
 

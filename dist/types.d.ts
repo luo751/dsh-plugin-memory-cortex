@@ -266,6 +266,8 @@ export interface MaintenanceReport {
     readonly evaluated: number;
     readonly archived: number;
     readonly purged: number;
+    readonly promoted: number;
+    readonly demoted: number;
     readonly durationMs: number;
 }
 /** Overall store telemetry summary. */
@@ -565,11 +567,13 @@ export interface WorkspaceFolderInfo {
     readonly folderPath: string;
     readonly lastSeenAt: number;
 }
-/** Result of one-click workspace tidy (duplicate merge + stale archive + recycle purge). */
+/** Result of one-click workspace tidy (duplicate merge + stale archive + recycle purge + dream consolidation). */
 export interface TidyReport {
     readonly merged: number;
     readonly archived: number;
     readonly purged: number;
+    readonly promoted: number;
+    readonly demoted: number;
     readonly durationMs: number;
 }
 /** Runtime privacy protection state exposed to the visual panel. */
@@ -712,6 +716,8 @@ export interface RuntimeEmbeddingStatus extends RuntimeEmbeddingSettings {
 export type SoulSeedType = 'partner' | 'witty_friend' | 'gentle_confidant' | 'custom';
 export type SoulRapportMode = 'natural' | 'instant_close';
 export type SoulRapportStage = 'stranger' | 'familiar' | 'close';
+export type SoulBanterLevel = 'restrained' | 'natural' | 'lively';
+export type SoulPushbackLevel = 'gentle' | 'candid' | 'sharp';
 export type TurnMood = 'urgent' | 'relaxed' | 'neutral';
 export interface SoulTrait {
     readonly id: string;
@@ -737,6 +743,8 @@ export interface SoulProfile {
     readonly customSeedText: string;
     readonly rapportMode: SoulRapportMode;
     readonly rapportStage: SoulRapportStage;
+    readonly banterLevel: SoulBanterLevel;
+    readonly pushbackLevel: SoulPushbackLevel;
     readonly interactionTurns: number;
     readonly pendingTurns: number;
     readonly positiveSignals: number;
@@ -864,9 +872,13 @@ export interface MemoryCortexApi {
         seedType?: SoulSeedType;
         customSeedText?: string;
         rapportMode?: SoulRapportMode;
+        banterLevel?: SoulBanterLevel;
+        pushbackLevel?: SoulPushbackLevel;
         userPortrait?: string;
         portraitLocked?: boolean;
     }): SoulProfile;
+    importSoulMarkdown(personaId: string, markdown: string): SoulProfile;
+    exportSoulMarkdown(personaId: string, lang?: UiLanguage): string;
     addSoulTrait(personaId: string, text: string): SoulProfile;
     removeSoulTrait(personaId: string, traitId: string): SoulProfile;
     crystallizeSoul(personaId?: string, options?: {

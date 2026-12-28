@@ -2,7 +2,7 @@ import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
 import type { PrivacyGuard } from './privacy.js';
 import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, LlmUsagePurpose, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, RuntimeEmbeddingSettings, RuntimeEmbeddingStatus, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo, HistoricalReference, MemoryAuditEntry } from './types.js';
-import type { SoulInteractionDelta, SoulProfile, SoulRapportMode, SoulSeedType, SoulTrait } from './types.js';
+import type { SoulBanterLevel, SoulInteractionDelta, SoulProfile, SoulPushbackLevel, SoulRapportMode, SoulSeedType, SoulTrait } from './types.js';
 /**
  * Production SQLite storage & 4-arm CJK hybrid retrieval engine built on Node's native `node:sqlite`.
  */
@@ -83,9 +83,15 @@ export declare class MemoryStore {
         seedType?: SoulSeedType;
         customSeedText?: string;
         rapportMode?: SoulRapportMode;
+        banterLevel?: SoulBanterLevel;
+        pushbackLevel?: SoulPushbackLevel;
         userPortrait?: string;
         portraitLocked?: boolean;
     }, now?: number): SoulProfile;
+    /** Safely import an external SOUL.md character card into the given persona profile. */
+    importSoulMarkdown(personaId: string, markdown: string, now?: number): SoulProfile;
+    /** Export a privacy-safe SOUL.md character card (strictly excludes userPortrait & memories). */
+    exportSoulMarkdown(personaId: string, lang?: UiLanguage): string;
     addSoulTrait(personaId: string, text: string, now?: number): SoulProfile;
     removeSoulTrait(personaId: string, traitId: string, now?: number): SoulProfile;
     /**

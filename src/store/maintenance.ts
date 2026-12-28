@@ -3,6 +3,7 @@ import type { Config } from '../config.js'
 import { deserializeEmbedding } from '../embedding.js'
 import {
   computeDuplicateSimilarity,
+  computeEffectiveConfidence,
   extractCanonicalConcepts,
   mergeTags,
   reinforceConfidence,
@@ -11,8 +12,10 @@ import {
   stripBoilerplateForDedup,
 } from '../metabolism.js'
 import { buildCjkGrams, extractSimilarityShingles } from '../tokenizer.js'
-import type { MaintenanceReport, MemoryStatus, RevisionAction, TidyReport } from '../types.js'
+import type { ActivityKind, MaintenanceReport, MemoryStatus, RevisionAction, TidyReport } from '../types.js'
 import { rowToRecord, tierRank, type RawMemoryRow } from './schema.js'
+
+const FOURTEEN_DAYS_MS = 14 * 86_400_000
 
 export interface StoreMaintenanceContext {
   readonly db: DatabaseSync
@@ -36,6 +39,13 @@ export interface StoreMaintenanceContext {
     reason?: string | null
     now: number
   }): void
+  logActivity?(
+    kind: ActivityKind,
+    title: string,
+    detailZh: string,
+    detailEn: string,
+    now?: number,
+  ): void
   bumpMutation(): void
 }
 
@@ -250,14 +260,18 @@ export function executeBucketedTidy(
     merged,
     archived: maint.archived,
     purged: maint.purged,
+    promoted: maint.promoted,
+    demoted: maint.demoted,
     durationMs: Date.now() - start,
   }
 }
 
 /**
- * Run periodic metabolism maintenance:
+ * Run periodic metabolism maintenance (Dream Consolidation):
  * - Archive stale/expired L2/L1 memories into recycle bin
  * - Physically purge trashed memories older than recycleBinRetentionDays
+ * - Promote frequently helpful workspace L2 experiences to L1 (never pitfalls or soul highlights)
+ * - Demote cold, unconfirmed, unused L1 memos (>=14d, 0 hits) to L2 on-demand recall
  */
 export function executeMaintenance(
   ctx: StoreMaintenanceContext,
@@ -267,6 +281,8 @@ export function executeMaintenance(
   let evaluated = 0
   let archived = 0
   let purged = 0
+  let promoted = 0
+  let demoted = 0
 
   ctx.runInTransaction(() => {
     const activeRows = ctx.db
@@ -306,13 +322,102 @@ export function executeMaintenance(
         purged += 1
       }
     }
-    if (archived > 0 || purged > 0) ctx.bumpMutation()
+
+    // Dream Consolidation 1: Promote high-utility workspace L2 -> L1 (strictly excluding pitfalls & soul-highlights)
+    const promoCandidates = ctx.db
+      .prepare(
+        `SELECT * FROM memories
+         WHERE status = 'active'
+           AND tier = 'L2'
+           AND scope = 'workspace'
+           AND COALESCE(paused, 0) = 0
+           AND COALESCE(harmful_count, 0) = 0
+           AND COALESCE(session_only, 0) = 0
+           AND expires_at IS NULL
+           AND category IN ('decision', 'preference', 'fact', 'experience')
+           AND ((COALESCE(helpful_count, 0) >= 2 AND hit_count >= 3) OR (COALESCE(confirmed, 0) = 1 AND hit_count >= 5))
+         ORDER BY COALESCE(helpful_count, 0) DESC, hit_count DESC, updated_at DESC`,
+      )
+      .all() as unknown as RawMemoryRow[]
+
+    const wsL1Counts = new Map<string, number>()
+    const wsPromotedCounts = new Map<string, number>()
+    const getWsL1Count = (wsId: string): number => {
+      const cached = wsL1Counts.get(wsId)
+      if (cached !== undefined) return cached
+      const row = ctx.db
+        .prepare("SELECT COUNT(*) as c FROM memories WHERE status = 'active' AND tier = 'L1' AND workspace_id = ?")
+        .get(wsId) as { c: number } | undefined
+      const count = Number(row?.c ?? 0)
+      wsL1Counts.set(wsId, count)
+      return count
+    }
+
+    for (const row of promoCandidates) {
+      const record = rowToRecord(row)
+      if (record.tags.includes('soul-highlight')) continue
+      const effConf = computeEffectiveConfidence(record, ctx.config.metabolism, now)
+      if (effConf < 0.75) continue
+      const wsId = record.workspaceId
+      const currentL1 = getWsL1Count(wsId)
+      const promotedInWs = wsPromotedCounts.get(wsId) ?? 0
+      if (currentL1 >= 18 || promotedInWs >= 2) continue
+
+      ctx.db
+        .prepare("UPDATE memories SET tier = 'L1', updated_at = ? WHERE id = ?")
+        .run(now, record.id)
+      wsL1Counts.set(wsId, currentL1 + 1)
+      wsPromotedCounts.set(wsId, promotedInWs + 1)
+      promoted += 1
+      ctx.logActivity?.(
+        'updated',
+        record.title,
+        '自动整理：将高频用到的经验升为当前项目常驻备忘',
+        'Auto-tidy: promoted frequently helpful experience to active project memo',
+        now,
+      )
+    }
+
+    // Dream Consolidation 2: Demote cold unconfirmed unused L1 -> L2 (>=14d old, 0 hits, 0 helpful, never todos/confirmed/L0)
+    const coldCutoff = now - FOURTEEN_DAYS_MS
+    const demoteCandidates = ctx.db
+      .prepare(
+        `SELECT * FROM memories
+         WHERE status = 'active'
+           AND tier = 'L1'
+           AND category != 'todo'
+           AND COALESCE(confirmed, 0) = 0
+           AND hit_count = 0
+           AND COALESCE(helpful_count, 0) = 0
+           AND created_at <= ?
+           AND last_accessed_at <= ?`,
+      )
+      .all(coldCutoff, coldCutoff) as unknown as RawMemoryRow[]
+
+    for (const row of demoteCandidates) {
+      const record = rowToRecord(row)
+      ctx.db
+        .prepare("UPDATE memories SET tier = 'L2', updated_at = ? WHERE id = ?")
+        .run(now, record.id)
+      demoted += 1
+      ctx.logActivity?.(
+        'updated',
+        record.title,
+        '自动整理：将久未用到的项目备忘转为按需查找',
+        'Auto-tidy: moved unused project memo to on-demand recall',
+        now,
+      )
+    }
+
+    if (archived > 0 || purged > 0 || promoted > 0 || demoted > 0) ctx.bumpMutation()
   })
 
   return {
     evaluated,
     archived,
     purged,
+    promoted,
+    demoted,
     durationMs: Date.now() - start,
   }
 }
