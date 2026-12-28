@@ -8,6 +8,7 @@
  * `tool/call` and `tool/result` events are forwarded so the Pitfall Shield can
  * automatically detect failure -> recovery loops.
  */
+import { extractToolContext } from './antibody.js';
 const MAX_SIDE_CHARS = 4000;
 const MAX_ROLLING_CHARS = 6000;
 const MAX_ROLLING_ENTRIES = 8;
@@ -70,20 +71,16 @@ export class TurnCapture {
             if (s.header?.origin === 'subagent' || s.header?.origin === 'side')
                 return;
             const ev = event;
-            // Pre-Compaction Flush: rescue rolling turns right when DSH starts compacting context
+            // Pre-Compaction Flush: rescue rolling turns & mark session compacted for dead-end continuity
             if (typeof ev.type === 'string' && ev.type.startsWith('compaction/')) {
                 if (!this.onCompaction || !s.id)
                     return;
-                const buf = this.buffers.get(session);
-                if (!buf)
-                    return;
+                const buf = this.bufferOf(session);
                 const now = Date.now();
                 if (buf.lastCompactionFlushAt > 0 && now - buf.lastCompactionFlushAt < COMPACTION_COOLDOWN_MS)
                     return;
                 const userText = clip(buf.rollingUsers.join('\n'), MAX_ROLLING_CHARS);
                 const assistantText = clip(buf.rollingAssistants.join('\n'), MAX_ROLLING_CHARS);
-                if (!userText && !assistantText)
-                    return;
                 buf.lastCompactionFlushAt = now;
                 buf.rollingUsers = [];
                 buf.rollingAssistants = [];
@@ -152,24 +149,33 @@ export class TurnCapture {
                 const callId = typeof data.callId === 'string' ? data.callId : undefined;
                 const toolName = typeof data.name === 'string' ? data.name : undefined;
                 if (callId && toolName) {
-                    this.bufferOf(session).pendingTools.set(callId, toolName);
+                    const ctxInfo = extractToolContext(toolName, data.args ?? data.arguments ?? data.input);
+                    const hintParts = [ctxInfo.commandHead, ctxInfo.filePath].filter(Boolean);
+                    this.bufferOf(session).pendingTools.set(callId, {
+                        name: toolName,
+                        contextHint: hintParts.length > 0 ? hintParts.join(' @ ') : undefined,
+                        isTransientNetworkTool: ctxInfo.isTransientNetworkTool,
+                    });
                 }
                 return;
             }
             if (ev.type === 'tool/result' && this.onToolStep) {
                 const callId = typeof data.callId === 'string' ? data.callId : undefined;
                 const buf = this.bufferOf(session);
-                const toolName = (callId ? buf.pendingTools.get(callId) : undefined) ??
-                    (typeof data.name === 'string' ? data.name : 'tool');
+                const pending = callId ? buf.pendingTools.get(callId) : undefined;
+                const toolName = pending?.name ?? (typeof data.name === 'string' ? data.name : 'tool');
                 if (callId)
                     buf.pendingTools.delete(callId);
-                // Skip internal memory_* tool events so the Pitfall Shield never records its own errors
+                // Skip internal memory_* tool events and transient web/network search tools
                 if (toolName.toLowerCase().startsWith('memory_'))
+                    return;
+                if (pending?.isTransientNetworkTool)
                     return;
                 const message = data.message;
                 const isError = Boolean(data.isError ?? message?.isError);
                 const rawSummary = contentToText(data.content ?? message?.content);
-                const summary = clipStart(rawSummary);
+                const prefixed = pending?.contextHint ? `[${pending.contextHint}] ${rawSummary}` : rawSummary;
+                const summary = clipStart(prefixed);
                 this.onToolStep({
                     sessionId: s.id,
                     toolName,

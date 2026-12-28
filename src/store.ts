@@ -77,6 +77,12 @@ import type {
   MemoryAuditEntry,
 } from './types.js'
 
+import {
+  computeErrorSimHash,
+  hammingDistance64,
+  normalizeErrorFrame,
+  sanitizeControlAndBidi,
+} from './antibody.js'
 import { stripBoilerplateForDedup } from './metabolism.js'
 import {
   computeRapportStage,
@@ -834,6 +840,270 @@ export class MemoryStore {
   markFollowUpDone(id: string): void {
     this.assertOpen()
     this.db.prepare('UPDATE memories SET followup_done = 1 WHERE id = ?').run(id)
+  }
+
+  /** Check whether an auto-distilled memory matches an existing anti-relearning tombstone. */
+  isTombstoned(input: {
+    profile: string
+    scope: MemoryScope
+    workspaceId: string
+    projectKey?: string | null
+    title: string
+    content: string
+  }): boolean {
+    this.assertOpen()
+    const fp = computeFingerprint(input.title, input.content)
+    const rows = this.db
+      .prepare(
+        `SELECT fingerprint, norm_text FROM memory_tombstones
+         WHERE profile = ?
+           AND (
+             (scope = 'global' AND ? = 'global')
+             OR (scope = 'workspace' AND (workspace_id = ? OR (? IS NOT NULL AND project_key = ?)))
+           )
+         ORDER BY created_at DESC LIMIT 120`,
+      )
+      .all(
+        input.profile,
+        input.scope,
+        input.workspaceId,
+        input.projectKey ?? null,
+        input.projectKey ?? null,
+      ) as Array<{ fingerprint: string; norm_text: string }>
+    const incomingText = `${input.title}\n${input.content}`.trim()
+    for (const r of rows) {
+      if (r.fingerprint === fp) return true
+      if (computeDuplicateSimilarity(incomingText, r.norm_text, null, null) >= 0.78) return true
+    }
+    return false
+  }
+
+  /** Clear matching tombstones when user manually saves, confirms, or restores a memory. */
+  clearMatchingTombstones(input: {
+    profile: string
+    scope: MemoryScope
+    workspaceId: string
+    projectKey?: string | null
+    title: string
+    content: string
+  }): number {
+    this.assertOpen()
+    const fp = computeFingerprint(input.title, input.content)
+    const rows = this.db
+      .prepare(
+        `SELECT id, fingerprint, norm_text FROM memory_tombstones
+         WHERE profile = ?
+           AND (
+             (scope = 'global' AND ? = 'global')
+             OR (scope = 'workspace' AND (workspace_id = ? OR (? IS NOT NULL AND project_key = ?)))
+           )
+         ORDER BY created_at DESC LIMIT 120`,
+      )
+      .all(
+        input.profile,
+        input.scope,
+        input.workspaceId,
+        input.projectKey ?? null,
+        input.projectKey ?? null,
+      ) as Array<{ id: string; fingerprint: string; norm_text: string }>
+    const incomingText = `${input.title}\n${input.content}`.trim()
+    let removed = 0
+    const delStmt = this.db.prepare('DELETE FROM memory_tombstones WHERE id = ?')
+    for (const r of rows) {
+      if (r.fingerprint === fp || computeDuplicateSimilarity(incomingText, r.norm_text, null, null) >= 0.78) {
+        delStmt.run(r.id)
+        removed += 1
+      }
+    }
+    return removed
+  }
+
+  /** Match an active pitfall antibody by 64-bit SimHash Hamming distance <= 4 or high-confidence trigger overlap. */
+  findMatchingPitfallReflex(
+    errorText: string,
+    options: { workspaceId: string; projectKey?: string | null; personaId?: string },
+  ): MemoryRecord | null {
+    this.assertOpen()
+    const cleanErr = errorText.trim()
+    if (cleanErr.length < 6) return null
+    const incomingSig = computeErrorSimHash(cleanErr)
+    const normErr = normalizeErrorFrame(cleanErr)
+    const persona = options.personaId ?? this.cachedActivePersona ?? 'general'
+    const now = Date.now()
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM memories
+         WHERE profile = ? AND status = 'active' AND category = 'pitfall'
+           AND COALESCE(paused, 0) = 0
+           AND (expires_at IS NULL OR expires_at > ?)
+           AND (persona_id = 'all' OR persona_id = ?)
+           AND (scope = 'global' OR workspace_id = ? OR (scope = 'workspace' AND ? IS NOT NULL AND project_key = ? AND COALESCE(session_only, 0) = 0))
+         ORDER BY importance DESC, prevented_count DESC, updated_at DESC LIMIT 80`,
+      )
+      .all(
+        this.config.profile,
+        now,
+        persona,
+        options.workspaceId,
+        options.projectKey ?? null,
+        options.projectKey ?? null,
+      ) as unknown as RawMemoryRow[]
+
+    let bestRow: RawMemoryRow | null = null
+    let bestScore = -1
+
+    for (const row of rows) {
+      const triggerText = row.pitfall_trigger || row.content
+      let rowHi = row.err_sig_hi != null ? Number(row.err_sig_hi) : null
+      let rowLo = row.err_sig_lo != null ? Number(row.err_sig_lo) : null
+      if (rowHi === null || rowLo === null) {
+        const computed = computeErrorSimHash(triggerText)
+        if (computed) {
+          rowHi = computed.hi
+          rowLo = computed.lo
+        }
+      }
+
+      let score = -1
+      if (incomingSig && rowHi !== null && rowLo !== null) {
+        const dist = hammingDistance64(incomingSig.hi, incomingSig.lo, rowHi, rowLo)
+        if (dist <= 4) {
+          score = 100 - dist * 10
+        }
+      }
+      if (score < 0) {
+        const normTrig = normalizeErrorFrame(triggerText)
+        if (normTrig.length >= 10 && (normErr.includes(normTrig) || normTrig.includes(normErr))) {
+          score = 65
+        } else {
+          const sim = computeDuplicateSimilarity(normErr, normTrig, null, null)
+          if (sim >= 0.62) score = Math.round(sim * 60)
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score
+        bestRow = row
+      }
+    }
+
+    return bestRow ? rowToRecord(bestRow) : null
+  }
+
+  /**
+   * Outcome-based utility self-healing:
+   * - `helpful`: increments helpful_count and gently reinforces confidence (no mutationVersion bump).
+   * - `harmful`: ONLY touches unconfirmed (`confirmed = 0`) non-L0 memories; auto-pauses when
+   *   `harmful_count >= 3` and `confidence < 0.35`. Strictly immune: `confirmed = 1` and `tier = 'L0'`.
+   */
+  recordRecallOutcome(
+    memoryIds: readonly string[],
+    outcome: 'helpful' | 'harmful',
+    now = Date.now(),
+  ): { pausedIds: string[] } {
+    this.assertOpen()
+    const uniqueIds = [...new Set(memoryIds.filter(Boolean))]
+    if (uniqueIds.length === 0) return { pausedIds: [] }
+
+    const pausedIds: string[] = []
+    this.runInTransaction(() => {
+      for (const id of uniqueIds) {
+        const row = this.stmtGetById.get(id) as RawMemoryRow | undefined
+        if (!row || row.status !== 'active' || row.paused) continue
+        if (outcome === 'helpful') {
+          const nextConf = Math.min(1.0, Number(row.confidence) + 0.04)
+          this.db
+            .prepare('UPDATE memories SET helpful_count = COALESCE(helpful_count, 0) + 1, confidence = ? WHERE id = ?')
+            .run(nextConf, id)
+        } else {
+          // Strict immunity: never penalize confirmed memories or L0 pinned rules
+          if (Boolean(row.confirmed) || row.tier === 'L0') continue
+          const nextHarmful = Number(row.harmful_count ?? 0) + 1
+          const nextConf = Math.max(0.1, Number(row.confidence) - 0.18)
+          const shouldPause = nextHarmful >= 3 && nextConf < 0.35
+          if (shouldPause) {
+            this.db
+              .prepare('UPDATE memories SET harmful_count = ?, confidence = ?, paused = 1, updated_at = ? WHERE id = ?')
+              .run(nextHarmful, nextConf, now, id)
+            pausedIds.push(id)
+            this.logActivity(
+              {
+                kind: 'paused',
+                title: row.title,
+                detailZh: `自动收起疑似过时或帮倒忙的未确认经验：${row.title}`,
+                detailEn: `Auto-paused unconfirmed memory after repeated mismatches: ${row.title}`,
+              },
+              now,
+            )
+          } else {
+            this.db
+              .prepare('UPDATE memories SET harmful_count = ?, confidence = ? WHERE id = ?')
+              .run(nextHarmful, nextConf, id)
+          }
+        }
+      }
+      if (pausedIds.length > 0) {
+        this.bumpMutation()
+      }
+    })
+    return { pausedIds }
+  }
+
+  /** Record a failed/abandoned approach for a session (max 4 LRU items, sanitized, no mutationVersion bump). */
+  recordSessionDeadEnd(sessionId: string, workspaceId: string, summary: string, now = Date.now()): void {
+    this.assertOpen()
+    const sid = sessionId.trim()
+    if (!sid) return
+    const safe = sanitizeControlAndBidi(this.privacy.sanitize(summary, 'redact').text).slice(0, 140)
+    if (safe.length < 8) return
+
+    const existing = this.db
+      .prepare('SELECT id, summary, compacted FROM session_dead_ends WHERE session_id = ? ORDER BY updated_at DESC')
+      .all(sid) as Array<{ id: string; summary: string; compacted: number }>
+    const alreadyCompacted = existing.some(e => e.compacted === 1) ? 1 : 0
+
+    for (const row of existing) {
+      if (computeDuplicateSimilarity(safe, row.summary, null, null) >= 0.72) {
+        this.db.prepare('UPDATE session_dead_ends SET summary = ?, updated_at = ? WHERE id = ?').run(safe, now, row.id)
+        return
+      }
+    }
+
+    const id = `de_${now.toString(36)}_${randomBytes(3).toString('hex')}`
+    this.db
+      .prepare(
+        `INSERT INTO session_dead_ends (id, session_id, workspace_id, summary, compacted, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, sid, workspaceId || 'global', safe, alreadyCompacted, now)
+
+    if (existing.length >= 4) {
+      const toDrop = existing.slice(3)
+      const del = this.db.prepare('DELETE FROM session_dead_ends WHERE id = ?')
+      for (const old of toDrop) del.run(old.id)
+    }
+  }
+
+  /** Mark a session as compacted so its recorded dead-ends surface in future working context. */
+  markSessionCompacted(sessionId: string): void {
+    this.assertOpen()
+    const sid = sessionId.trim()
+    if (!sid) return
+    this.db.prepare('UPDATE session_dead_ends SET compacted = 1 WHERE session_id = ?').run(sid)
+  }
+
+  /** List dead-ends for a session that has undergone context compaction. */
+  listCompactedDeadEnds(sessionId: string, limit = 4): Array<{ id: string; summary: string; updatedAt: number }> {
+    this.assertOpen()
+    const sid = sessionId.trim()
+    if (!sid) return []
+    const rows = this.db
+      .prepare(
+        `SELECT id, summary, updated_at FROM session_dead_ends
+         WHERE session_id = ? AND compacted = 1
+         ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(sid, Math.max(1, Math.min(4, limit))) as Array<{ id: string; summary: string; updated_at: number }>
+    return rows.map(r => ({ id: r.id, summary: r.summary, updatedAt: Number(r.updated_at) }))
   }
 
   logActivity(
@@ -2231,6 +2501,25 @@ export class MemoryStore {
           projectKey,
         )
 
+      if (category === 'pitfall') {
+        const sig = computeErrorSimHash(pitfallTriggerSan?.text || contentSan.text)
+        if (sig) {
+          this.db
+            .prepare('UPDATE memories SET err_sig_hi = ?, err_sig_lo = ? WHERE id = ?')
+            .run(sig.hi, sig.lo, newId)
+        }
+      }
+      if (sourceKind === 'user_confirmed') {
+        this.clearMatchingTombstones({
+          profile,
+          scope,
+          workspaceId,
+          projectKey,
+          title: titleSan.text,
+          content: contentSan.text,
+        })
+      }
+
       // Auto-link with up to 3 recent active memories in the same session or sharing a visible tag
       this.autoLinkNewMemory(newId, profile, personaId, input.sourceSessionId ?? null, cleanTags, now)
 
@@ -2352,6 +2641,24 @@ export class MemoryStore {
         .prepare("UPDATE memories SET status = 'trashed', trashed_at = ?, updated_at = ?, change_reason = ? WHERE id = ?")
         .run(now, now, reason, id)
       this.removeFts(id)
+      const normText = `${existing.title}\n${existing.content}`.trim()
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO memory_tombstones (
+             id, profile, scope, workspace_id, project_key, fingerprint, title, norm_text, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          `tomb_${existing.id}`,
+          existing.profile,
+          existing.scope,
+          existing.workspace_id,
+          existing.project_key ?? null,
+          existing.fingerprint,
+          existing.title,
+          normText,
+          now,
+        )
       this.logRevision({
         memoryId: id,
         action: 'trash',
@@ -2392,6 +2699,14 @@ export class MemoryStore {
         content: record.content,
         tags: record.tags,
         cjkGrams: restored.cjk_grams,
+      })
+      this.clearMatchingTombstones({
+        profile: record.profile,
+        scope: record.scope,
+        workspaceId: record.workspaceId,
+        projectKey: record.projectKey,
+        title: record.title,
+        content: record.content,
       })
       this.logRevision({
         memoryId: id,

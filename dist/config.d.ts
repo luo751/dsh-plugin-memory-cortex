@@ -114,7 +114,7 @@ export declare const Config: Schema<Config>;
 export declare function resolveDefaultDbPath(configured?: string): string;
 /** Deterministically derive a canonical workspace ID from a directory path. */
 export declare function computeWorkspaceId(cwd?: string): string;
-/** Stable repository key shared by linked Git worktrees; falls back to the canonical directory. */
+/** Stable repository key shared by linked Git worktrees; pure node:fs with zero subprocesses. */
 export declare function computeProjectMemoryKey(cwd?: string): string;
 export type PartialConfig = {
     dbPath?: string;

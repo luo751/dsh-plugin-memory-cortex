@@ -1,3 +1,4 @@
+import { readProjectAgentsEntries, sanitizeControlAndBidi } from './antibody.js';
 import { computeDuplicateSimilarity } from './metabolism.js';
 import { detectSoulSignals } from './soul.js';
 const TRIVIAL_UTTERANCE_RE = /^(?:好的|好|谢谢|多谢|收到|明白了|知道了|可以|行|继续|ok|okay|thanks|thank you|got it|sure|yes|no|lgtm|continue)[!！。.\s]*$/i;
@@ -222,6 +223,7 @@ export function inferTtlDays(text, category) {
 }
 const EXPLICIT_IMMEDIATE_SIGNAL_RE = /(?:请记住|帮我记住|记下来|记住|以后都|以后统一|永远|必须|严禁|禁止|千万不要|不要再|忘掉|别再提|remember|always\s+use|never\s+use|must\s+use|do\s+not\s+use|forget\s+about)/i;
 const DEFERRED_IDLE_FLUSH_MS = 120_000;
+const DEAD_END_SIGNAL_RE = /(?:走不通|行不通|此路不通|放弃这个方案|放弃了|改回|回滚|不采用|试过不行|dead\s+end|didn't\s+work|abandoned|revert(?:ed)?\s+back|rolled\s+back)/i;
 /**
  * Dual-mode non-blocking asynchronous distiller:
  * - Stage A: zero-LLM deterministic bilingual high-signal extractor
@@ -271,9 +273,16 @@ export class AsyncDistiller {
             assistantText: entry.assistantText.join('\n'),
             deferPersistence: false,
             forcePersistence: true,
+            _mergedTurns: entry.count,
+            _bufferedHighlights: entry.soulHighlights,
         };
         try {
             await this.distillTurn(merged);
+            const soulId = this.store.getSession(sessionId)?.personaOverride ?? this.store.getActivePersona();
+            const sp = this.store.getSoulProfile(soulId);
+            if (sp.enabled && sp.pendingTurns >= 6) {
+                this.store.crystallizeSoul(soulId);
+            }
         }
         catch {
             // Never throw on idle/shutdown flush
@@ -316,6 +325,20 @@ export class AsyncDistiller {
         }
         const userText = payload.userText.trim();
         const assistantText = payload.assistantText?.trim() ?? '';
+        const extPayload = payload;
+        let mergedTurns = extPayload._mergedTurns ?? 1;
+        let bufferedHighlights = [...(extPayload._bufferedHighlights ?? [])];
+        const buildHighlightContext = (u, a) => {
+            const sig = detectSoulSignals(u);
+            if (!sig.highlightSnippet)
+                return null;
+            const aFirst = a
+                .split(/[。！？!?\r\n]/)
+                .map(s => s.trim())
+                .find(s => s.length >= 6);
+            const ctx = aFirst ? `${sanitizeControlAndBidi(aFirst).slice(0, 48)} — ` : '';
+            return `${ctx}${sanitizeControlAndBidi(sig.highlightSnippet)}`.slice(0, 140);
+        };
         if (payload.deferPersistence && payload.sessionId && !payload.forcePersistence) {
             const sid = payload.sessionId;
             const hasImmediateSignal = this.extractCoreIdentityCandidates(userText).length > 0 ||
@@ -328,6 +351,8 @@ export class AsyncDistiller {
                     if (existing.timer)
                         clearTimeout(existing.timer);
                     this.deferredTurns.delete(sid);
+                    mergedTurns = existing.count + 1;
+                    bufferedHighlights = [...existing.soulHighlights];
                     payload = {
                         ...payload,
                         userText: [...existing.userText, userText].filter(Boolean).join('\n'),
@@ -340,6 +365,7 @@ export class AsyncDistiller {
                     count: 0,
                     userText: [],
                     assistantText: [],
+                    soulHighlights: [],
                     lastPayload: payload,
                     timer: null,
                 };
@@ -349,6 +375,9 @@ export class AsyncDistiller {
                     current.userText.push(userText);
                 if (assistantText)
                     current.assistantText.push(assistantText);
+                const hl = buildHighlightContext(userText, assistantText);
+                if (hl)
+                    current.soulHighlights.push(hl);
                 if (current.timer)
                     clearTimeout(current.timer);
                 const compactSummary = buildLocalSessionSummary(userText, assistantText);
@@ -363,12 +392,19 @@ export class AsyncDistiller {
                     return { skipped: true, reason: 'deferred-turn-aggregation', persisted: [] };
                 }
                 this.deferredTurns.delete(sid);
+                mergedTurns = current.count;
+                bufferedHighlights = [...current.soulHighlights];
                 payload = {
                     ...payload,
                     userText: current.userText.join('\n'),
                     assistantText: current.assistantText.join('\n'),
                 };
             }
+        }
+        // Record abandoned / ruled-out approaches for post-compaction Dead-Ends Working Frame
+        if (payload.sessionId && DEAD_END_SIGNAL_RE.test(userText)) {
+            const deadLine = splitSentencesWithPunctuation(userText).find(s => DEAD_END_SIGNAL_RE.test(s)) ?? userText;
+            this.store.recordSessionDeadEnd(payload.sessionId, payload.workspaceId, deadLine);
         }
         // Always observe user style/habit feedback signals first (even on short complaints like "太长了，说重点")
         if (this.intelligence && userText.length >= 3) {
@@ -433,8 +469,8 @@ export class AsyncDistiller {
         if (soulBefore.enabled) {
             const soulSignals = detectSoulSignals(userText);
             this.store.recordSoulInteraction(soulConfigId, {
-                turns: 1,
-                positiveSignals: soulSignals.positivePraise ? 1 : 0,
+                turns: mergedTurns,
+                positiveSignals: soulSignals.positivePraise || bufferedHighlights.length > 0 ? Math.max(1, bufferedHighlights.length) : 0,
                 lateNight: soulSignals.lateNight,
                 relaxed: soulSignals.relaxed,
                 technical: soulSignals.technical,
@@ -442,7 +478,8 @@ export class AsyncDistiller {
                 humorHit: soulSignals.humorHit,
                 concisePraise: soulSignals.positivePraise && /简短|直给|精准|concise|spot on/i.test(userText),
             });
-            if (soulSignals.highlightSnippet && !reviewMode) {
+            const highlightText = bufferedHighlights[0] ?? buildHighlightContext(userText, assistantText);
+            if (highlightText && !reviewMode) {
                 try {
                     const highlightRes = await this.store.upsertMemory({
                         tier: 'L2',
@@ -453,8 +490,8 @@ export class AsyncDistiller {
                         profile: payload.profile,
                         personaId: soulConfigId,
                         title: soulSignals.humorHit ? '轻松接梗瞬间' : '默契高光瞬间',
-                        content: soulSignals.highlightSnippet,
-                        summary: soulSignals.highlightSnippet,
+                        content: highlightText,
+                        summary: highlightText,
                         tags: ['soul-highlight'],
                         confidence: 0.85,
                         importance: 1.0,
@@ -493,7 +530,17 @@ export class AsyncDistiller {
                         changeReason: 'Auto-extracted from failure-to-recovery trajectory',
                         sourceSessionId: payload.sessionId ?? null,
                     };
-                    if (reviewMode) {
+                    if (this.store.isTombstoned({
+                        profile: payload.profile,
+                        scope: 'workspace',
+                        workspaceId: payload.workspaceId,
+                        projectKey: payload.projectKey ?? null,
+                        title: pitfallInput.title,
+                        content: pitfallInput.content,
+                    })) {
+                        // Respect anti-relearning tombstone
+                    }
+                    else if (reviewMode) {
                         this.store.addPendingReview(pitfallInput);
                     }
                     else {
@@ -548,17 +595,42 @@ export class AsyncDistiller {
         if (candidates.length === 0) {
             return { skipped: persisted.length === 0, reason: persisted.length === 0 ? 'no-high-signal-facts' : undefined, persisted };
         }
+        const workspacePath = this.store
+            .listWorkspaces()
+            .find(w => w.workspaceId === payload.workspaceId)?.folderPath;
+        const projectAgentsEntries = workspacePath ? readProjectAgentsEntries(workspacePath) : [];
         for (const cand of candidates) {
             if (cand.action === 'skip' || this.disposed || this.store.isClosed)
                 continue;
             try {
+                const targetScope = cand.scope;
+                const targetWs = targetScope === 'workspace' ? payload.workspaceId : 'global';
+                const targetPk = targetScope === 'workspace' && cand.category !== 'todo' ? (payload.projectKey ?? null) : null;
+                if (this.store.isTombstoned({
+                    profile: payload.profile,
+                    scope: targetScope,
+                    workspaceId: targetWs,
+                    projectKey: targetPk,
+                    title: cand.title,
+                    content: cand.content,
+                })) {
+                    continue;
+                }
+                if (projectAgentsEntries.length > 0 &&
+                    targetScope === 'workspace' &&
+                    (cand.category === 'rule' || cand.category === 'decision')) {
+                    const candText = `${cand.title} ${cand.content}`;
+                    const coveredByDoc = projectAgentsEntries.some(docLine => computeDuplicateSimilarity(candText, docLine, null, null) >= 0.75);
+                    if (coveredByDoc)
+                        continue;
+                }
                 const ttlDays = cand.tier === 'L0' ? null : inferTtlDays(`${cand.title}\n${cand.content}`, cand.category);
                 const candInput = {
                     tier: cand.tier,
                     category: cand.category,
-                    scope: cand.scope,
-                    workspaceId: cand.scope === 'workspace' ? payload.workspaceId : 'global',
-                    projectKey: cand.scope === 'workspace' && cand.category !== 'todo' ? (payload.projectKey ?? null) : null,
+                    scope: targetScope,
+                    workspaceId: targetWs,
+                    projectKey: targetPk,
                     profile: payload.profile,
                     personaId: effectiveConfig,
                     topicKey: cand.topicKey ?? null,

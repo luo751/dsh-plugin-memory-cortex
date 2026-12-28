@@ -173,6 +173,21 @@ export function executeExportJson(ctx: StoreBackupContext, workspaceId?: string)
     }
   })
 
+  const tombstoneRows = ctx.db
+    .prepare('SELECT * FROM memory_tombstones WHERE profile = ? ORDER BY created_at DESC LIMIT 300')
+    .all(ctx.config.profile) as Array<Record<string, unknown>>
+  const tombstones = tombstoneRows.map(r => ({
+    id: String(r['id']),
+    profile: String(r['profile']),
+    scope: String(r['scope']),
+    workspaceId: String(r['workspace_id']),
+    projectKey: r['project_key'] != null ? String(r['project_key']) : null,
+    fingerprint: String(r['fingerprint']),
+    title: ctx.privacy.sanitizeForEgress(String(r['title'] ?? '')).text,
+    normText: ctx.privacy.sanitizeForEgress(String(r['norm_text'] ?? '')).text,
+    createdAt: Number(r['created_at'] ?? Date.now()),
+  }))
+
   return JSON.stringify(
     {
       format: 'dsh-memory-cortex/v2',
@@ -182,6 +197,7 @@ export function executeExportJson(ctx: StoreBackupContext, workspaceId?: string)
       workspaces,
       personas,
       soulProfiles,
+      tombstones,
       links,
       memories: rows,
     },
@@ -204,6 +220,10 @@ export async function executeImportJson(
     preventedCount?: number
     hitCount?: number
     followupDone?: boolean
+    errSigHi?: number | null
+    errSigLo?: number | null
+    helpfulCount?: number
+    harmfulCount?: number
   }
   type ImportWorkspaceItem = {
     workspaceId?: string
@@ -229,6 +249,17 @@ export async function executeImportJson(
     workspaces?: ImportWorkspaceItem[]
     personas?: ImportPersonaItem[]
     soulProfiles?: Array<Partial<SoulProfile>>
+    tombstones?: Array<{
+      id?: string
+      profile?: string
+      scope?: string
+      workspaceId?: string
+      projectKey?: string | null
+      fingerprint?: string
+      title?: string
+      normText?: string
+      createdAt?: number
+    }>
     links?: ImportLinkItem[]
   }
   if (!Array.isArray(parsed.memories)) {
@@ -372,7 +403,16 @@ export async function executeImportJson(
     // 3. Batch upsert memories inside the single outer transaction
     const idMap = new Map<string, string>()
     const metaUpdateStmt = ctx.db.prepare(
-      'UPDATE memories SET prevented_count = MAX(prevented_count, ?), hit_count = MAX(hit_count, ?), paused = ?, followup_done = MAX(followup_done, ?) WHERE id = ?',
+      `UPDATE memories
+       SET prevented_count = MAX(prevented_count, ?),
+           hit_count = MAX(hit_count, ?),
+           paused = ?,
+           followup_done = MAX(followup_done, ?),
+           helpful_count = MAX(helpful_count, ?),
+           harmful_count = MAX(harmful_count, ?),
+           err_sig_hi = COALESCE(err_sig_hi, ?),
+           err_sig_lo = COALESCE(err_sig_lo, ?)
+       WHERE id = ?`,
     )
 
     for (let i = 0; i < validItems.length; i += 1) {
@@ -404,13 +444,20 @@ export async function executeImportJson(
         (typeof item.preventedCount === 'number' && item.preventedCount > 0) ||
         (typeof item.hitCount === 'number' && item.hitCount > 0) ||
         item.paused === true ||
-        item.followupDone === true
+        item.followupDone === true ||
+        (typeof item.helpfulCount === 'number' && item.helpfulCount > 0) ||
+        (typeof item.harmfulCount === 'number' && item.harmfulCount > 0) ||
+        typeof item.errSigHi === 'number'
       ) {
         metaUpdateStmt.run(
           Math.max(0, Math.round(item.preventedCount ?? 0)),
           Math.max(0, Math.round(item.hitCount ?? 0)),
           item.paused ? 1 : 0,
           item.followupDone ? 1 : 0,
+          Math.max(0, Math.round(item.helpfulCount ?? 0)),
+          Math.max(0, Math.round(item.harmfulCount ?? 0)),
+          typeof item.errSigHi === 'number' ? item.errSigHi : null,
+          typeof item.errSigLo === 'number' ? item.errSigLo : null,
           res.record.id,
         )
       }
@@ -477,6 +524,30 @@ export async function executeImportJson(
           typeof sp.lastCrystallizedAt === 'number' ? sp.lastCrystallizedAt : null,
           typeof sp.createdAt === 'number' ? sp.createdAt : nowTs,
           typeof sp.updatedAt === 'number' ? sp.updatedAt : nowTs,
+        )
+        restoredMeta = true
+      }
+    }
+
+    // 6. Restore anti-relearning tombstones
+    if (Array.isArray(parsed.tombstones) && parsed.tombstones.length > 0) {
+      const insertTomb = ctx.db.prepare(
+        `INSERT OR IGNORE INTO memory_tombstones (
+           id, profile, scope, workspace_id, project_key, fingerprint, title, norm_text, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      for (const tb of parsed.tombstones) {
+        if (!tb || typeof tb.id !== 'string' || typeof tb.fingerprint !== 'string') continue
+        insertTomb.run(
+          tb.id,
+          typeof tb.profile === 'string' ? tb.profile : ctx.config.profile,
+          tb.scope === 'global' ? 'global' : 'workspace',
+          typeof tb.workspaceId === 'string' ? tb.workspaceId : 'global',
+          typeof tb.projectKey === 'string' ? tb.projectKey : null,
+          tb.fingerprint,
+          ctx.privacy.sanitize(String(tb.title ?? ''), 'redact').text,
+          ctx.privacy.sanitize(String(tb.normText ?? ''), 'redact').text,
+          typeof tb.createdAt === 'number' ? tb.createdAt : Date.now(),
         )
         restoredMeta = true
       }

@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
+import {
+  extractToolContext,
+  sanitizeControlAndBidi,
+  syncProjectAgentsFile,
+} from './antibody.js'
 import { Config, computeProjectMemoryKey, computeWorkspaceId, resolveConfig, type PartialConfig } from './config.js'
 import { AsyncDistiller } from './distiller.js'
 import { createEmbeddingProvider, OpenAICompatibleEmbedder } from './embedding.js'
@@ -9,8 +14,8 @@ import { IntelligenceEngine } from './intelligence.js'
 import { PrivacyGuard } from './privacy.js'
 import { synthesizeUserPortrait } from './soul.js'
 import { MemoryStore } from './store.js'
-import { estimateTokens } from './tokenizer.js'
-import { TurnCapture } from './turn-capture.js'
+import { estimateTokens, truncateToTokenBudget } from './tokenizer.js'
+import { contentToText, TurnCapture } from './turn-capture.js'
 import { createMemoryTools } from './tools.js'
 import type {
   ActivityKind,
@@ -366,6 +371,8 @@ export class MemoryCortexService implements MemoryCortexApi {
   private modelSyncInFlight: Promise<AvailableModelInfo[]> | null = null
   private readonly seenWorkspaces = new Map<string, { id: string; touchedAt: number }>()
   private readonly seenProjectKeys = new Map<string, { key: string; touchedAt: number }>()
+  private readonly lastRecalledBySession = new Map<string, string[]>()
+  private readonly reflexSentBySession = new Map<string, Set<string>>()
 
   constructor(config: Config, llmAdapter?: DistillLlmAdapter) {
     this.config = config
@@ -1289,22 +1296,105 @@ export class MemoryCortexService implements MemoryCortexApi {
     return lines.join('\n')
   }
 
+  syncProjectAgentsMd(workspaceId?: string, lang: UiLanguage = 'zh'): { filePath: string; writtenCount: number } {
+    const targetWs = workspaceId && workspaceId !== 'global' ? workspaceId : this.workspaceId
+    const ws = this.store.listWorkspaces().find(w => w.workspaceId === targetWs)
+    if (!ws?.folderPath) {
+      throw new Error('No local workspace folder path available to sync AGENTS.md')
+    }
+    const projectKey = this.resolveProjectMemoryKey(ws.folderPath)
+    const active = this.store.list({
+      workspaceId: targetWs,
+      projectKey,
+      profile: this.profile,
+      status: 'active',
+      scope: 'workspace',
+      limit: 120,
+    })
+    const bullets: string[] = []
+    for (const r of active) {
+      if (r.category === 'pitfall' && (r.confirmed || r.preventedCount > 0 || (r.helpfulCount ?? 0) > 0)) {
+        const line = r.pitfallTrigger && r.pitfallFix
+          ? `${r.title}: ${r.pitfallTrigger} -> ${r.pitfallFix}`
+          : `${r.title}: ${r.summary}`
+        bullets.push(line)
+      } else if (r.confirmed && (r.tier === 'L0' || r.category === 'rule' || r.category === 'decision')) {
+        bullets.push(`${r.title}: ${r.summary}`)
+      }
+    }
+    return syncProjectAgentsFile(ws.folderPath, bullets, lang, this.privacy)
+  }
+
+  recordRecallOutcome(memoryIds: readonly string[], outcome: 'helpful' | 'harmful'): { pausedIds: string[] } {
+    return this.store.recordRecallOutcome(memoryIds, outcome)
+  }
+
+  recordSessionDeadEnd(sessionId: string, workspaceId: string, summary: string): void {
+    this.store.recordSessionDeadEnd(sessionId, workspaceId, summary)
+  }
+
+  markSessionCompacted(sessionId: string): void {
+    this.store.markSessionCompacted(sessionId)
+  }
+
+  findMatchingPitfallReflex(
+    errorText: string,
+    options: { workspaceId: string; projectKey?: string | null; personaId?: string },
+  ): MemoryRecord | null {
+    return this.store.findMatchingPitfallReflex(errorText, options)
+  }
+
+  hasReflexSent(sessionId: string, memoryId: string): boolean {
+    return this.reflexSentBySession.get(sessionId)?.has(memoryId) ?? false
+  }
+
+  markReflexSent(sessionId: string, memoryId: string): void {
+    let set = this.reflexSentBySession.get(sessionId)
+    if (!set) {
+      if (this.reflexSentBySession.size >= 200) {
+        const oldest = this.reflexSentBySession.keys().next().value
+        if (oldest !== undefined) this.reflexSentBySession.delete(oldest)
+      }
+      set = new Set<string>()
+      this.reflexSentBySession.set(sessionId, set)
+    }
+    set.add(memoryId)
+  }
+
+  consumeLastRecalled(sessionId: string): string[] {
+    const ids = this.lastRecalledBySession.get(sessionId) ?? []
+    this.lastRecalledBySession.delete(sessionId)
+    return ids
+  }
+
   async importJson(jsonText: string): Promise<{ imported: number; skipped: number }> {
     return this.store.importJson(jsonText)
   }
 
-  renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null): string {
+  renderPinnedSection(
+    workspaceId?: string,
+    personaId?: string,
+    sessionId?: string,
+    projectKey?: string | null,
+    isSubagent = false,
+  ): string {
     const targetWs = workspaceId ?? this.workspaceId
     const resolvedProjectKey =
       projectKey !== undefined ? projectKey : targetWs === this.workspaceId ? this.projectMemoryKey : null
-    return this.injector.renderPinnedSection(targetWs, personaId, sessionId, resolvedProjectKey)
+    return this.injector.renderPinnedSection(targetWs, personaId, sessionId, resolvedProjectKey, isSubagent)
   }
 
-  renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null): string {
+  renderWorkingContext(
+    workspaceId?: string,
+    personaId?: string,
+    sessionId?: string,
+    projectKey?: string | null,
+    isSubagent = false,
+  ): string {
     const targetWs = workspaceId ?? this.workspaceId
     const resolvedProjectKey =
       projectKey !== undefined ? projectKey : targetWs === this.workspaceId ? this.projectMemoryKey : null
-    return this.injector.renderWorkingContext(targetWs, undefined, personaId, sessionId, resolvedProjectKey)
+    return this.injector.renderWorkingContext(targetWs, undefined, personaId, sessionId, resolvedProjectKey, isSubagent)
   }
 
   async buildRecallReminder(params: {
@@ -1314,6 +1404,7 @@ export class MemoryCortexService implements MemoryCortexApi {
     query: string
     turn?: number
     personaId?: string
+    isSubagent?: boolean
   }): Promise<{ text: string | null; injectedIds: string[]; estimatedTokens: number }> {
     const resolvedProjectKey =
       params.projectKey !== undefined
@@ -1321,10 +1412,18 @@ export class MemoryCortexService implements MemoryCortexApi {
         : params.workspaceId === this.workspaceId
           ? this.projectMemoryKey
           : null
-    return this.injector.buildRecallReminder({
+    const res = await this.injector.buildRecallReminder({
       ...params,
       projectKey: resolvedProjectKey,
     })
+    if (res.injectedIds.length > 0 && params.sessionId && !params.isSubagent) {
+      if (this.lastRecalledBySession.size >= 200) {
+        const oldest = this.lastRecalledBySession.keys().next().value
+        if (oldest !== undefined) this.lastRecalledBySession.delete(oldest)
+      }
+      this.lastRecalledBySession.set(params.sessionId, [...res.injectedIds])
+    }
+    return res
   }
 
   async dispose(): Promise<void> {
@@ -1336,6 +1435,8 @@ export class MemoryCortexService implements MemoryCortexApi {
     await this.drainBackgroundTasks()
     this.intelligence.clearTrajectories()
     this.injector.clearSessionCache()
+    this.lastRecalledBySession.clear()
+    this.reflexSentBySession.clear()
     this.store.close()
   }
 }
@@ -1500,11 +1601,14 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
             try {
               const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd
               const sessionId = asmCtx.session?.id ?? asmCtx.agent?.session?.id
+              const isSubagent =
+                (asmCtx.session?.header as { origin?: string } | undefined)?.origin === 'subagent'
               return service.renderPinnedSection(
                 service.resolveWorkspaceId(cwd),
                 undefined,
                 sessionId,
                 service.resolveProjectMemoryKey(cwd),
+                isSubagent,
               )
             } catch {
               return ''
@@ -1521,11 +1625,14 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
             try {
               const cwd = asmCtx.session?.cwd ?? asmCtx.session?.header?.cwd ?? asmCtx.agent?.session?.cwd
               const sessionId = asmCtx.session?.id ?? asmCtx.agent?.session?.id
+              const isSubagent =
+                (asmCtx.session?.header as { origin?: string } | undefined)?.origin === 'subagent'
               return service.renderWorkingContext(
                 service.resolveWorkspaceId(cwd),
                 undefined,
                 sessionId,
                 service.resolveProjectMemoryKey(cwd),
+                isSubagent,
               )
             } catch {
               return ''
@@ -1772,8 +1879,9 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
       if (queryText.length < 2) return decision
 
       const sessionId = payload.agent?.session?.id ?? payload.agent?.id ?? 'default-session'
+      const isSubagent = payload.agent?.session?.header?.origin === 'subagent'
       const workspaceId = service.resolveWorkspaceId(payload.agent?.session?.cwd)
-      if (sessionId && sessionId !== 'default-session') {
+      if (!isSubagent && sessionId && sessionId !== 'default-session') {
         const snippet = queryText.split(/[\r\n]/)[0]?.trim() ?? queryText
         service.registerSession({
           sessionId,
@@ -1788,6 +1896,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
         projectKey: service.resolveProjectMemoryKey(payload.agent?.session?.cwd),
         query: queryText,
         turn: payload.turn,
+        isSubagent,
       })
       if (!recall.text) return decision
 
@@ -1839,9 +1948,12 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
       }
     },
     onCompaction: (info) => {
-      if (service.disposed || !config.distill.enabled || !service.getMasterEnabled()) return
+      if (service.disposed) return
       try {
+        service.markSessionCompacted(info.sessionId)
+        if (!config.distill.enabled || !service.getMasterEnabled()) return
         if (service.getSessionSettings(info.sessionId)?.memoryPaused) return
+        if (!info.userText && !info.assistantText) return
         const workspaceId = service.resolveWorkspaceId(info.cwd)
         const projectKey = service.resolveProjectMemoryKey(info.cwd)
         service.enqueueDistill({
@@ -1864,6 +1976,76 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
       }
     },
   })
+
+  // 6b. Instant Pitfall Reflex on `tools/post-execute` (appends cure to tool error tail; zero prefix mutation)
+  ctx.on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next()
+    try {
+      if (
+        service.disposed ||
+        !service.getMasterEnabled() ||
+        !exec ||
+        typeof exec.name !== 'string' ||
+        exec.name.toLowerCase().startsWith('memory_') ||
+        !decision ||
+        decision.kind !== 'accept' ||
+        'value' in decision
+      ) {
+        return decision
+      }
+      const sessionId = exec.sessionId ?? exec.agent?.session?.id ?? exec.agent?.id ?? 'default-session'
+      const isSubagent = exec.agent?.session?.header?.origin === 'subagent'
+      if (sessionId && service.getSessionSettings(sessionId)?.memoryPaused) {
+        return decision
+      }
+      if (!result?.isError) return decision
+      const rawErrText = contentToText(result.content).trim()
+      if (rawErrText.length < 6) return decision
+
+      const cwd = exec.cwd ?? exec.agent?.session?.cwd ?? exec.agent?.session?.header?.cwd
+      const workspaceId = service.resolveWorkspaceId(cwd)
+      const projectKey = service.resolveProjectMemoryKey(cwd)
+      const ctxInfo = extractToolContext(exec.name, exec.args, service.privacy)
+
+      if (!isSubagent && !ctxInfo.isTransientNetworkTool) {
+        const prefix = ctxInfo.commandHead ? `${ctxInfo.commandHead}: ` : `${exec.name}: `
+        service.recordSessionDeadEnd(sessionId, workspaceId, `${prefix}${rawErrText.slice(0, 110)}`)
+      }
+
+      const personaId =
+        (sessionId ? service.getSessionSettings(sessionId)?.personaOverride : null) ??
+        service.getActivePersona()
+      const matched = service.findMatchingPitfallReflex(rawErrText, {
+        workspaceId,
+        projectKey,
+        personaId,
+      })
+      if (!matched || service.hasReflexSent(sessionId, matched.id)) {
+        return decision
+      }
+      service.markReflexSent(sessionId, matched.id)
+      service.store.incrementPreventedCount([matched.id])
+
+      const cureBody = matched.pitfallFix
+        ? `${matched.title} -> ${matched.pitfallFix}`
+        : `${matched.title}: ${matched.summary}`
+      const safeCue = truncateToTokenBudget(
+        sanitizeControlAndBidi(service.privacy.sanitize(cureBody, 'redact').text),
+        110,
+      )
+      if (!safeCue) return decision
+      const existingContent = Array.isArray(decision.content) ? decision.content : []
+      return {
+        ...decision,
+        content: [
+          ...existingContent,
+          { type: 'text', text: `\n[避坑提醒] ${safeCue}` },
+        ],
+      }
+    } catch {
+      return decision
+    }
+  })
   ctx.on('session/event', (session, event) => {
     if (service.disposed) return
     capture.onSessionEvent(session, event)
@@ -1880,6 +2062,15 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
       const assistantText = payload.assistantText ?? captured?.assistantText ?? ''
       if (!userText && !assistantText) return
       const cwd = payload.agent?.session?.cwd
+      if (sessionId) {
+        const recalledIds = service.consumeLastRecalled(sessionId)
+        if (recalledIds.length > 0) {
+          const isUserCorrection = /(?:不对|不是这个意思|别这么改|改错了|不要这样|帮倒忙|wrong|not what i meant|don't do that)/i.test(
+            userText,
+          )
+          service.recordRecallOutcome(recalledIds, isUserCorrection ? 'harmful' : 'helpful')
+        }
+      }
       service.enqueueDistill({
         sessionId,
         workspaceId: service.resolveWorkspaceId(cwd),

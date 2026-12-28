@@ -674,6 +674,7 @@ ${WEBUI_STYLES}
         <button type="button" class="btn btn-primary" id="exportJsonBtn">${t['exportJsonBtn']}</button>
         <button type="button" class="btn" id="exportFullJsonBtn">${t['exportFullJsonBtn']}</button>
         <button type="button" class="btn" id="exportMdBtn">${t['exportMdBtn']}</button>
+        <button type="button" class="btn" id="syncAgentsBtn">${t['syncAgentsBtn']}</button>
         <button type="button" class="btn" id="importJsonBtn">${t['importJsonBtn']}</button>
         <input id="importFileInput" type="file" accept=".json,application/json" style="display:none;" />
       </div>

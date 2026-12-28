@@ -1,3 +1,5 @@
+import { sanitizeControlAndBidi } from './antibody.js';
+import { truncateToTokenBudget } from './tokenizer.js';
 export const SOUL_SEEDS = [
     {
         id: 'partner',
@@ -317,7 +319,7 @@ export function renderStaticSoulBlock(profile, lang, privacy) {
     if (!profile.enabled)
         return '';
     const seed = SOUL_SEED_MAP.get(profile.seedType) ?? SOUL_SEEDS[0];
-    const safe = (t) => privacy.sanitize(t, 'redact').text.replace(/\s+/g, ' ').trim();
+    const safe = (t) => sanitizeControlAndBidi(privacy.sanitize(t, 'redact').text);
     const lines = [];
     if (lang === 'en') {
         lines.push('## Voice & Rapport (Active Persona)');
@@ -357,6 +359,6 @@ export function renderStaticSoulBlock(profile, lang, privacy) {
             lines.push(`- 对你的默契了解：${safe(profile.userPortrait)}`);
         }
     }
-    return lines.join('\n');
+    return truncateToTokenBudget(lines.join('\n'), 280);
 }
 //# sourceMappingURL=soul.js.map

@@ -41,6 +41,10 @@ export interface RawMemoryRow {
     trashed_at: number | null;
     expires_at?: number | null;
     followup_done?: number | null;
+    err_sig_hi?: number | null;
+    err_sig_lo?: number | null;
+    helpful_count?: number | null;
+    harmful_count?: number | null;
 }
 export interface RawRevisionRow {
     id: number;

@@ -1,9 +1,8 @@
 import Schema from '@deepseek-ai/schemastery'
 import { createHash } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { dirname, join, resolve } from 'node:path'
 
 export interface BudgetConfig {
   /** Maximum tokens for L0 pinned hard rules in system prompt (KV-cache stable). */
@@ -252,24 +251,68 @@ export function computeWorkspaceId(cwd?: string): string {
   return `ws_${digest}`
 }
 
-/** Stable repository key shared by linked Git worktrees; falls back to the canonical directory. */
+function parseOriginUrlFromGitConfig(configPath: string): string {
+  try {
+    if (!existsSync(configPath)) return ''
+    const raw = readFileSync(configPath, 'utf8')
+    let inOrigin = false
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (!line || line.startsWith('#') || line.startsWith(';')) continue
+      if (line.startsWith('[')) {
+        inOrigin = /^\[\s*remote\s+"origin"\s*\]$/i.test(line)
+        continue
+      }
+      if (inOrigin) {
+        const match = line.match(/^url\s*=\s*(.+)$/i)
+        if (match && match[1]) {
+          return match[1].trim().replace(/^["']|["']$/g, '')
+        }
+      }
+    }
+  } catch {
+    // ignore unreadable git config
+  }
+  return ''
+}
+
+function locateSharedGitDir(startDir: string): string | null {
+  let cursor = resolve(startDir)
+  for (let depth = 0; depth < 32; depth += 1) {
+    const dotGit = join(cursor, '.git')
+    try {
+      if (existsSync(dotGit)) {
+        const st = statSync(dotGit)
+        if (st.isDirectory()) {
+          return dotGit
+        }
+        if (st.isFile()) {
+          const text = readFileSync(dotGit, 'utf8')
+          const m = text.match(/^\s*gitdir:\s*(.+)$/im)
+          if (m && m[1]) {
+            const worktreeGitDir = resolve(cursor, m[1].trim())
+            const commonDirFile = join(worktreeGitDir, 'commondir')
+            if (existsSync(commonDirFile)) {
+              const relCommon = readFileSync(commonDirFile, 'utf8').trim()
+              if (relCommon) return resolve(worktreeGitDir, relCommon)
+            }
+            return worktreeGitDir
+          }
+        }
+      }
+    } catch {
+      // ignore permission/stat errors and continue upward
+    }
+    const parent = dirname(cursor)
+    if (parent === cursor) break
+    cursor = parent
+  }
+  return null
+}
+
+/** Stable repository key shared by linked Git worktrees; pure node:fs with zero subprocesses. */
 export function computeProjectMemoryKey(cwd?: string): string {
   const target = cwd && cwd.trim() ? resolve(cwd.trim()) : process.cwd()
-  const git = (args: string[]): string => {
-    try {
-      return execFileSync('git', args, { cwd: target, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1200 }).trim()
-    } catch {
-      return ''
-    }
-  }
-  const remote = git(['config', '--get', 'remote.origin.url'])
-  const normalizedRemote = remote
-    .replace(/^git@([^:]+):/, 'https://$1/')
-    .replace(/^ssh:\/\//, 'https://')
-    .replace(/\.git$/i, '')
-    .replace(/\/+$/, '')
-    .toLowerCase()
-  const commonDir = git(['rev-parse', '--git-common-dir'])
   const canonicalize = (p: string): string => {
     const abs = resolve(p)
     try {
@@ -283,7 +326,17 @@ export function computeProjectMemoryKey(cwd?: string): string {
     }
     return abs.replace(/\\/g, '/').toLowerCase()
   }
-  const identity = normalizedRemote || (commonDir ? canonicalize(resolve(target, commonDir)) : canonicalize(target))
+
+  const commonGitDir = locateSharedGitDir(target)
+  const remote = commonGitDir ? parseOriginUrlFromGitConfig(join(commonGitDir, 'config')) : ''
+  const normalizedRemote = remote
+    .replace(/^git@([^:]+):/, 'https://$1/')
+    .replace(/^ssh:\/\//, 'https://')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase()
+
+  const identity = normalizedRemote || (commonGitDir ? canonicalize(commonGitDir) : canonicalize(target))
   return `project_${createHash('sha256').update(identity).digest('hex').slice(0, 16)}`
 }
 

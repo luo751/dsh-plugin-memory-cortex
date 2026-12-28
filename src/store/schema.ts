@@ -52,6 +52,10 @@ export interface RawMemoryRow {
   trashed_at: number | null
   expires_at?: number | null
   followup_done?: number | null
+  err_sig_hi?: number | null
+  err_sig_lo?: number | null
+  helpful_count?: number | null
+  harmful_count?: number | null
 }
 
 export interface RawRevisionRow {
@@ -118,6 +122,10 @@ export function rowToRecord(row: RawMemoryRow): MemoryRecord {
     trashedAt: row.trashed_at,
     expiresAt: row.expires_at != null ? Number(row.expires_at) : null,
     followupDone: Boolean(row.followup_done),
+    errSigHi: row.err_sig_hi != null ? Number(row.err_sig_hi) : null,
+    errSigLo: row.err_sig_lo != null ? Number(row.err_sig_lo) : null,
+    helpfulCount: Number(row.helpful_count ?? 0),
+    harmfulCount: Number(row.harmful_count ?? 0),
   }
 }
 
@@ -372,6 +380,33 @@ export function initStoreSchema(db: DatabaseSync, dbPath: string): void {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS memory_tombstones (
+      id TEXT PRIMARY KEY,
+      profile TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      project_key TEXT,
+      fingerprint TEXT NOT NULL,
+      title TEXT NOT NULL,
+      norm_text TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_tombstones_scope
+      ON memory_tombstones (profile, scope, workspace_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS session_dead_ends (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      compacted INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_dead_ends_session
+      ON session_dead_ends (session_id, updated_at DESC);
+
     CREATE VIRTUAL TABLE IF NOT EXISTS fts_unicode USING fts5(
       memory_id UNINDEXED,
       title,
@@ -452,6 +487,35 @@ export function migrateStoreSchema(db: DatabaseSync): void {
   }
   if (!colSet.has('project_key')) db.exec('ALTER TABLE memories ADD COLUMN project_key TEXT;')
   if (!colSet.has('followup_done')) db.exec('ALTER TABLE memories ADD COLUMN followup_done INTEGER NOT NULL DEFAULT 0;')
+  if (!colSet.has('err_sig_hi')) db.exec('ALTER TABLE memories ADD COLUMN err_sig_hi INTEGER;')
+  if (!colSet.has('err_sig_lo')) db.exec('ALTER TABLE memories ADD COLUMN err_sig_lo INTEGER;')
+  if (!colSet.has('helpful_count')) db.exec('ALTER TABLE memories ADD COLUMN helpful_count INTEGER NOT NULL DEFAULT 0;')
+  if (!colSet.has('harmful_count')) db.exec('ALTER TABLE memories ADD COLUMN harmful_count INTEGER NOT NULL DEFAULT 0;')
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS memory_tombstones (
+      id TEXT PRIMARY KEY,
+      profile TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      project_key TEXT,
+      fingerprint TEXT NOT NULL,
+      title TEXT NOT NULL,
+      norm_text TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tombstones_scope
+      ON memory_tombstones (profile, scope, workspace_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS session_dead_ends (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      compacted INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_dead_ends_session
+      ON session_dead_ends (session_id, updated_at DESC);
+  `)
   db.exec(`
     CREATE TABLE IF NOT EXISTS soul_profiles (
       persona_id TEXT PRIMARY KEY,
@@ -474,6 +538,33 @@ export function migrateStoreSchema(db: DatabaseSync): void {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS memory_tombstones (
+      id TEXT PRIMARY KEY,
+      profile TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      project_key TEXT,
+      fingerprint TEXT NOT NULL,
+      title TEXT NOT NULL,
+      norm_text TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_tombstones_scope
+      ON memory_tombstones (profile, scope, workspace_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS session_dead_ends (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      compacted INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_dead_ends_session
+      ON session_dead_ends (session_id, updated_at DESC);
   `)
   const pendingCols = db.prepare('PRAGMA table_info(pending_reviews)').all() as Array<{ name: string }>
   const pendingSet = new Set(pendingCols.map(c => c.name))

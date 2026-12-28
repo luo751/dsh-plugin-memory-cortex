@@ -159,6 +159,10 @@ export interface MemoryRecord {
     readonly trashedAt: number | null;
     readonly expiresAt: number | null;
     readonly followupDone?: boolean;
+    readonly errSigHi?: number | null;
+    readonly errSigLo?: number | null;
+    readonly helpfulCount?: number;
+    readonly harmfulCount?: number;
 }
 /** Audit trail entry for memory mutations. */
 export interface MemoryRevision {
@@ -443,8 +447,46 @@ export interface DshToolRunContext {
         readonly session?: {
             readonly id?: string;
             readonly cwd?: string;
+            readonly header?: {
+                readonly origin?: string;
+                readonly cwd?: string;
+            };
         };
     };
+}
+export interface DshPostExecuteContext {
+    readonly name: string;
+    readonly args?: unknown;
+    readonly cwd?: string;
+    readonly sessionId?: string;
+    readonly agent?: {
+        readonly id?: string;
+        readonly session?: {
+            readonly id?: string;
+            readonly cwd?: string;
+            readonly header?: {
+                readonly origin?: string;
+                readonly cwd?: string;
+            };
+        };
+    };
+}
+export interface DshPostExecuteResult {
+    readonly isError?: boolean;
+    readonly content?: Array<{
+        readonly type: string;
+        readonly text?: string;
+    }> | string;
+    readonly value?: unknown;
+}
+export interface DshPostExecuteDecision {
+    readonly kind: string;
+    readonly content?: Array<{
+        readonly type: string;
+        readonly text?: string;
+    }>;
+    readonly value?: unknown;
+    readonly [key: string]: unknown;
 }
 export interface DshToolDefinition<TArgs = Record<string, unknown>, TOut = unknown> {
     readonly name: string;
@@ -546,6 +588,10 @@ export interface DshPreStepPayload {
         readonly session?: {
             readonly id?: string;
             readonly cwd?: string;
+            readonly header?: {
+                readonly origin?: string;
+                readonly cwd?: string;
+            };
         };
         readonly model?: {
             current?(): {
@@ -569,6 +615,10 @@ export interface DshTurnStoppingPayload {
         readonly session?: {
             readonly id?: string;
             readonly cwd?: string;
+            readonly header?: {
+                readonly origin?: string;
+                readonly cwd?: string;
+            };
             readonly events?: readonly unknown[];
         };
         readonly model?: {
@@ -929,6 +979,15 @@ export interface MemoryCortexApi {
     stats(): StoreStats;
     exportJson(workspaceId?: string): string;
     exportMarkdown(workspaceId?: string, lang?: UiLanguage): string;
+    syncProjectAgentsMd(workspaceId?: string, lang?: UiLanguage): {
+        filePath: string;
+        writtenCount: number;
+    };
+    recordRecallOutcome(memoryIds: readonly string[], outcome: 'helpful' | 'harmful'): {
+        pausedIds: string[];
+    };
+    recordSessionDeadEnd(sessionId: string, workspaceId: string, summary: string): void;
+    markSessionCompacted(sessionId: string): void;
     importJson(jsonText: string): Promise<{
         imported: number;
         skipped: number;
@@ -969,6 +1028,7 @@ declare module '@deepseek-ai/cordis' {
     }
     interface Events {
         'agent/pre-step'(payload: DshPreStepPayload, next: () => Promise<DshPreStepDecision>): Promise<DshPreStepDecision>;
+        'tools/post-execute'(exec: DshPostExecuteContext, result: DshPostExecuteResult, next: () => Promise<DshPostExecuteDecision>): Promise<DshPostExecuteDecision>;
         'agent/turn-stopping'(payload: DshTurnStoppingPayload): Promise<void> | void;
         'session/event'(session: unknown, event: unknown): void;
         'memory-cortex/turn-complete'(payload: DistillTurnPayload): void;

@@ -963,6 +963,33 @@ export class MemoryWebUiServer {
         return
       }
 
+      if (method === 'POST' && pathname === '/api/export-agents') {
+        const body = await readJsonBody(req)
+        const folderKey = this.resolveFolderKey(typeof body['folder'] === 'string' ? body['folder'] : undefined)
+        if (!folderKey || folderKey === 'global') {
+          sendJson(res, 400, {
+            message:
+              lang === 'en'
+                ? 'Select a specific workspace first before syncing AGENTS.md.'
+                : '请先选择一个具体工作区，再同步到项目 AGENTS.md。',
+          })
+          return
+        }
+        try {
+          const result = this.service.syncProjectAgentsMd(folderKey, lang)
+          sendJson(res, 200, {
+            ...result,
+            message:
+              lang === 'en'
+                ? `Synced ${result.writtenCount} rule(s) to AGENTS.md.`
+                : `已同步 ${result.writtenCount} 条核心规则到项目 AGENTS.md。`,
+          })
+        } catch (err) {
+          sendJson(res, 400, { message: err instanceof Error ? err.message : String(err) })
+        }
+        return
+      }
+
       if (method === 'POST' && pathname === '/api/settings/soul-tab') {
         const body = await readJsonBody(req)
         const enabled = Boolean(body['enabled'])

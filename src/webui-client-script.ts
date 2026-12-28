@@ -135,6 +135,7 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
         'soulCrystallizeBtn','soulTraitAddBtn','soulPortraitTitle','soulPortraitDesc',
         'soulPortraitRegenBtn','soulPortraitSaveBtn','soulPortraitLockedBadge',
         'soulHighlightsTitle','soulHighlightsDesc','soulHighlightAddBtn','soulDisabledNote',
+        'syncAgentsBtn',
         'tabPermanent','tabProject','tabExperience','tabPitfalls','tabTrash',
         'fieldGroupLabel','choicePermanent','choicePermanentSub','choiceProject','choiceProjectSub',
         'choiceExperience','choiceExperienceSub','choicePitfall','choicePitfallSub',
@@ -1282,7 +1283,29 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
       state.lang = state.lang === 'zh' ? 'en' : 'zh';
       tabCache.clear();
       try { localStorage.setItem('cortex_ui_lang', state.lang); } catch {}
-      applyStaticTranslations();
+      if ($('syncAgentsBtn')) {
+      $('syncAgentsBtn').addEventListener('click', async () => {
+        if (!state.activeFolder || state.activeFolder === 'global') {
+          showToast(tr('toastAgentsNoWorkspace'));
+          return;
+        }
+        const btn = $('syncAgentsBtn');
+        btn.disabled = true;
+        try {
+          const data = await api('/api/export-agents', {
+            method: 'POST',
+            body: JSON.stringify({ folder: state.activeFolder })
+          });
+          showToast(data.message || tr('toastAgentsSynced'));
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+
+    applyStaticTranslations();
       await api('/api/settings', { method: 'POST', body: JSON.stringify({ uiLanguage: state.lang }) }).catch(() => {});
       await refreshAll();
     });
@@ -2152,6 +2175,28 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
           showToast(tr('soulToastHighlightAdded'));
           await loadSoulView();
         } catch (err) { showToast(err.message); }
+      });
+    }
+
+    if ($('syncAgentsBtn')) {
+      $('syncAgentsBtn').addEventListener('click', async () => {
+        if (!state.activeFolder || state.activeFolder === 'global') {
+          showToast(tr('toastAgentsNoWorkspace'));
+          return;
+        }
+        const btn = $('syncAgentsBtn');
+        btn.disabled = true;
+        try {
+          const data = await api('/api/export-agents', {
+            method: 'POST',
+            body: JSON.stringify({ folder: state.activeFolder })
+          });
+          showToast(data.message || tr('toastAgentsSynced'));
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          btn.disabled = false;
+        }
       });
     }
 

@@ -46,6 +46,8 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     private modelSyncInFlight;
     private readonly seenWorkspaces;
     private readonly seenProjectKeys;
+    private readonly lastRecalledBySession;
+    private readonly reflexSentBySession;
     constructor(config: Config, llmAdapter?: DistillLlmAdapter);
     get disposed(): boolean;
     get webUiUrl(): string | null;
@@ -271,12 +273,29 @@ export declare class MemoryCortexService implements MemoryCortexApi {
     stats(): StoreStats;
     exportJson(workspaceId?: string): string;
     exportMarkdown(workspaceId?: string, lang?: UiLanguage): string;
+    syncProjectAgentsMd(workspaceId?: string, lang?: UiLanguage): {
+        filePath: string;
+        writtenCount: number;
+    };
+    recordRecallOutcome(memoryIds: readonly string[], outcome: 'helpful' | 'harmful'): {
+        pausedIds: string[];
+    };
+    recordSessionDeadEnd(sessionId: string, workspaceId: string, summary: string): void;
+    markSessionCompacted(sessionId: string): void;
+    findMatchingPitfallReflex(errorText: string, options: {
+        workspaceId: string;
+        projectKey?: string | null;
+        personaId?: string;
+    }): MemoryRecord | null;
+    hasReflexSent(sessionId: string, memoryId: string): boolean;
+    markReflexSent(sessionId: string, memoryId: string): void;
+    consumeLastRecalled(sessionId: string): string[];
     importJson(jsonText: string): Promise<{
         imported: number;
         skipped: number;
     }>;
-    renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null): string;
-    renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null): string;
+    renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null, isSubagent?: boolean): string;
+    renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null, isSubagent?: boolean): string;
     buildRecallReminder(params: {
         sessionId: string;
         workspaceId: string;
@@ -284,6 +303,7 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         query: string;
         turn?: number;
         personaId?: string;
+        isSubagent?: boolean;
     }): Promise<{
         text: string | null;
         injectedIds: string[];

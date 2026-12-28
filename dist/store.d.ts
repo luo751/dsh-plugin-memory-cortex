@@ -110,6 +110,49 @@ export declare class MemoryStore {
     findFollowUpCandidate(workspaceId: string, personaId: string, now?: number, projectKey?: string | null): MemoryRecord | null;
     /** Mark a memory's post-expiry follow-up cue as delivered (does NOT bump mutationVersion). */
     markFollowUpDone(id: string): void;
+    /** Check whether an auto-distilled memory matches an existing anti-relearning tombstone. */
+    isTombstoned(input: {
+        profile: string;
+        scope: MemoryScope;
+        workspaceId: string;
+        projectKey?: string | null;
+        title: string;
+        content: string;
+    }): boolean;
+    /** Clear matching tombstones when user manually saves, confirms, or restores a memory. */
+    clearMatchingTombstones(input: {
+        profile: string;
+        scope: MemoryScope;
+        workspaceId: string;
+        projectKey?: string | null;
+        title: string;
+        content: string;
+    }): number;
+    /** Match an active pitfall antibody by 64-bit SimHash Hamming distance <= 4 or high-confidence trigger overlap. */
+    findMatchingPitfallReflex(errorText: string, options: {
+        workspaceId: string;
+        projectKey?: string | null;
+        personaId?: string;
+    }): MemoryRecord | null;
+    /**
+     * Outcome-based utility self-healing:
+     * - `helpful`: increments helpful_count and gently reinforces confidence (no mutationVersion bump).
+     * - `harmful`: ONLY touches unconfirmed (`confirmed = 0`) non-L0 memories; auto-pauses when
+     *   `harmful_count >= 3` and `confidence < 0.35`. Strictly immune: `confirmed = 1` and `tier = 'L0'`.
+     */
+    recordRecallOutcome(memoryIds: readonly string[], outcome: 'helpful' | 'harmful', now?: number): {
+        pausedIds: string[];
+    };
+    /** Record a failed/abandoned approach for a session (max 4 LRU items, sanitized, no mutationVersion bump). */
+    recordSessionDeadEnd(sessionId: string, workspaceId: string, summary: string, now?: number): void;
+    /** Mark a session as compacted so its recorded dead-ends surface in future working context. */
+    markSessionCompacted(sessionId: string): void;
+    /** List dead-ends for a session that has undergone context compaction. */
+    listCompactedDeadEnds(sessionId: string, limit?: number): Array<{
+        id: string;
+        summary: string;
+        updatedAt: number;
+    }>;
     logActivity(entry: {
         kind: ActivityKind;
         title: string;

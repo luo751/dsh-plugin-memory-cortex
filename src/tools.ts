@@ -21,6 +21,10 @@ function resolveExecSessionId(exec?: DshToolRunContext): string | null {
   return exec?.sessionId ?? exec?.agent?.session?.id ?? exec?.agent?.id ?? null
 }
 
+function isSubagentExec(exec?: DshToolRunContext): boolean {
+  return exec?.agent?.session?.header?.origin === 'subagent'
+}
+
 function canAccessMemory(
   api: MemoryCortexApi,
   id: string,
@@ -145,6 +149,17 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
     async execute(args, exec) {
       if (!args || typeof args.title !== 'string' || typeof args.content !== 'string') {
         throw new Error('memory_save requires string title and content')
+      }
+      if (isSubagentExec(exec)) {
+        return {
+          outcome: 'skipped_subagent_readonly',
+          id: '',
+          tier: args.tier ?? 'L2',
+          scope: args.scope ?? 'workspace',
+          revision: 0,
+          supersededId: null,
+          redactions: 0,
+        }
       }
       const sessionId = resolveExecSessionId(exec)
       const activeConfig =
@@ -418,6 +433,9 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
         throw new Error('memory_correct requires targetId and reason')
       }
       const action = args.action ?? 'supersede'
+      if (isSubagentExec(exec)) {
+        return { action, activeId: null, previousId: args.targetId, revision: null }
+      }
       const sessionId = resolveExecSessionId(exec)
       const workspaceId = resolveExecWorkspace(api, exec)
       const projectKey = resolveExecProjectKey(api, exec)
@@ -536,6 +554,9 @@ export function createMemoryTools(api: MemoryCortexApi): DshToolDefinition<any, 
         throw new Error('memory_forget requires string id')
       }
       const action = args.action ?? 'trash'
+      if (isSubagentExec(exec)) {
+        return { action, id: args.id, success: false }
+      }
       const sessionId = resolveExecSessionId(exec)
       const workspaceId = resolveExecWorkspace(api, exec)
       const projectKey = resolveExecProjectKey(api, exec)

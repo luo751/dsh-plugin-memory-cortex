@@ -369,6 +369,9 @@ export const WEBUI_I18N = {
         soulToastTraitRemoved: '已移除性格印记',
         soulToastHighlightAdded: '已记下这件小事',
         soulDisabledHint: '当前配置未开启灵魂功能。开启后可设置性格底色、查看关系成长并沉淀专属默契。',
+        syncAgentsBtn: '同步核心规则至项目 AGENTS.md',
+        toastAgentsSynced: '已同步核心规则到项目 AGENTS.md',
+        toastAgentsNoWorkspace: '请先在顶部下拉框选择一个具体工作区',
     },
     en: {
         pageTitle: 'Memory',
@@ -735,6 +738,9 @@ export const WEBUI_I18N = {
         soulToastTraitRemoved: 'Trait removed',
         soulToastHighlightAdded: 'Saved to shared moments',
         soulDisabledHint: 'Evolving soul is off for this config. Turn it on to pick a starting tone and grow shared habits.',
+        syncAgentsBtn: 'Sync core rules to project AGENTS.md',
+        toastAgentsSynced: 'Synced core rules to project AGENTS.md',
+        toastAgentsNoWorkspace: 'Select a specific workspace first',
     },
 };
 //# sourceMappingURL=webui-i18n.js.map

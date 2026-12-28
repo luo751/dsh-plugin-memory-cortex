@@ -1,3 +1,4 @@
+import { sanitizeControlAndBidi } from './antibody.js'
 import type { Config } from './config.js'
 import type { IntelligenceEngine } from './intelligence.js'
 import { computeEffectiveConfidence } from './metabolism.js'
@@ -158,8 +159,8 @@ export class PromptInjector {
   }
 
   private safeLine(text: string): string {
-    // Always enforce egress redaction before any text reaches an LLM prompt
-    return this.privacy.sanitize(text, 'redact').text
+    // Always enforce egress redaction + single-line control/Bidi sanitization before prompt injection
+    return sanitizeControlAndBidi(this.privacy.sanitize(text, 'redact').text)
   }
 
   /**
@@ -167,20 +168,27 @@ export class PromptInjector {
    * Filters by active Focus Mode (`persona_id IN ('all', activePersona)`) while preserving
    * deterministic lexicographic-tie ordering so each Focus Mode stays byte-identical for KV-Cache stability.
    */
-  renderPinnedSection(workspaceId: string, personaId?: string, sessionId?: string, projectKey?: string | null): string {
+  renderPinnedSection(
+    workspaceId: string,
+    personaId?: string,
+    sessionId?: string,
+    projectKey?: string | null,
+    isSubagent = false,
+  ): string {
     if (this.store.isClosed) return ''
     if (!this.store.getMasterEnabled()) return ''
     const sess = sessionId ? this.store.getSession(sessionId) : null
     if (sess?.memoryPaused) return ''
     const effectivePersona = personaId ?? sess?.personaOverride ?? this.store.getActivePersona()
-    const cacheKey = `${this.store.mutationVersion}:${workspaceId}:${projectKey ?? ''}:${effectivePersona}:${sessionId ?? ''}`
+    const cacheKey = `${this.store.mutationVersion}:${workspaceId}:${projectKey ?? ''}:${effectivePersona}:${sessionId ?? ''}:${isSubagent ? 'sub' : 'main'}`
     const cached = this.pinnedCache.get(cacheKey)
     if (cached !== undefined) return cached
 
     const soul = this.store.getSoulProfile(effectivePersona)
-    const soulBlock = soul.enabled
-      ? renderStaticSoulBlock(soul, this.store.getUiLanguage(), this.privacy)
-      : ''
+    const soulBlock =
+      !isSubagent && soul.enabled
+        ? renderStaticSoulBlock(soul, this.store.getUiLanguage(), this.privacy)
+        : ''
 
     const records = this.store.list({
       workspaceId,
@@ -240,6 +248,7 @@ export class PromptInjector {
     personaId?: string,
     sessionId?: string,
     projectKey?: string | null,
+    isSubagent = false,
   ): string {
     if (this.store.isClosed) return ''
     if (!this.store.getMasterEnabled()) return ''
@@ -329,10 +338,33 @@ export class PromptInjector {
       }
     }
 
+    // Compacted Dead-Ends Working Frame (<= 140 tokens, only after compaction/* in this session)
+    if (sessionId) {
+      const deadEnds = this.store.listCompactedDeadEnds(sessionId, 4)
+      if (deadEnds.length > 0) {
+        const remForDeadEnds = Math.max(80, this.config.budgets.workingTokens - estimateTokens(workingText))
+        const deCandidates: BudgetedCandidate<typeof deadEnds[number]>[] = deadEnds.map((de, idx) => ({
+          item: de,
+          score: deadEnds.length - idx,
+          line: `- ${this.safeLine(de.summary)}`,
+        }))
+        const packedDeadEnds = packWithinBudget(
+          deCandidates,
+          Math.min(140, remForDeadEnds),
+          this.store.getUiLanguage() === 'en'
+            ? '## Dead-Ends Already Ruled Out in This Session (Do Not Repeat)'
+            : '## 本会话已排除的尝试（请勿重复踩坑）',
+        )
+        if (packedDeadEnds.text) {
+          workingText = workingText ? `${workingText}\n\n${packedDeadEnds.text}` : packedDeadEnds.text
+        }
+      }
+    }
+
     // Recent Sessions Digest (<= 120 tokens, strictly inside existing workingTokens budget).
-    // Excludes current session, paused sessions, and archived sessions.
+    // Excludes subagent sessions, current session, paused sessions, and archived sessions.
     const remForSessions = this.config.budgets.workingTokens - estimateTokens(workingText)
-    if (this.store.getReferenceChatHistory() && remForSessions >= 36) {
+    if (!isSubagent && this.store.getReferenceChatHistory() && remForSessions >= 36) {
       const recentSessions = this.store.listRecentSessionSummaries({
         workspaceId,
         excludeSessionId: sessionId ?? null,
@@ -384,6 +416,7 @@ export class PromptInjector {
     turn?: number
     now?: number
     personaId?: string
+    isSubagent?: boolean
   }): Promise<{ text: string | null; injectedIds: string[]; estimatedTokens: number }> {
     if (this.store.isClosed || !this.store.getMasterEnabled()) {
       return { text: null, injectedIds: [], estimatedTokens: 0 }
@@ -402,9 +435,10 @@ export class PromptInjector {
     }
     const seenMap = this.sessionSeen.get(params.sessionId) ?? new Map<string, SessionDedupEntry>()
     const effectivePersona = params.personaId ?? sess?.personaOverride ?? this.store.getActivePersona()
+    const isSubagent = Boolean(params.isSubagent)
     const soul = this.store.getSoulProfile(effectivePersona)
-    const turnMood = soul.enabled ? detectTurnMood(query) : 'neutral'
-    const isUrgent = soul.enabled && turnMood === 'urgent'
+    const turnMood = !isSubagent && soul.enabled ? detectTurnMood(query) : 'neutral'
+    const isUrgent = (!isSubagent && soul.enabled && turnMood === 'urgent') || isSubagent
 
     const hits = await this.store.search({
       query,
@@ -565,7 +599,7 @@ export class PromptInjector {
 
     // One-time post-expiry follow-up cue (Soul enabled, non-urgent mode, turns 1-2)
     let followUpCandidateId: string | null = null
-    if (soul.enabled && !isUrgent && turn <= 2) {
+    if (!isSubagent && soul.enabled && !isUrgent && turn <= 2) {
       const followUp = this.store.findFollowUpCandidate(
         params.workspaceId,
         effectivePersona,
@@ -635,7 +669,7 @@ export class PromptInjector {
     if (followUpCandidateId && injectedIds.includes(followUpCandidateId)) {
       this.store.markFollowUpDone(followUpCandidateId)
     }
-    if (soul.enabled && injectedIds.length > 0) {
+    if (!isSubagent && soul.enabled && injectedIds.length > 0) {
       this.store.recordSoulInteraction(effectivePersona, { memoryHits: injectedIds.length }, now)
     }
 
