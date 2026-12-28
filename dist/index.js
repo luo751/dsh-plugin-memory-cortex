@@ -1537,6 +1537,13 @@ export async function apply(ctx, rawConfig) {
                     title: snippet.length > 26 ? `${snippet.slice(0, 24)}…` : snippet,
                     isExplicitTitle: false,
                 });
+                if (service.getMasterEnabled() && !service.getSessionSettings(sessionId)?.memoryPaused) {
+                    const prevRecalledIds = service.consumeLastRecalled(sessionId);
+                    if (prevRecalledIds.length > 0) {
+                        const isUserCorrection = /(?:不对|不是这个意思|别这么改|改错了|不要这样|帮倒忙|说错了|记错了|wrong|not what i meant|don't do that|that's incorrect)/i.test(queryText);
+                        service.recordRecallOutcome(prevRecalledIds, isUserCorrection ? 'harmful' : 'helpful');
+                    }
+                }
             }
             const recall = await service.buildRecallReminder({
                 sessionId,
@@ -1714,13 +1721,6 @@ export async function apply(ctx, rawConfig) {
             if (!userText && !assistantText)
                 return;
             const cwd = payload.agent?.session?.cwd;
-            if (sessionId) {
-                const recalledIds = service.consumeLastRecalled(sessionId);
-                if (recalledIds.length > 0) {
-                    const isUserCorrection = /(?:不对|不是这个意思|别这么改|改错了|不要这样|帮倒忙|wrong|not what i meant|don't do that)/i.test(userText);
-                    service.recordRecallOutcome(recalledIds, isUserCorrection ? 'harmful' : 'helpful');
-                }
-            }
             service.enqueueDistill({
                 sessionId,
                 workspaceId: service.resolveWorkspaceId(cwd),

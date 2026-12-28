@@ -556,13 +556,23 @@ export class AsyncDistiller {
                 }
             }
         }
+        const maybeCrystallizeSoul = () => {
+            if (!soulBefore.enabled || this.disposed || this.store.isClosed)
+                return;
+            const updatedSoul = this.store.getSoulProfile(soulConfigId);
+            if (updatedSoul.pendingTurns >= 12) {
+                this.store.crystallizeSoul(soulConfigId);
+            }
+        };
         const coreIdentityCandidates = this.extractCoreIdentityCandidates(userText);
         if (userText.length < this.config.minTurnChars &&
             assistantText.length < this.config.minTurnChars &&
             coreIdentityCandidates.length === 0) {
+            maybeCrystallizeSoul();
             return { skipped: persisted.length === 0, reason: persisted.length === 0 ? 'below-min-length' : undefined, persisted };
         }
         if (TRIVIAL_UTTERANCE_RE.test(userText) && assistantText.length < 80) {
+            maybeCrystallizeSoul();
             return { skipped: persisted.length === 0, reason: persisted.length === 0 ? 'trivial-utterance' : undefined, persisted };
         }
         const heuristicCandidates = this.extractHeuristicCandidates(userText);
@@ -593,6 +603,7 @@ export class AsyncDistiller {
             }
         }
         if (candidates.length === 0) {
+            maybeCrystallizeSoul();
             return { skipped: persisted.length === 0, reason: persisted.length === 0 ? 'no-high-signal-facts' : undefined, persisted };
         }
         const workspacePath = this.store
@@ -661,12 +672,7 @@ export class AsyncDistiller {
                 // Privacy rejection or store shutdown on one candidate does not crash other candidates
             }
         }
-        if (soulBefore.enabled) {
-            const updatedSoul = this.store.getSoulProfile(soulConfigId);
-            if (updatedSoul.pendingTurns >= 12) {
-                this.store.crystallizeSoul(soulConfigId);
-            }
-        }
+        maybeCrystallizeSoul();
         return { skipped: persisted.length === 0, persisted };
     }
     extractCoreIdentityCandidates(userText) {

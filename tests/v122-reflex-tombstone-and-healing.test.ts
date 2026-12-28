@@ -14,6 +14,7 @@ import {
 import MemoryCortexPlugin, {
   MemoryCortexService,
   computeProjectMemoryKey,
+  estimateTokens,
   resolveConfig,
 } from '../src/index.js'
 import { createMemoryTools } from '../src/tools.js'
@@ -421,6 +422,175 @@ describe('v1.22.0 Instant Pitfall Reflex, Tombstones, Outcome Self-Healing & Sou
       }
     } finally {
       await webUi.stop()
+      await svc.dispose()
+    }
+  })
+
+  it('v1.22.2: settles recall outcome against the PREVIOUS turn on agent/pre-step without blaming newly recalled memories', async () => {
+    const ctx = new Context()
+    const fork = ctx.plugin(
+      MemoryCortexPlugin,
+      resolveConfig({
+        dbPath: ':memory:',
+        workspaceRoot: '/repos/v1222-causal',
+        metabolism: { maintenanceIntervalMs: 0 },
+        webUi: { enabled: false, standalone: false },
+      }),
+    )
+    await fork
+
+    try {
+      const svc = ctx.get('memoryCortex')!
+      const memA = await svc.save({
+        tier: 'L2',
+        category: 'experience',
+        scope: 'workspace',
+        workspaceId: svc.workspaceId,
+        title: '缓存序列化二进制协议',
+        content: '缓存序列化二进制协议使用旧版定长报文头。',
+        confirmed: false,
+        sourceKind: 'inferred',
+      })
+      const memB = await svc.save({
+        tier: 'L2',
+        category: 'experience',
+        scope: 'workspace',
+        workspaceId: svc.workspaceId,
+        title: '增量分块同步策略',
+        content: '增量分块同步策略按校验和差量下发，避免全量覆盖。',
+        confirmed: false,
+        sourceKind: 'inferred',
+      })
+
+      const session = { id: 'sess-causal', cwd: '/repos/v1222-causal' }
+      const runPreStep = async (text: string, turn: number) => {
+        const messages = [{ role: 'user' as const, content: [{ type: 'text' as const, text }], source: { kind: 'user' } }]
+        return (ctx as unknown as { waterfall: (...args: unknown[]) => Promise<unknown> }).waterfall(
+          'agent/pre-step',
+          { agent: { id: 'agent-1', session }, messages, turn, step: 1 },
+          async () => ({ kind: 'enter', messages }),
+        )
+      }
+
+      // Turn 1: user asks about 缓存序列化二进制协议 -> recalls ONLY memA
+      await runPreStep('帮我查一下缓存序列化二进制协议怎么配的', 1)
+      ;(ctx as unknown as { emit: (...args: unknown[]) => void }).emit('agent/turn-stopping', {
+        agent: { id: 'agent-1', session },
+        turn: 1,
+        userText: '帮我查一下缓存序列化二进制协议怎么配的',
+        assistantText: '按缓存序列化二进制协议处理。',
+      })
+      // After Turn 1 stopping (before Turn 2 feedback), memA must still have 0 helpful and 0 harmful
+      const aAfterT1 = svc.getById(memA.record.id)!
+      assert.equal(aAfterT1.helpfulCount ?? 0, 0)
+      assert.equal(aAfterT1.harmfulCount ?? 0, 0)
+
+      // Turn 2: user corrects Turn 1 AND mentions 增量分块同步策略 (recalling memB in Turn 2)
+      await runPreStep('不对，别这么改，换用增量分块同步策略', 2)
+      const aAfterT2 = svc.getById(memA.record.id)!
+      const bAfterT2 = svc.getById(memB.record.id)!
+      assert.equal(aAfterT2.harmfulCount ?? 0, 1, 'memA from Turn 1 must receive harmfulCount === 1 on Turn 2 correction')
+      assert.equal(bAfterT2.harmfulCount ?? 0, 0, 'memB newly recalled in Turn 2 must NOT take blame for Turn 1')
+
+      // Turn 3: normal continuation -> settles memB from Turn 2 as helpful
+      await runPreStep('好的，那继续完善测试', 3)
+      const bAfterT3 = svc.getById(memB.record.id)!
+      assert.equal(bAfterT3.helpfulCount ?? 0, 1, 'memB from Turn 2 must receive helpfulCount === 1 on Turn 3 continuation')
+      assert.equal(bAfterT3.harmfulCount ?? 0, 0)
+    } finally {
+      await fork.dispose()
+    }
+  })
+
+  it('v1.22.2: auto-crystallizes soul on the 12th casual turn even when distillTurn returns early with no structured facts', async () => {
+    const svc = new MemoryCortexService(
+      resolveConfig({ dbPath: ':memory:', metabolism: { maintenanceIntervalMs: 0 } }),
+    )
+    try {
+      svc.updateSoulProfile('general', { enabled: true, seedType: 'partner', rapportMode: 'natural' })
+      assert.equal(svc.getSoulProfile('general').pendingTurns, 0)
+      assert.equal(svc.getSoulProfile('general').lastCrystallizedAt, null)
+
+      // 12 short casual turns (hitting below-min-length / trivial-utterance / no-high-signal-facts early returns)
+      const casualLines = [
+        '好的',
+        '行',
+        '收到',
+        '嗯嗯',
+        '知道了',
+        '先这样吧',
+        '今天天气还行',
+        '午饭吃面条',
+        '稍微歇会儿',
+        '继续看看',
+        '差不多了',
+        '收工啦',
+      ]
+      for (let i = 0; i < 12; i += 1) {
+        await svc.distillTurn({
+          sessionId: 's-casual-12',
+          workspaceId: svc.workspaceId,
+          profile: svc.profile,
+          userText: casualLines[i]!,
+          assistantText: '好。',
+        })
+      }
+
+      const after12 = svc.getSoulProfile('general')
+      assert.equal(after12.interactionTurns, 12)
+      assert.equal(after12.pendingTurns, 0, 'Soul must crystallize immediately on reaching 12 pendingTurns')
+      assert.ok(after12.lastCrystallizedAt !== null, 'lastCrystallizedAt must be populated right after 12th turn')
+    } finally {
+      await svc.dispose()
+    }
+  })
+
+  it('v1.22.2: strictly enforces workingTokens ceiling after compaction and prioritizes Dead-Ends over Topic Map', async () => {
+    const svc = new MemoryCortexService(
+      resolveConfig({
+        dbPath: ':memory:',
+        budgets: { workingTokens: 120 },
+        metabolism: { maintenanceIntervalMs: 0 },
+      }),
+    )
+    try {
+      await svc.save({
+        tier: 'L1',
+        category: 'decision',
+        scope: 'workspace',
+        workspaceId: svc.workspaceId,
+        title: '构建脚本规范',
+        content: '统一用 npm run build 输出 dist。',
+      })
+      for (let i = 1; i <= 5; i += 1) {
+        await svc.save({
+          tier: 'L2',
+          category: 'fact',
+          scope: 'workspace',
+          workspaceId: svc.workspaceId,
+          title: `长期主题条目${i}`,
+          content: `用于验证主题地图在紧凑预算下让位给已排除死路的背景信息${i}。`,
+          tags: [`主题标签${i}`],
+        })
+      }
+
+      const sid = 's-tight-compact'
+      svc.recordSessionDeadEnd(sid, svc.workspaceId, '死路一：直接改写全局原型链导致宿主崩溃')
+      svc.recordSessionDeadEnd(sid, svc.workspaceId, '死路二：同步阻塞执行外部脚本触发超时')
+      svc.recordSessionDeadEnd(sid, svc.workspaceId, '死路三：绕过事务直接写库导致锁冲突')
+      svc.recordSessionDeadEnd(sid, svc.workspaceId, '死路四：硬编码本地绝对路径在容器里失效')
+      svc.markSessionCompacted(sid)
+
+      const rendered = svc.renderWorkingContext(svc.workspaceId, undefined, sid)
+      const tokens = estimateTokens(rendered)
+      assert.ok(tokens <= 120, `Expected renderWorkingContext <= 120 tokens, got ${tokens}`)
+      assert.ok(rendered.includes('已排除的尝试'), 'Dead-Ends must be prioritized into working context')
+      const deIdx = rendered.indexOf('已排除的尝试')
+      const mapIdx = rendered.indexOf('Long-Term Memory Topic Map')
+      if (mapIdx !== -1) {
+        assert.ok(deIdx < mapIdx, 'Dead-Ends block must appear before Topic Map')
+      }
+    } finally {
       await svc.dispose()
     }
   })

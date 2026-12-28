@@ -241,9 +241,35 @@ export class PromptInjector {
             }));
             workingText = packWithinBudget(candidates, this.config.budgets.workingTokens, '## Project Working Memory (L1)').text;
         }
-        // Compact Long-Term Memory Topic Map (non-pitfall L2 only, <= 80 tokens, 0 extra LLM calls).
+        const workingBudget = this.config.budgets.workingTokens;
+        const tryAppendSection = (block) => {
+            if (!block)
+                return;
+            const candidate = workingText ? `${workingText}\n\n${block}` : block;
+            if (estimateTokens(candidate) <= workingBudget) {
+                workingText = candidate;
+            }
+        };
+        // Priority 2: Compacted Dead-Ends Working Frame (<= 140 tokens, only after compaction/* in this session).
+        // Placed BEFORE Topic Map so avoiding repeated dead-ends takes priority under tight workingTokens budgets.
+        const deadEnds = sessionId ? this.store.listCompactedDeadEnds(sessionId, 4) : [];
+        if (deadEnds.length > 0) {
+            const remForDeadEnds = workingBudget - estimateTokens(workingText) - (workingText ? 2 : 0);
+            if (remForDeadEnds >= 28) {
+                const deCandidates = deadEnds.map((de, idx) => ({
+                    item: de,
+                    score: deadEnds.length - idx,
+                    line: `- ${this.safeLine(de.summary)}`,
+                }));
+                const packedDeadEnds = packWithinBudget(deCandidates, Math.min(140, remForDeadEnds), this.store.getUiLanguage() === 'en'
+                    ? '## Dead-Ends Already Ruled Out in This Session (Do Not Repeat)'
+                    : '## 本会话已排除的尝试（请勿重复踩坑）');
+                tryAppendSection(packedDeadEnds.text);
+            }
+        }
+        // Priority 3: Compact Long-Term Memory Topic Map (non-pitfall L2 only, <= 80 tokens, 0 extra LLM calls).
         // Lets the active chat model use its own world knowledge to call `memory_search` on indirect questions.
-        const remainingBudget = this.config.budgets.workingTokens - estimateTokens(workingText);
+        const remainingBudget = workingBudget - estimateTokens(workingText) - (workingText ? 2 : 0);
         if (remainingBudget >= 32) {
             const l2Items = this.store
                 .list({
@@ -279,35 +305,17 @@ export class PromptInjector {
                     parts.push(`Entries: ${topTitles.join(' / ')}`);
                 if (parts.length > 0) {
                     const mapHeader = '## Long-Term Memory Topic Map (call memory_search if relevant)';
-                    const mapBody = truncateToTokenBudget(`- ${parts.join(' | ')}`, Math.min(80, remainingBudget - estimateTokens(mapHeader) - 2));
+                    const mapBodyCap = Math.min(80, remainingBudget - estimateTokens(mapHeader) - 2);
+                    const mapBody = mapBodyCap >= 8 ? truncateToTokenBudget(`- ${parts.join(' | ')}`, mapBodyCap) : '';
                     if (mapBody) {
-                        const topicMapBlock = `${mapHeader}\n${mapBody}`;
-                        workingText = workingText ? `${workingText}\n\n${topicMapBlock}` : topicMapBlock;
+                        tryAppendSection(`${mapHeader}\n${mapBody}`);
                     }
                 }
             }
         }
-        // Compacted Dead-Ends Working Frame (<= 140 tokens, only after compaction/* in this session)
-        if (sessionId) {
-            const deadEnds = this.store.listCompactedDeadEnds(sessionId, 4);
-            if (deadEnds.length > 0) {
-                const remForDeadEnds = Math.max(80, this.config.budgets.workingTokens - estimateTokens(workingText));
-                const deCandidates = deadEnds.map((de, idx) => ({
-                    item: de,
-                    score: deadEnds.length - idx,
-                    line: `- ${this.safeLine(de.summary)}`,
-                }));
-                const packedDeadEnds = packWithinBudget(deCandidates, Math.min(140, remForDeadEnds), this.store.getUiLanguage() === 'en'
-                    ? '## Dead-Ends Already Ruled Out in This Session (Do Not Repeat)'
-                    : '## 本会话已排除的尝试（请勿重复踩坑）');
-                if (packedDeadEnds.text) {
-                    workingText = workingText ? `${workingText}\n\n${packedDeadEnds.text}` : packedDeadEnds.text;
-                }
-            }
-        }
-        // Recent Sessions Digest (<= 120 tokens, strictly inside existing workingTokens budget).
+        // Priority 4: Recent Sessions Digest (<= 120 tokens, strictly inside existing workingTokens budget).
         // Excludes subagent sessions, current session, paused sessions, and archived sessions.
-        const remForSessions = this.config.budgets.workingTokens - estimateTokens(workingText);
+        const remForSessions = workingBudget - estimateTokens(workingText) - (workingText ? 2 : 0);
         if (!isSubagent && this.store.getReferenceChatHistory() && remForSessions >= 36) {
             const recentSessions = this.store.listRecentSessionSummaries({
                 workspaceId,
