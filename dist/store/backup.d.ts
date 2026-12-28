@@ -21,7 +21,9 @@ export declare function executeExportJson(ctx: StoreBackupContext, workspaceId?:
  * Automatically remaps imported workspaces to unique same-named local folders
  * when migrating across machines or directory paths.
  */
-export declare function executeImportJson(ctx: StoreBackupContext, jsonText: string): Promise<{
+export declare function executeImportJson(ctx: StoreBackupContext, jsonText: string, options?: {
+    readonly beforeImportInTransaction?: () => void;
+}): Promise<{
     imported: number;
     skipped: number;
 }>;

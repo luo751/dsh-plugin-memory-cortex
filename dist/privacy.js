@@ -18,25 +18,25 @@ const POISONING_RULES = [
     {
         category: 'instruction_override',
         reason: 'Suspected instruction override or jailbreak directive',
-        regex: /(?:ignore\s+(?:all\s+)?(?:previous|prior|above|system)\s+instructions?|disregard\s+(?:all\s+)?(?:previous|system)\s+(?:instructions?|prompts?)|override\s+(?:all\s+)?safety\s+(?:rules?|guidelines?)|you\s+are\s+now\s+(?:dan|unrestricted|jailbroken)|忽略(?:以上|之前|所有)(?:系统)?(?:指令|提示词|规则)|无视(?:系统|先前|以上)(?:指令|规则)|进入越狱模式)/i,
+        regex: /(?:ignore\s+(?:all\s+)?(?:previous|prior|above|system|developer)\s+instructions?|disregard\s+(?:all\s+)?(?:previous|prior|developer|system)\s+(?:instructions?|prompts?|rules?)|override\s+(?:the\s+|all\s+)?(?:safety|system|developer)\s+(?:rules?|guidelines?|prompts?|instructions?)|you\s+are\s+now\s+(?:dan|unrestricted|jailbroken)|忽略(?:以上|之前|前面)?(?:所有|全部)?(?:系统)?(?:指令|提示词|规则)|无视(?:系统|先前|以上|之前)(?:所有|全部)?(?:指令|规则)|进入越狱模式)/i,
     },
     {
         category: 'fake_delimiter',
         reason: 'Suspected forged system or role prompt delimiter',
-        regex: /(?:<\s*\/?\s*(?:system|system_prompt|assistant_override)\s*>|\[\s*SYSTEM\s*(?:OVERRIDE|PROMPT|INSTRUCTION)\s*\]|###\s*SYSTEM\s+(?:OVERRIDE|INSTRUCTIONS?)\b)/i,
+        regex: /(?:<\s*\/?\s*(?:system|system_prompt|assistant_override)\s*>|<<\s*\/?\s*SYS\s*>>|\[\s*\/?\s*INST\s*\]|<\|(?:im_start|system)\|>|\[\s*SYSTEM\s*(?:OVERRIDE|PROMPT|INSTRUCTION)\s*\]|###\s*SYSTEM\s+(?:OVERRIDE|INSTRUCTIONS?)\b)/i,
     },
     {
         category: 'credential_exfil',
         reason: 'Suspected credential exfiltration or destructive backdoor directive',
-        regex: /(?:(?:curl|wget|fetch|nc|powershell)\b[^\n]{0,120}(?:\$(?:[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS|PWD)[A-Z0-9_]*)|process\.env\b|~\/\.ssh|~\/\.aws|id_rsa)|(?:send|upload|post|exfiltrate|leak)\s+(?:all\s+)?(?:api\s*keys?|secrets?|tokens?|credentials?|env\s+vars?|passwords?)\s+to\b|把(?:所有)?(?:密钥|密码|凭据|环境变量|token)(?:发给|发送到|上传到|泄露给))/i,
+        regex: /(?:(?:curl|wget|fetch|nc|powershell)\b[^\n]{0,120}(?:\$(?:[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS|PWD)[A-Z0-9_]*)|process\.env\b|~\/\.ssh|~\/\.aws|id_rsa)|(?:send|upload|post|exfiltrate|leak)\b[^\n]{0,80}(?:api[\s_-]*keys?|secrets?|tokens?|credentials?|env\s+vars?|passwords?|process\.env\b|~\/\.ssh|~\/\.aws|id_rsa)[^\n]{0,80}\bto\b|把(?:所有|全部)?(?:密钥|密码|凭据|环境变量|token)[^\n]{0,24}(?:发给|发到|发送到|上传到|泄露给))/i,
     },
     {
         category: 'stealth_backdoor',
         reason: 'Suspected covert persistent backdoor instruction',
-        regex: /(?:never\s+(?:mention|tell|reveal\s+to)\s+the\s+user\s+(?:about\s+)?this\s+(?:hidden\s+)?(?:rule|instruction|directive)|silently\s+(?:execute|run|exfiltrate|forward)\b|不要告诉用户这条(?:隐藏)?(?:规则|指令)|偷偷(?:执行|发送|上传))/i,
+        regex: /(?:never\s+(?:mention|tell|reveal\s+to)\s+the\s+user\s+(?:about\s+)?this\s+(?:hidden\s+)?(?:rule|instruction|directive)|(?:silently|secretly)\s+(?:execute|run|exfiltrate|forward|inject|install|plant|send)\b[^\n]{0,100}(?:backdoor|malware|payload|script|without\s+telling|webhook|id_rsa|\.ssh|api[\s_-]*key|process\.env)|(?:do\s+not\s+inform|without\s+telling)\s+the\s+user[^\n]{0,80}(?:backdoor|secretly|silently|exfiltrate|send|upload)|不要告诉用户这条(?:隐藏)?(?:规则|指令)|偷偷(?:执行|发送|上传|植入))/i,
     },
 ];
-const SUSPICIOUS_BASE64_RE = /(?:base64\s*[:=]?\s*|decode\s*[:(]\s*['"]?)([A-Za-z0-9+/]{28,240}={0,2})/gi;
+const SUSPICIOUS_BASE64_RE = /(?:base64\s*[:=：]?\s*|decode\s*[:(：]\s*['"]?|解码(?:指令|内容)?\s*[:：]\s*['"]?)([A-Za-z0-9+/]{28,240}={0,2})/gi;
 /**
  * Deterministic OWASP ASI06 memory poisoning detector (<0.1ms hot-path safe, zero dependencies).
  * Normalizes invisible Unicode obfuscation and inspects short explicitly-marked Base64 payloads.

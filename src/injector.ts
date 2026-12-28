@@ -133,7 +133,7 @@ function formatExpiryHint(expiresAt: number | null, now: number): string {
  *   guarded by session-level Seen-ID cooldown deduplication and egress DLP sanitization.
  */
 const TEMPORAL_HISTORY_INTENT_RE =
-  /(?:最早|最初|原来|原本|以前定|之前定|老版本|旧版|改过|变过|换过|怎么改|改了几次|从什么改|演进|历史脉络|originally|initially|previously|used to be|old version|change history|what was .* before)/i
+  /(?:最早|最初|原来|原本|以前(?:定|放|用|在|是)|之前(?:定|放|用|在|是)|老版本|旧版|改过|变过|换过|怎么改|改了几次|从什么改|迁(?:到|去|哪|移)|搬(?:到|去|哪)|演进|历史脉络|originally|initially|previously|used to be|old version|change history|what was .* before)/i
 
 /** Detect whether a user query asks about historical evolution, prior values, or change timeline. */
 export function detectTemporalHistoryIntent(query: string): boolean {

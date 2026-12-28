@@ -9,7 +9,7 @@
 在 DeepSeek Harness 中打开 **插件 → 添加插件**，输入以下任一地址（仓库已包含预编译 `dist/`，开箱即用）：
 
 - `github:luo751/dsh-plugin-memory-cortex`（始终跟随最新 `main`）
-- `github:luo751/dsh-plugin-memory-cortex#v1.26.0`（推荐：锁定稳定 Release 版本）
+- `github:luo751/dsh-plugin-memory-cortex#v1.26.2`（推荐：锁定稳定 Release 版本）
 - `npm` 包：`dsh-memory-cortex`（支持 DSH 直接通过 npm 一键更新）
 - `https://github.com/luo751/dsh-plugin-memory-cortex`
 
@@ -77,12 +77,30 @@
 - **远程出站前强制脱敏/拦截**：即使你手动开启「模型辅助」模式或配置外部 `openai-compatible` 向量模型，所有发往远程模型的提示词与向量文本也会**先经过 `PrivacyGuard`**。默认 `redact` 模式自动把密钥、令牌、密码脱敏为 `[REDACTED:...]` 后再发送；开启 `reject` 严格模式时，检测到敏感信息直接跳过远程调用并回退本地。
 - **导出隔离**：备份弹窗提供两个独立按钮——**导出当前工作区 (.json)** 仅包含当前工作区与跨工作区记忆（不泄露其他工作区内容），**导出全库备份 (.json)** 用于换电脑完整迁移。
 
-## 开发与测试
+## 公开黑盒基准成绩单（可一键复现）
+
+仓库内置零依赖黑盒基准脚本 [`scripts/benchmark.mjs`](./scripts/benchmark.mjs)，直接在真实磁盘 SQLite WAL 库与编译产物 `dist/` 上评测 **202 条记忆（含 160 条跨领域干扰池 + 20 条长程问答 + 10 条中文同音错字 + 6 组双时态版本演进 + 20 条无答案拒答题 + 10 条 OWASP ASI06 投毒载荷）**，默认纯本地模式（0 外部 API 调用）：
+
+| 评测维度 | 实测成绩 | 说明 |
+| --- | --- | --- |
+| 长程检索 Recall@5（200+ 干扰池） | **100%**（MRR 0.950） | 20/20 命中，中英双语口语问句 |
+| 中文同音错字兜底 Recall@5 | **100%** | 10/10 命中，零字面重合语音错字 |
+| 双时态变更脉络回溯 | **100%** | 6/6 命中，旧关键词直达现行版+时间轴 |
+| 无答案诚实拒答率（CRAG） | **90%** | 18/20 返回 0 噪音（其余 2 条为真实字面词重合） |
+| 防记忆投毒拦截率（OWASP ASI06） | **100%** | 10/10 写入门控全拦截 |
+| 平均单次召回注入开销 | **~257 Tokens** | 渐进式披露摘要 + 极简索引目录 |
+| 真实磁盘 WAL 召回延迟（P50 / P95） | **3.52 ms / 8.24 ms** | 热路径 Write-Behind 0 同步写盘 |
+| 工具成功前瞻热路径检查（P95） | **0.0004 ms** | 部分索引 + 0-SQL 内存短路 |
+
+> 一键本地复现：`npm run bench`（支持 `node scripts/benchmark.mjs --json` 输出结构化 JSON 报告）。
+
+## 开发、基准与测试
 
 ```bash
 npm install
 npm run typecheck
 npm test
+npm run bench
 ```
 
 ## License

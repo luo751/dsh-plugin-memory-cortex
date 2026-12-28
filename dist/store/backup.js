@@ -160,7 +160,7 @@ export function executeExportJson(ctx, workspaceId) {
  * Automatically remaps imported workspaces to unique same-named local folders
  * when migrating across machines or directory paths.
  */
-export async function executeImportJson(ctx, jsonText) {
+export async function executeImportJson(ctx, jsonText, options) {
     const parsed = JSON.parse(jsonText);
     if (!Array.isArray(parsed.memories)) {
         throw new Error('Invalid memory export JSON: missing "memories" array');
@@ -211,6 +211,7 @@ export async function executeImportJson(ctx, jsonText) {
     let imported = 0;
     let restoredMeta = false;
     ctx.runInTransaction(() => {
+        options?.beforeImportInTransaction?.();
         // 1. Cross-machine workspace auto-remap by unique folderName
         const localWorkspaces = ctx.listWorkspaces();
         const localIds = new Set(localWorkspaces.map(w => w.workspaceId));

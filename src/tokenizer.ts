@@ -45,7 +45,9 @@ const CJK_STOP_BIGRAMS = new Set<string>([
   '咱们', '可以', '不能', '没有', '不是', '就是', '还是', '或者', '但是', '不过', '所以', '因为',
   '如果', '要是', '正在', '一直', '总是', '好像', '大概', '可能', '应该', '非常', '特别', '比较',
   '有点', '一点', '一些', '这里', '那里', '这儿', '那儿', '这边', '那边', '这么', '那么', '这样',
-  '那样',
+  '那样', '需要', '必须', '一般', '多久', '几天', '一次', '最近', '最高', '最低', '最好', '最大',
+  '最小', '推荐', '一部', '全程', '方法', '技巧', '问题', '事情', '东西', '玩意', '进行', '使用',
+  '采用', '通过', '提供', '包含', '所有', '全部', '每年', '每天', '每次', '时候', '多长',
 ])
 
 export function isCjkStopChar(ch: string): boolean {
@@ -248,7 +250,7 @@ export function buildCjkGramFtsQuery(query: string): string | null {
     }
   }
 
-  const combined = [...bigrams, ...unigrams].slice(0, 24)
+  const combined = (bigrams.length > 0 ? bigrams : unigrams).slice(0, 24)
   if (combined.length === 0) return null
   return combined.join(' OR ')
 }

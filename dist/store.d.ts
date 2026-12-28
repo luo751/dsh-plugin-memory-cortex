@@ -439,7 +439,12 @@ export declare class MemoryStore {
         memoryCount: number;
         bytes: number;
     } | null;
-    /** Roll back active memories to the latest Known-Good snapshot captured before tidy/import. */
+    /**
+     * Atomically roll back active memories to the latest Known-Good snapshot captured before tidy/import.
+     * Snapshot JSON validation and embedding precomputation finish BEFORE opening the SQLite write
+     * transaction, and both deleting old rows/FTS5 entries and inserting restored rows commit inside
+     * a single SQLite transaction (so malformed JSON, embedder failures, or crashes never lose data).
+     */
     rollbackToLastSnapshot(): Promise<{
         restored: boolean;
         imported: number;

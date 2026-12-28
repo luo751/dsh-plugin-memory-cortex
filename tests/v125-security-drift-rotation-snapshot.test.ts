@@ -341,6 +341,45 @@ describe('v1.25.0 OWASP ASI06 Dual-Gate, Anti-Drift, MemRL Type Guard, Rotation 
       const ftsUnicodeCount2 = (db.prepare('SELECT COUNT(*) AS c FROM fts_unicode').get() as { c: number }).c
       assert.equal(ftsUnicodeCount2, memCount2, 'Repeated rollback must not accumulate orphan FTS5 rows')
 
+      // Atomic rollback safety: corrupted snapshot JSON OR mid-rollback embedder failure must NEVER delete existing data
+      const savedGoodSnapshot = svc.store.getSetting<Record<string, unknown>>('last_known_good_snapshot')
+      assert.ok(savedGoodSnapshot)
+      svc.store.setSetting('last_known_good_snapshot', { ...savedGoodSnapshot, json: '{corrupted-json' })
+      await assert.rejects(() => svc.rollbackToLastSnapshot(), /SyntaxError|JSON|Expected/i)
+      assert.equal(
+        (db.prepare('SELECT COUNT(*) AS c FROM memories').get() as { c: number }).c,
+        memCount2,
+        'Corrupted snapshot JSON must leave existing memories 100% intact',
+      )
+      assert.equal(
+        (db.prepare('SELECT COUNT(*) AS c FROM fts_unicode').get() as { c: number }).c,
+        memCount2,
+        'Corrupted snapshot JSON must leave existing FTS5 rows 100% intact',
+      )
+
+      // Restore valid snapshot, then simulate external Ollama embedder outage during rollback
+      svc.store.setSetting('last_known_good_snapshot', savedGoodSnapshot)
+      const storeAny = svc.store as unknown as { embedder: { embed: (text: string) => Promise<Float32Array> } }
+      const origEmbed = storeAny.embedder.embed.bind(storeAny.embedder)
+      storeAny.embedder.embed = async () => {
+        throw new Error('Ollama endpoint unreachable')
+      }
+      try {
+        await assert.rejects(() => svc.rollbackToLastSnapshot(), /Ollama endpoint unreachable/)
+        assert.equal(
+          (db.prepare('SELECT COUNT(*) AS c FROM memories').get() as { c: number }).c,
+          memCount2,
+          'Embedder failure during rollback must leave existing memories 100% intact',
+        )
+        assert.equal(
+          (db.prepare('SELECT COUNT(*) AS c FROM fts_unicode').get() as { c: number }).c,
+          memCount2,
+          'Embedder failure during rollback must leave existing FTS5 rows 100% intact',
+        )
+      } finally {
+        storeAny.embedder.embed = origEmbed
+      }
+
       // Safe VACUUM INTO hot backup + path traversal rejection
       assert.throws(() => svc.vacuumBackupTo('../escape.sqlite'), /Invalid backup destination path/)
       const backupFile = join(tmpDir, 'hot-backup.sqlite')

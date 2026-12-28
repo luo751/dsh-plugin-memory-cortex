@@ -218,6 +218,7 @@ export function executeExportJson(ctx: StoreBackupContext, workspaceId?: string)
 export async function executeImportJson(
   ctx: StoreBackupContext,
   jsonText: string,
+  options?: { readonly beforeImportInTransaction?: () => void },
 ): Promise<{ imported: number; skipped: number }> {
   type ImportMemoryItem = UpsertMemoryInput & {
     id?: string
@@ -324,6 +325,8 @@ export async function executeImportJson(
   let restoredMeta = false
 
   ctx.runInTransaction(() => {
+    options?.beforeImportInTransaction?.()
+
     // 1. Cross-machine workspace auto-remap by unique folderName
     const localWorkspaces = ctx.listWorkspaces()
     const localIds = new Set(localWorkspaces.map(w => w.workspaceId))

@@ -4424,33 +4424,17 @@ export class MemoryStore {
     }
   }
 
-  /** Roll back active memories to the latest Known-Good snapshot captured before tidy/import. */
+  /**
+   * Atomically roll back active memories to the latest Known-Good snapshot captured before tidy/import.
+   * Snapshot JSON validation and embedding precomputation finish BEFORE opening the SQLite write
+   * transaction, and both deleting old rows/FTS5 entries and inserting restored rows commit inside
+   * a single SQLite transaction (so malformed JSON, embedder failures, or crashes never lose data).
+   */
   async rollbackToLastSnapshot(): Promise<{ restored: boolean; imported: number; skipped: number; reason?: string }> {
     this.assertOpen()
     if (this.hasPendingStats()) this.flushPendingStats()
     const parsed = this.getSetting<{ json?: string; reason?: string }>('last_known_good_snapshot')
     if (!parsed?.json) return { restored: false, imported: 0, skipped: 0 }
-
-    this.runInTransaction(() => {
-      this.db
-        .prepare('DELETE FROM fts_unicode WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
-        .run(this.config.profile)
-      this.db
-        .prepare('DELETE FROM fts_trigram WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
-        .run(this.config.profile)
-      this.db
-        .prepare('DELETE FROM fts_cjk_gram WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
-        .run(this.config.profile)
-      this.db
-        .prepare(
-          'DELETE FROM memory_links WHERE source_id IN (SELECT id FROM memories WHERE profile = ?) OR target_id IN (SELECT id FROM memories WHERE profile = ?)',
-        )
-        .run(this.config.profile, this.config.profile)
-      this.db
-        .prepare('DELETE FROM memory_revisions WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
-        .run(this.config.profile)
-      this.db.prepare('DELETE FROM memories WHERE profile = ?').run(this.config.profile)
-    })
 
     const res = await executeImportJson(
       {
@@ -4465,6 +4449,28 @@ export class MemoryStore {
         bumpMutation: () => this.bumpMutation(),
       },
       parsed.json,
+      {
+        beforeImportInTransaction: () => {
+          this.db
+            .prepare('DELETE FROM fts_unicode WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+            .run(this.config.profile)
+          this.db
+            .prepare('DELETE FROM fts_trigram WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+            .run(this.config.profile)
+          this.db
+            .prepare('DELETE FROM fts_cjk_gram WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+            .run(this.config.profile)
+          this.db
+            .prepare(
+              'DELETE FROM memory_links WHERE source_id IN (SELECT id FROM memories WHERE profile = ?) OR target_id IN (SELECT id FROM memories WHERE profile = ?)',
+            )
+            .run(this.config.profile, this.config.profile)
+          this.db
+            .prepare('DELETE FROM memory_revisions WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+            .run(this.config.profile)
+          this.db.prepare('DELETE FROM memories WHERE profile = ?').run(this.config.profile)
+        },
+      },
     )
     this.bumpMutation(true)
     this.logActivity({

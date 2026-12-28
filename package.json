@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-cortex",
-  "version": "1.26.1",
+  "version": "1.26.2",
   "description": "Local long-term memory plugin for DeepSeek Harness (DSH 0.1.x–0.4.0+) with native embedded settings UI, CJK hybrid retrieval, progressive disclosure, associative recall, temporary expiry, pre-compaction flush, pitfall fixes, and secret redaction.",
   "type": "module",
   "main": "./dist/index.js",
@@ -57,6 +57,7 @@
     "build": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('src/client.js','dist/client.js')\"",
     "build:tests": "tsc -p tsconfig.test.json",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "bench": "npm run build && node scripts/benchmark.mjs",
     "test": "npm run clean && npm run build && npm run build:tests && node --test dist-tests/tests/*.test.js"
   },
   "peerDependencies": {

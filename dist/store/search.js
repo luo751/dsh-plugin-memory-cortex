@@ -134,7 +134,7 @@ function passesSemanticProposalGate(semanticScore, relGap, zScore, dist, isDense
             return true;
         return semanticScore >= 0.25 && relGap >= 0.12 && semanticScore - dist.minSim >= 0.15;
     }
-    return semanticScore >= 0.25 && relGap >= 0.14 && zScore >= 1.8;
+    return semanticScore >= 0.38 && relGap >= 0.22 && zScore >= 2.4;
 }
 /**
  * 4-arm hybrid CJK + lexical + semantic Proposal retrieval with dynamic CRAG abstention.
