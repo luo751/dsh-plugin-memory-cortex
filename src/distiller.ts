@@ -83,6 +83,50 @@ export function isNoiseSessionSummary(cleaned: string): boolean {
   return false
 }
 
+/**
+ * Synthesize a clean 1-line session summary from structured memories extracted during the session.
+ * Prefers high-signal categories (pitfall, decision, todo, rule) over raw conversational snippets.
+ */
+export function buildFactBasedSessionSummary(
+  records: ReadonlyArray<{ readonly title: string; readonly category: string; readonly tags?: readonly string[] }>,
+  fallback?: string | null,
+): string | null {
+  const priority: Record<string, number> = {
+    pitfall: 6,
+    decision: 5,
+    todo: 4,
+    rule: 3,
+    preference: 2,
+    experience: 1,
+    fact: 1,
+  }
+  const ranked = [...records]
+    .filter(r => !(r.tags ?? []).includes('soul-highlight'))
+    .map(r => ({
+      title: cleanSessionSummaryText(r.title),
+      rank: priority[r.category] ?? 0,
+    }))
+    .filter(item => item.title.length >= 4 && !isNoiseSessionSummary(item.title))
+    .sort((a, b) => b.rank - a.rank)
+
+  const picked: string[] = []
+  const seen = new Set<string>()
+  for (const item of ranked) {
+    const key = item.title.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    picked.push(item.title)
+    if (picked.length >= 2) break
+  }
+
+  if (picked.length === 0) {
+    return fallback ?? null
+  }
+  const isAsciiOnly = picked.every(p => /^[\x00-\x7F]+$/.test(p))
+  const joined = picked.join(isAsciiOnly ? '; ' : '；')
+  return joined.length <= 64 ? joined : `${joined.slice(0, 61)}…`
+}
+
 /** Build a concise one-line session summary locally (zero LLM tokens). */
 export function buildLocalSessionSummary(userText: string, assistantText?: string): string | null {
   const stripBlocks = (raw: string): string =>
@@ -539,9 +583,11 @@ export class AsyncDistiller {
     }
 
     // Record concise 1-line session summary for cross-session continuity (zero LLM tokens)
+    let currentSessionSummary: string | null = null
     if (payload.sessionId && this.store.getReferenceChatHistory() && !TRIVIAL_UTTERANCE_RE.test(userText)) {
       const sessionSummary = buildLocalSessionSummary(userText, assistantText)
       if (sessionSummary) {
+        currentSessionSummary = sessionSummary
         this.store.updateSessionSummary(payload.sessionId, sessionSummary, payload.workspaceId)
       }
     }
@@ -655,6 +701,44 @@ export class AsyncDistiller {
       }
     }
 
+    const finalizeSessionSummary = async (): Promise<void> => {
+      if (!payload.sessionId || !this.store.getReferenceChatHistory() || this.disposed || this.store.isClosed) {
+        return
+      }
+      const factSummary = buildFactBasedSessionSummary(
+        persisted.map(r => r.record),
+        currentSessionSummary,
+      )
+      if (factSummary && factSummary !== currentSessionSummary) {
+        currentSessionSummary = factSummary
+        this.store.updateSessionSummary(payload.sessionId, factSummary, payload.workspaceId)
+      }
+
+      if (
+        payload.forcePersistence &&
+        this.intelligence &&
+        (mergedTurns >= 2 || userText.length >= 40 || persisted.length > 0)
+      ) {
+        try {
+          const polished = await this.intelligence.polishSessionSummary({
+            userText,
+            assistantText,
+            factTitles: persisted
+              .filter(r => !r.record.tags.includes('soul-highlight'))
+              .map(r => r.record.title)
+              .slice(0, 4),
+            currentSummary: currentSessionSummary,
+            lang: this.store.getUiLanguage(),
+          })
+          if (polished && !this.disposed && !this.store.isClosed) {
+            this.store.updateSessionSummary(payload.sessionId, polished, payload.workspaceId)
+          }
+        } catch {
+          // Silent fallback to local fact-based / cleaned summary
+        }
+      }
+    }
+
     const coreIdentityCandidates = this.extractCoreIdentityCandidates(userText)
 
     if (
@@ -704,6 +788,7 @@ export class AsyncDistiller {
     }
 
     if (candidates.length === 0) {
+      await finalizeSessionSummary()
       maybeCrystallizeSoul()
       return { skipped: persisted.length === 0, reason: persisted.length === 0 ? 'no-high-signal-facts' : undefined, persisted }
     }
@@ -780,6 +865,7 @@ export class AsyncDistiller {
       }
     }
 
+    await finalizeSessionSummary()
     maybeCrystallizeSoul()
 
     return { skipped: persisted.length === 0, persisted }

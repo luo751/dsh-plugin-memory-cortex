@@ -7,6 +7,7 @@ import { describe, it } from 'node:test'
 import vm from 'node:vm'
 import { Context } from '@deepseek-ai/cordis'
 import MemoryCortexPlugin, {
+  buildFactBasedSessionSummary,
   buildLocalSessionSummary,
   cleanSessionSummaryText,
   MemoryCortexService,
@@ -514,6 +515,70 @@ describe('v1.24.0 Performance Hardening, Write-Behind, KV-Cache Freeze, SQL Inde
       const previewJson = (await previewRes.json()) as { recentSessions: Array<{ sessionId: string; summary: string }> }
       assert.equal(previewJson.recentSessions.length, 1)
       assert.equal(previewJson.recentSessions[0]?.sessionId, 's-clean-ok')
+
+      // 5e. Hybrid 3-tier session summary: fact-based local synthesis (0 tokens) + Smart-mode wrap-up polish
+      assert.equal(
+        buildFactBasedSessionSummary(
+          [
+            { title: '轻松接梗瞬间', category: 'experience', tags: ['soul-highlight'] },
+            { title: '改用动态端口启动', category: 'decision' },
+            { title: '端口占用冲突避坑', category: 'pitfall' },
+          ],
+          '原始兜底',
+        ),
+        '端口占用冲突避坑；改用动态端口启动',
+      )
+
+      // Fast mode: fact-based summary synthesis runs with 0 LLM calls
+      let smartCalls = 0
+      const smartSvc = new MemoryCortexService(
+        resolveConfig({
+          dbPath: ':memory:',
+          metabolism: { maintenanceIntervalMs: 0 },
+          smart: { cooldownMs: 0, maxCallTokens: 800 },
+        }),
+        {
+          completeJson: async (sys) => {
+            smartCalls += 1
+            if (sys.includes('主题+结论') || sys.includes('topic + outcome')) {
+              return JSON.stringify({ summary: '统一改用 pnpm 管理依赖并完成构建验证' })
+            }
+            return '[]'
+          },
+        },
+      )
+      try {
+        smartSvc.setEngineMode('fast')
+        smartSvc.registerSession({ sessionId: 's-fast-fact', workspaceId: smartSvc.workspaceId, title: '依赖迁移' })
+        await smartSvc.distillTurn({
+          sessionId: 's-fast-fact',
+          workspaceId: smartSvc.workspaceId,
+          profile: smartSvc.profile,
+          userText: '以后统一使用 pnpm 来管理这个项目的依赖，不要用 npm 了。',
+          assistantText: '好的，已经切到 pnpm。',
+          forcePersistence: true,
+        })
+        assert.equal(smartCalls, 0, 'Fast mode must make 0 LLM calls for session summary')
+        const fastSess = smartSvc.store.getSession('s-fast-fact')
+        assert.ok(fastSess?.summary?.includes('pnpm'), `Expected fact-based summary in Fast mode, got: ${fastSess?.summary}`)
+
+        // Smart mode: wrap-up polish runs on forcePersistence and updates session summary cleanly
+        smartSvc.setEngineMode('smart')
+        smartSvc.registerSession({ sessionId: 's-smart-wrap', workspaceId: smartSvc.workspaceId, title: '构建升级' })
+        await smartSvc.distillTurn({
+          sessionId: 's-smart-wrap',
+          workspaceId: smartSvc.workspaceId,
+          profile: smartSvc.profile,
+          userText: '帮我把整个项目的构建流程统一改成 pnpm，并且把旧的 lock 文件都清理掉，确保 CI 也能通过。',
+          assistantText: '已完成 pnpm 切换并验证构建通过。',
+          forcePersistence: true,
+        })
+        assert.ok(smartCalls >= 1, 'Smart mode wrap-up should invoke bounded LLM polish')
+        const smartSess = smartSvc.store.getSession('s-smart-wrap')
+        assert.equal(smartSess?.summary, '统一改用 pnpm 管理依赖并完成构建验证')
+      } finally {
+        await smartSvc.dispose()
+      }
     } finally {
       await webUi.stop()
       await uiSvc.dispose()

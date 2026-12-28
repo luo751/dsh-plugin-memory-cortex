@@ -1,3 +1,4 @@
+import { cleanSessionSummaryText, isNoiseSessionSummary } from './distiller.js';
 import { computeDuplicateSimilarity } from './metabolism.js';
 import { computeJaccardSimilarity, estimateTokens, truncateToTokenBudget } from './tokenizer.js';
 /** Built-in bilingual user style/preference signals for zero-prompt habit induction. */
@@ -576,6 +577,55 @@ export class IntelligenceEngine {
         }
         catch {
             return [];
+        }
+    }
+    /**
+     * 6. Smart-Mode Session Wrap-Up Summary Polish:
+     * Called ONLY on session idle flush or pre-compaction wrap-up when engineMode === 'smart'.
+     * Produces 1 crisp "topic + conclusion" sentence within strict token/privacy/cooldown guardrails,
+     * silently returning null so callers keep the zero-token local summary on any failure.
+     */
+    async polishSessionSummary(params, now = Date.now()) {
+        if (this.store.getEngineMode() !== 'smart' || !this.llmAdapter)
+            return null;
+        const isEn = params.lang === 'en';
+        const parts = [];
+        if (params.factTitles && params.factTitles.length > 0) {
+            parts.push(`Key points: ${params.factTitles.slice(0, 4).join('; ')}`);
+        }
+        if (params.currentSummary) {
+            parts.push(`Draft: ${params.currentSummary}`);
+        }
+        const cleanUser = cleanSessionSummaryText(params.userText).slice(0, 220);
+        if (cleanUser)
+            parts.push(`User: ${cleanUser}`);
+        const cleanAssistant = params.assistantText
+            ? cleanSessionSummaryText(params.assistantText).slice(0, 220)
+            : '';
+        if (cleanAssistant)
+            parts.push(`Assistant: ${cleanAssistant}`);
+        if (parts.length === 0)
+            return null;
+        const sysPrompt = isEn
+            ? 'Summarize this coding/chat session into ONE crisp sentence (<= 14 words) covering topic + outcome. No greetings, no markdown, no process narration. Return strict JSON: {"summary":"..."}'
+            : '请用一句话（不超过35个汉字）总结本次对话的「主题+结论」，不要寒暄、不要Markdown、不要过程描述。仅返回严格JSON：{"summary":"..."}';
+        const raw = await this.invokeBoundedSmartJson(sysPrompt, parts.join('\n'), now, 'distill');
+        if (!raw)
+            return null;
+        try {
+            const match = raw.match(/\{[\s\S]*\}/);
+            if (!match)
+                return null;
+            const parsed = JSON.parse(match[0]);
+            if (typeof parsed['summary'] !== 'string')
+                return null;
+            const cleaned = cleanSessionSummaryText(parsed['summary']);
+            if (isNoiseSessionSummary(cleaned))
+                return null;
+            return cleaned.length <= 64 ? cleaned : `${cleaned.slice(0, 61)}…`;
+        }
+        catch {
+            return null;
         }
     }
 }

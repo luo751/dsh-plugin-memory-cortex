@@ -7,6 +7,15 @@ import type { DistillLlmAdapter, DistillResult, DistillTurnPayload } from './typ
 export declare function cleanSessionSummaryText(raw: string): string;
 /** Detect low-signal, thinking-leak, or AI process-narration snippets unfit for session summaries. */
 export declare function isNoiseSessionSummary(cleaned: string): boolean;
+/**
+ * Synthesize a clean 1-line session summary from structured memories extracted during the session.
+ * Prefers high-signal categories (pitfall, decision, todo, rule) over raw conversational snippets.
+ */
+export declare function buildFactBasedSessionSummary(records: ReadonlyArray<{
+    readonly title: string;
+    readonly category: string;
+    readonly tags?: readonly string[];
+}>, fallback?: string | null): string | null;
 /** Build a concise one-line session summary locally (zero LLM tokens). */
 export declare function buildLocalSessionSummary(userText: string, assistantText?: string): string | null;
 /** Extract a specific forget target from natural ZH/EN forget commands, rejecting overly generic words. */

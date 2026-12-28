@@ -89,6 +89,7 @@ export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabo
 export { MemoryStore } from './store.js'
 export {
   AsyncDistiller,
+  buildFactBasedSessionSummary,
   buildLocalSessionSummary,
   cleanSessionSummaryText,
   extractForgetQuery,

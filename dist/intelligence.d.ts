@@ -72,5 +72,18 @@ export declare class IntelligenceEngine {
      * future indirect queries hit immediately via 0-token local search.
      */
     enrichMemoryTags(record: MemoryRecord, now?: number): Promise<string[]>;
+    /**
+     * 6. Smart-Mode Session Wrap-Up Summary Polish:
+     * Called ONLY on session idle flush or pre-compaction wrap-up when engineMode === 'smart'.
+     * Produces 1 crisp "topic + conclusion" sentence within strict token/privacy/cooldown guardrails,
+     * silently returning null so callers keep the zero-token local summary on any failure.
+     */
+    polishSessionSummary(params: {
+        readonly userText: string;
+        readonly assistantText?: string;
+        readonly factTitles?: readonly string[];
+        readonly currentSummary?: string | null;
+        readonly lang?: 'zh' | 'en';
+    }, now?: number): Promise<string | null>;
 }
 //# sourceMappingURL=intelligence.d.ts.map

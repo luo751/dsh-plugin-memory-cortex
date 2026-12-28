@@ -20,7 +20,7 @@ export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicode
 export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
 export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
 export { MemoryStore } from './store.js';
-export { AsyncDistiller, buildLocalSessionSummary, cleanSessionSummaryText, extractForgetQuery, isNoiseSessionSummary, isQuestionClause, } from './distiller.js';
+export { AsyncDistiller, buildFactBasedSessionSummary, buildLocalSessionSummary, cleanSessionSummaryText, extractForgetQuery, isNoiseSessionSummary, isQuestionClause, } from './distiller.js';
 export { extractPhoneticPhrases, toPinyinSyllables } from './phonetic.js';
 export { PromptInjector, detectTemporalHistoryIntent } from './injector.js';
 export { IntelligenceEngine } from './intelligence.js';
