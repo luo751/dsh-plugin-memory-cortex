@@ -561,6 +561,9 @@ export function migrateStoreSchema(db) {
       ON memories (profile, status, category, paused, importance DESC);
     CREATE INDEX IF NOT EXISTS idx_memories_project
       ON memories (profile, status, project_key);
+    CREATE INDEX IF NOT EXISTS idx_memories_prospective
+      ON memories (profile, status, paused, updated_at DESC)
+      WHERE trigger_condition IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_sessions_recent
       ON sessions (archived, memory_paused, last_seen_at DESC);
     CREATE TABLE IF NOT EXISTS memory_links (

@@ -130,6 +130,7 @@ export class MemoryStore {
   private _structuralVersion = 0
   private txDepth = 0
   private cachedTotalRedactions: { version: number; total: number } | null = null
+  private cachedProspectiveActive: { version: number; hasActive: boolean } | null = null
   private readonly pendingHits = new Map<string, { count: number; lastAccessedAt: number }>()
   private readonly pendingLinks = new Map<string, { a: string; b: string; weightDelta: number; now: number }>()
   private readonly pendingOutcomes: Array<{ ids: string[]; outcome: 'helpful' | 'harmful'; now: number }> = []
@@ -205,6 +206,7 @@ export class MemoryStore {
 
   private bumpMutation(structural = true): void {
     this._mutationVersion += 1
+    this.cachedProspectiveActive = null
     if (structural) {
       this._structuralVersion += 1
     }
@@ -3468,6 +3470,14 @@ export class MemoryStore {
     const hay = `${params.queryText ?? ''}\n${params.pathHint ?? ''}`.toLowerCase()
     if (hay.trim().length < 2) return null
 
+    if (
+      this.cachedProspectiveActive &&
+      this.cachedProspectiveActive.version === this._mutationVersion &&
+      !this.cachedProspectiveActive.hasActive
+    ) {
+      return null
+    }
+
     const rows = this.db
       .prepare(
         `SELECT * FROM memories
@@ -3479,10 +3489,12 @@ export class MemoryStore {
       )
       .all(this.config.profile, now) as unknown as RawMemoryRow[]
 
+    let hasUnfired = false
     for (const row of rows) {
       const rec = rowToRecord(row)
       const trig = rec.triggerCondition
       if (!trig || trig.fired) continue
+      hasUnfired = true
       if (typeof trig.afterTs === 'number' && now < trig.afterTs) continue
 
       const sharedProjectMatch = Boolean(params.projectKey && rec.projectKey === params.projectKey && !rec.sessionOnly)
@@ -3500,9 +3512,11 @@ export class MemoryStore {
           params.pathHint.toLowerCase().includes(trig.pathPattern.trim().toLowerCase()),
       )
       if (kwMatch || pathMatch) {
+        this.cachedProspectiveActive = { version: this._mutationVersion, hasActive: true }
         return rec
       }
     }
+    this.cachedProspectiveActive = { version: this._mutationVersion, hasActive: hasUnfired }
     return null
   }
 
@@ -3517,6 +3531,7 @@ export class MemoryStore {
       this.db
         .prepare('UPDATE memories SET trigger_condition = ?, last_accessed_at = MAX(last_accessed_at, ?) WHERE id = ?')
         .run(JSON.stringify(next), now, memoryId)
+      this.cachedProspectiveActive = null
     } catch {
       // ignore malformed trigger json
     }
@@ -4417,8 +4432,23 @@ export class MemoryStore {
     if (!parsed?.json) return { restored: false, imported: 0, skipped: 0 }
 
     this.runInTransaction(() => {
-      this.db.prepare('DELETE FROM memory_links').run()
-      this.db.prepare('DELETE FROM memory_revisions').run()
+      this.db
+        .prepare('DELETE FROM fts_unicode WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+        .run(this.config.profile)
+      this.db
+        .prepare('DELETE FROM fts_trigram WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+        .run(this.config.profile)
+      this.db
+        .prepare('DELETE FROM fts_cjk_gram WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+        .run(this.config.profile)
+      this.db
+        .prepare(
+          'DELETE FROM memory_links WHERE source_id IN (SELECT id FROM memories WHERE profile = ?) OR target_id IN (SELECT id FROM memories WHERE profile = ?)',
+        )
+        .run(this.config.profile, this.config.profile)
+      this.db
+        .prepare('DELETE FROM memory_revisions WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+        .run(this.config.profile)
       this.db.prepare('DELETE FROM memories WHERE profile = ?').run(this.config.profile)
     })
 

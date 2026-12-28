@@ -153,6 +153,67 @@ describe('v1.26.0 True Memory Cognition: Date Anchor, Prospective, Taint Cap, Fa
       const joined = postDecision.content.map(c => c.text).join('\n')
       assert.ok(joined.includes('[前瞻提醒]'), `Expected [前瞻提醒] on tool post-execute, got: ${joined}`)
       assert.ok(joined.includes('幂等键'))
+
+      // Verify SQLite partial index idx_memories_prospective is used (no full table scan or temp B-tree)
+      const internalSvc = svc as unknown as MemoryCortexService
+      const db = (internalSvc.store as unknown as { db: DatabaseSync }).db
+      const planRows = db
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT * FROM memories
+           WHERE profile = ? AND status = 'active' AND paused = 0
+             AND trigger_condition IS NOT NULL
+             AND (expires_at IS NULL OR expires_at > ?)
+           ORDER BY updated_at DESC
+           LIMIT 40`,
+        )
+        .all(svc.profile, Date.now()) as Array<{ detail?: string }>
+      const planText = planRows.map(r => r.detail ?? '').join(' | ')
+      assert.ok(
+        planText.includes('idx_memories_prospective'),
+        `Expected query plan to use partial index idx_memories_prospective, got: ${planText}`,
+      )
+      assert.ok(!planText.includes('USE TEMP B-TREE'), `Unexpected TEMP B-TREE in plan: ${planText}`)
+
+      // Verify 0-SQL in-memory fast path once all prospective triggers are fired
+      const origPrepare = db.prepare.bind(db)
+      let sqlCount = 0
+      // Prime cache with 0 unfired triggers
+      assert.equal(
+        internalSvc.store.findMatchingProspectiveTrigger({ queryText: 'auth billing', workspaceId: svc.workspaceId }),
+        null,
+      )
+      ;(db as unknown as { prepare: typeof db.prepare }).prepare = ((sql: string) => {
+        sqlCount += 1
+        return origPrepare(sql)
+      }) as typeof db.prepare
+      try {
+        for (let i = 0; i < 10; i += 1) {
+          assert.equal(
+            internalSvc.store.findMatchingProspectiveTrigger({ queryText: 'edit src/app.ts', pathHint: 'src/app.ts', workspaceId: svc.workspaceId }),
+            null,
+          )
+        }
+        assert.equal(sqlCount, 0, 'Hot path must execute 0 SQL queries when no active unfired prospective triggers exist')
+      } finally {
+        ;(db as unknown as { prepare: typeof db.prepare }).prepare = origPrepare
+      }
+
+      // Saving a new prospective trigger must immediately invalidate the 0-SQL cache
+      await svc.save({
+        tier: 'L2',
+        category: 'todo',
+        scope: 'workspace',
+        workspaceId: svc.workspaceId,
+        title: '下次动 router 时检查重定向',
+        content: '修改 router 文件时检查重定向循环。',
+        triggerCondition: { pathPattern: 'router.ts', fired: false },
+      })
+      const hitAfterSave = internalSvc.store.findMatchingProspectiveTrigger({
+        pathHint: 'src/router.ts',
+        workspaceId: svc.workspaceId,
+      })
+      assert.ok(hitAfterSave, 'New prospective trigger must invalidate cache and match immediately')
     } finally {
       await fork.dispose()
     }

@@ -326,6 +326,21 @@ describe('v1.25.0 OWASP ASI06 Dual-Gate, Anti-Drift, MemRL Type Guard, Rotation 
         'Pre-tidy memory trashed during tidy must be restored after snapshot rollback',
       )
 
+      // Zero orphan FTS5 ghost rows after rollback (all 3 FTS5 tables match active memories count 1:1)
+      const memCount = (db.prepare('SELECT COUNT(*) AS c FROM memories').get() as { c: number }).c
+      const ftsUnicodeCount = (db.prepare('SELECT COUNT(*) AS c FROM fts_unicode').get() as { c: number }).c
+      const ftsTrigramCount = (db.prepare('SELECT COUNT(*) AS c FROM fts_trigram').get() as { c: number }).c
+      const ftsCjkCount = (db.prepare('SELECT COUNT(*) AS c FROM fts_cjk_gram').get() as { c: number }).c
+      assert.equal(ftsUnicodeCount, memCount, 'fts_unicode must have 0 orphan ghost rows after rollback')
+      assert.equal(ftsTrigramCount, memCount, 'fts_trigram must have 0 orphan ghost rows after rollback')
+      assert.equal(ftsCjkCount, memCount, 'fts_cjk_gram must have 0 orphan ghost rows after rollback')
+
+      // Rollback again to prove repeated rollbacks never accumulate ghost FTS5 entries
+      await svc.rollbackToLastSnapshot()
+      const memCount2 = (db.prepare('SELECT COUNT(*) AS c FROM memories').get() as { c: number }).c
+      const ftsUnicodeCount2 = (db.prepare('SELECT COUNT(*) AS c FROM fts_unicode').get() as { c: number }).c
+      assert.equal(ftsUnicodeCount2, memCount2, 'Repeated rollback must not accumulate orphan FTS5 rows')
+
       // Safe VACUUM INTO hot backup + path traversal rejection
       assert.throws(() => svc.vacuumBackupTo('../escape.sqlite'), /Invalid backup destination path/)
       const backupFile = join(tmpDir, 'hot-backup.sqlite')

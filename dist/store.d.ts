@@ -26,6 +26,7 @@ export declare class MemoryStore {
     private _structuralVersion;
     private txDepth;
     private cachedTotalRedactions;
+    private cachedProspectiveActive;
     private readonly pendingHits;
     private readonly pendingLinks;
     private readonly pendingOutcomes;

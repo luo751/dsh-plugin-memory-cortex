@@ -37,6 +37,7 @@ export class MemoryStore {
     _structuralVersion = 0;
     txDepth = 0;
     cachedTotalRedactions = null;
+    cachedProspectiveActive = null;
     pendingHits = new Map();
     pendingLinks = new Map();
     pendingOutcomes = [];
@@ -103,6 +104,7 @@ export class MemoryStore {
     }
     bumpMutation(structural = true) {
         this._mutationVersion += 1;
+        this.cachedProspectiveActive = null;
         if (structural) {
             this._structuralVersion += 1;
         }
@@ -2669,6 +2671,11 @@ export class MemoryStore {
         const hay = `${params.queryText ?? ''}\n${params.pathHint ?? ''}`.toLowerCase();
         if (hay.trim().length < 2)
             return null;
+        if (this.cachedProspectiveActive &&
+            this.cachedProspectiveActive.version === this._mutationVersion &&
+            !this.cachedProspectiveActive.hasActive) {
+            return null;
+        }
         const rows = this.db
             .prepare(`SELECT * FROM memories
          WHERE profile = ? AND status = 'active' AND paused = 0
@@ -2677,11 +2684,13 @@ export class MemoryStore {
          ORDER BY updated_at DESC
          LIMIT 40`)
             .all(this.config.profile, now);
+        let hasUnfired = false;
         for (const row of rows) {
             const rec = rowToRecord(row);
             const trig = rec.triggerCondition;
             if (!trig || trig.fired)
                 continue;
+            hasUnfired = true;
             if (typeof trig.afterTs === 'number' && now < trig.afterTs)
                 continue;
             const sharedProjectMatch = Boolean(params.projectKey && rec.projectKey === params.projectKey && !rec.sessionOnly);
@@ -2699,9 +2708,11 @@ export class MemoryStore {
                 params.pathHint &&
                 params.pathHint.toLowerCase().includes(trig.pathPattern.trim().toLowerCase()));
             if (kwMatch || pathMatch) {
+                this.cachedProspectiveActive = { version: this._mutationVersion, hasActive: true };
                 return rec;
             }
         }
+        this.cachedProspectiveActive = { version: this._mutationVersion, hasActive: hasUnfired };
         return null;
     }
     /** Mark a prospective trigger as fired (one-shot consumption so it never nags repeatedly). */
@@ -2716,6 +2727,7 @@ export class MemoryStore {
             this.db
                 .prepare('UPDATE memories SET trigger_condition = ?, last_accessed_at = MAX(last_accessed_at, ?) WHERE id = ?')
                 .run(JSON.stringify(next), now, memoryId);
+            this.cachedProspectiveActive = null;
         }
         catch {
             // ignore malformed trigger json
@@ -3476,8 +3488,21 @@ export class MemoryStore {
         if (!parsed?.json)
             return { restored: false, imported: 0, skipped: 0 };
         this.runInTransaction(() => {
-            this.db.prepare('DELETE FROM memory_links').run();
-            this.db.prepare('DELETE FROM memory_revisions').run();
+            this.db
+                .prepare('DELETE FROM fts_unicode WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+                .run(this.config.profile);
+            this.db
+                .prepare('DELETE FROM fts_trigram WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+                .run(this.config.profile);
+            this.db
+                .prepare('DELETE FROM fts_cjk_gram WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+                .run(this.config.profile);
+            this.db
+                .prepare('DELETE FROM memory_links WHERE source_id IN (SELECT id FROM memories WHERE profile = ?) OR target_id IN (SELECT id FROM memories WHERE profile = ?)')
+                .run(this.config.profile, this.config.profile);
+            this.db
+                .prepare('DELETE FROM memory_revisions WHERE memory_id IN (SELECT id FROM memories WHERE profile = ?)')
+                .run(this.config.profile);
             this.db.prepare('DELETE FROM memories WHERE profile = ?').run(this.config.profile);
         });
         const res = await executeImportJson({
