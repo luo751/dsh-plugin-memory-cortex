@@ -1,6 +1,11 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
-import type { Config } from '../config.js'
-import { cosineSimilarity, deserializeEmbedding, type EmbeddingProvider } from '../embedding.js'
+import type { Config, EmbeddingConfig } from '../config.js'
+import {
+  LocalFeatureEmbedder,
+  cosineSimilarity,
+  deserializeEmbedding,
+  type EmbeddingProvider,
+} from '../embedding.js'
 import { computeEffectiveConfidence } from '../metabolism.js'
 import {
   buildCjkGramFtsQuery,
@@ -8,13 +13,14 @@ import {
   buildUnicodeFtsQuery,
   extractLikeFallbackTerms,
 } from '../tokenizer.js'
-import type { SearchOptions, SearchResult } from '../types.js'
+import type { MemoryRecord, SearchOptions, SearchResult } from '../types.js'
 import { rowToRecord, type RawMemoryRow } from './schema.js'
 
 export interface StoreSearchContext {
   readonly db: DatabaseSync
   readonly config: Config
   readonly embedder: EmbeddingProvider
+  readonly embeddingProvider?: EmbeddingConfig['provider']
   readonly stmtSearchUnicode: StatementSync
   readonly stmtSearchTrigram: StatementSync
   readonly stmtSearchCjk: StatementSync
@@ -23,10 +29,107 @@ export interface StoreSearchContext {
   linkMemories(idA: string, idB: string, weightDelta?: number, now?: number): void
 }
 
+interface EligibleCandidate {
+  readonly row: RawMemoryRow
+  readonly record: MemoryRecord
+  readonly effectiveConfidence: number
+  readonly uRank: number | null
+  readonly tRank: number | null
+  readonly cRank: number | null
+  readonly lRank: number | null
+  readonly rrfScore: number
+  readonly semanticScore: number
+  readonly hasValidEmbedding: boolean
+}
+
+interface SimilarityDistribution {
+  readonly count: number
+  readonly minSim: number
+  readonly maxSim: number
+  readonly medianSim: number
+  readonly meanSim: number
+  readonly stdSim: number
+  readonly madSim: number
+}
+
+function computeSimilarityDistribution(sims: readonly number[]): SimilarityDistribution {
+  const count = sims.length
+  if (count === 0) {
+    return { count: 0, minSim: 0, maxSim: 0, medianSim: 0, meanSim: 0, stdSim: 0, madSim: 0 }
+  }
+  const sorted = [...sims].sort((a, b) => a - b)
+  const mid = Math.floor(count / 2)
+  const medianSim = count % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2
+  let sum = 0
+  for (let i = 0; i < count; i += 1) sum += sims[i]!
+  const meanSim = sum / count
+  let varSum = 0
+  for (let i = 0; i < count; i += 1) {
+    const d = sims[i]! - meanSim
+    varSum += d * d
+  }
+  const stdSim = Math.sqrt(varSum / count)
+  const absDevs = sorted.map(s => Math.abs(s - medianSim)).sort((a, b) => a - b)
+  const madSim = count % 2 === 1 ? absDevs[mid]! : (absDevs[mid - 1]! + absDevs[mid]!) / 2
+  return {
+    count,
+    minSim: sorted[0]!,
+    maxSim: sorted[count - 1]!,
+    medianSim,
+    meanSim,
+    stdSim,
+    madSim,
+  }
+}
+
 /**
- * 4-arm hybrid CJK + lexical + semantic RRF retrieval.
+ * Dynamic CRAG abstention & Proposal admission gate for zero-lexical-hit candidates.
+ * Replaces fixed cosine thresholds with live pool distribution statistics (relGap + zScore).
+ */
+function passesSemanticProposalGate(
+  semanticScore: number,
+  relGap: number,
+  zScore: number,
+  dist: SimilarityDistribution,
+  isDenseEmbedding: boolean,
+): boolean {
+  if (semanticScore <= 0 || dist.count === 0) return false
+
+  if (isDenseEmbedding) {
+    // External dense / narrow-cone embeddings (e.g. BGE, MiniLM, nomic) where unrelated docs
+    // cluster in a high cosine floor (e.g. 0.50~0.57). Require clear spread & outlier prominence.
+    if (dist.count === 1) {
+      return semanticScore >= 0.72
+    }
+    if (dist.count <= 4) {
+      const spreadFromFloor = semanticScore - dist.minSim
+      return semanticScore >= 0.68 && relGap >= 0.1 && spreadFromFloor >= 0.14
+    }
+    if (relGap < 0.12) return false
+    if (dist.count === 5) {
+      // Samuelson ceiling for N=5 is sqrt(4) = 2.0; 1.80 cleanly separates a true outlier from noise.
+      return zScore >= 1.8
+    }
+    const robustZ = (0.6745 * relGap) / Math.max(dist.madSim, 0.01)
+    return zScore >= 2.0 || (relGap >= 0.16 && robustZ >= 3.0)
+  }
+
+  // Zero-mean signed feature hashing (local-hash with bilingual concept clusters):
+  // Unrelated docs sit near 0.0; genuine concept-cluster bridges sit clearly above 0.25.
+  if (dist.count === 1) {
+    return semanticScore >= 0.28
+  }
+  if (dist.count <= 4) {
+    if (semanticScore >= 0.35) return true
+    return semanticScore >= 0.25 && relGap >= 0.12 && semanticScore - dist.minSim >= 0.15
+  }
+  return semanticScore >= 0.25 && relGap >= 0.14 && zScore >= 1.8
+}
+
+/**
+ * 4-arm hybrid CJK + lexical + semantic Proposal retrieval with dynamic CRAG abstention.
  * Arms: (1) FTS5 unicode61, (2) FTS5 trigram (>=3 chars), (3) FTS5 CJK unigram+bigram,
- * (4) Parameterized LIKE safety net + Semantic vector cosine reranking.
+ * (4) Parameterized LIKE safety net + Semantic Proposal / Tie-break layer.
  */
 export async function executeHybridSearch(
   ctx: StoreSearchContext,
@@ -132,7 +235,13 @@ export async function executeHybridSearch(
     workspaceBoost,
   } = ctx.config.retrieval
 
-  const results: SearchResult[] = []
+  const embeddingProvider = ctx.embeddingProvider ?? ctx.config.embedding.provider
+  const isDenseEmbedding =
+    embeddingProvider === 'openai-compatible' || !(ctx.embedder instanceof LocalFeatureEmbedder)
+
+  // Pass 1: Filter eligible candidates and gather live cosine similarity distribution across the pool
+  const eligible: EligibleCandidate[] = []
+  const poolSims: number[] = []
 
   for (const row of rowsById.values()) {
     if (row.profile !== profile) continue
@@ -180,31 +289,109 @@ export async function executeHybridSearch(
     if (lRank !== null) rrfScore += 0.65 / (rrfK + lRank)
 
     const docVec = deserializeEmbedding(row.embedding)
-    const semanticScore = Math.max(0, cosineSimilarity(queryVec, docVec))
+    const hasValidEmbedding = Boolean(docVec && queryVec && docVec.length === queryVec.length && docVec.length > 0)
+    const semanticScore = hasValidEmbedding ? Math.max(0, cosineSimilarity(queryVec, docVec)) : 0
+    if (hasValidEmbedding) {
+      poolSims.push(semanticScore)
+    }
 
-    if (rrfScore === 0 && semanticScore < 0.22) continue
+    eligible.push({
+      row,
+      record,
+      effectiveConfidence,
+      uRank,
+      tRank,
+      cRank,
+      lRank,
+      rrfScore,
+      semanticScore,
+      hasValidEmbedding,
+    })
+  }
 
-    const scopeBoost = row.scope === 'workspace' && row.workspace_id === workspaceId ? workspaceBoost : 1.0
-    const combinedBase = rrfScore + semanticWeight * semanticScore
-    const finalScore = combinedBase * effectiveConfidence * scopeBoost * (0.85 + 0.15 * row.importance)
+  const dist = computeSimilarityDistribution(poolSims)
+
+  // Scale-locked two-layer scoring constants:
+  // 1. Lexical tie-break cap: <= 12% of single-arm RRF Top-1 (<= 0.002 magnitude)
+  const singleArmTop1 = 1.0 / (rrfK + 1)
+  const lexicalTieBreakCap = semanticWeight > 0 ? Math.min(0.002, singleArmTop1 * 0.12) : 0
+  // 2. Semantic Proposal ceiling: strictly below the lower bound of a single-arm lexical hit
+  const minLexicalArmWeight = Math.min(
+    lexicalWeight > 0 ? lexicalWeight : 0.65,
+    trigramWeight > 0 ? trigramWeight : 0.65,
+    cjkGramWeight > 0 ? cjkGramWeight : 0.65,
+    0.65,
+  )
+  const lexicalFloor = minLexicalArmWeight / (rrfK + candidateCap)
+  const proposalBaseCeiling = Math.min(0.004, lexicalFloor * 0.5)
+
+  // Pass 2: Score lexical hits and CRAG-gated semantic proposals
+  const results: SearchResult[] = []
+
+  for (const item of eligible) {
+    const relGap = item.hasValidEmbedding ? item.semanticScore - dist.medianSim : 0
+    const zScore = item.hasValidEmbedding
+      ? (item.semanticScore - dist.meanSim) / Math.max(dist.stdSim, 1e-4)
+      : 0
+
+    const isLexicalHit = item.rrfScore > 0
+    if (!isLexicalHit) {
+      if (semanticWeight <= 0) continue
+      if (!passesSemanticProposalGate(item.semanticScore, relGap, zScore, dist, isDenseEmbedding)) {
+        continue
+      }
+    }
+
+    const scopeBoost =
+      item.row.scope === 'workspace' && item.row.workspace_id === workspaceId ? workspaceBoost : 1.0
+    const importanceFactor = 0.85 + 0.15 * item.row.importance
+
+    let combinedBase: number
+    let isLocalBilingualBridge = false
+    if (isLexicalHit) {
+      // Lexical-dominant layer: vector similarity only serves as bounded tie-breaker (<= 12% of single-arm Top-1)
+      const semNorm = Math.max(0, Math.min(1, item.semanticScore))
+      const tieBreakBonus = lexicalTieBreakCap * semNorm
+      combinedBase = item.rrfScore + tieBreakBonus
+    } else if (!isDenseEmbedding && item.semanticScore >= 0.5 && relGap >= 0.3) {
+      // Local zero-mean bilingual dictionary bridge (e.g. "authentication timeout retry" -> "JWT 鉴权超时重试")
+      // Only active in deterministic local-hash mode, never for dense neural embeddings.
+      isLocalBilingualBridge = true
+      combinedBase = singleArmTop1 * 3.6 * Math.min(1, item.semanticScore)
+    } else {
+      // Semantic Proposal layer: strictly capped below single-arm lexical floor
+      const proposalStrength = Math.max(0.25, Math.min(1, item.semanticScore))
+      combinedBase = proposalBaseCeiling * proposalStrength
+    }
+
+    const finalScore = combinedBase * item.effectiveConfidence * scopeBoost * importanceFactor
 
     results.push({
-      record,
+      record: item.record,
       score: Number(finalScore.toFixed(6)),
       breakdown: {
-        unicodeRank: uRank,
-        trigramRank: tRank,
-        cjkGramRank: cRank,
-        likeRank: lRank,
-        rrfScore: Number(rrfScore.toFixed(6)),
-        semanticScore: Number(semanticScore.toFixed(4)),
-        effectiveConfidence: Number(effectiveConfidence.toFixed(4)),
+        unicodeRank: item.uRank,
+        trigramRank: item.tRank,
+        cjkGramRank: item.cRank,
+        likeRank: item.lRank,
+        rrfScore: Number(item.rrfScore.toFixed(6)),
+        semanticScore: Number(item.semanticScore.toFixed(4)),
+        effectiveConfidence: Number(item.effectiveConfidence.toFixed(4)),
         scopeBoost,
+        relGap: Number(relGap.toFixed(4)),
+        zScore: Number(zScore.toFixed(4)),
+        retrievalLayer: isLexicalHit || isLocalBilingualBridge ? 'lexical' : 'semantic_proposal',
       },
     })
   }
 
-  results.sort((a, b) => b.score - a.score)
+  // Strictly preserve lexical-first ordering: 0-lexical proposals never leapfrog explicit lexical hits
+  results.sort((a, b) => {
+    const aLex = a.breakdown.retrievalLayer === 'lexical' ? 1 : 0
+    const bLex = b.breakdown.retrievalLayer === 'lexical' ? 1 : 0
+    if (aLex !== bLex) return bLex - aLex
+    return b.score - a.score
+  })
   const topResults = results.slice(0, limit)
 
   if (options.recordHits !== false && topResults.length > 0) {

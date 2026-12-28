@@ -4,14 +4,92 @@ const CJK_STOP_CHARS = new Set([
     '的', '了', '在', '是', '我', '有', '和', '就', '不', '人', '都', '一', '个', '上', '也', '很',
     '到', '说', '要', '去', '你', '会', '着', '没', '看', '好', '自', '这', '那', '中', '为', '与',
     '及', '对', '把', '被', '让', '给', '从', '向', '用', '而', '或', '并', '且', '但', '如', '若',
-    '么', '吗', '呢', '吧', '啊', '呀', '哦', '嗯', '请', '帮', '把', '将', '之',
+    '么', '吗', '呢', '吧', '啊', '呀', '哦', '嗯', '请', '帮', '将', '之', '哪', '啥', '谁', '嘛',
+    '啦', '呗', '哈', '里', '儿',
 ]);
+/**
+ * Colloquial Chinese question shells and high-frequency functional phrases
+ * stripped when isolating high-information content terms.
+ * Ordered longest-first for greedy matching.
+ */
+const CJK_COLLOQUIAL_STOP_PHRASES = [
+    // 4-char shells
+    '帮我看看', '帮我查查', '帮我找找', '帮我看下', '帮我查下', '请问一下', '问你一下',
+    '知不知道', '记不记得', '怎么回事', '什么意思', '什么地方', '什么时候', '为什么会',
+    '到底怎么', '最后怎么', '后来怎么', '改到哪里', '改到哪儿', '放到哪里', '放到哪儿',
+    // 3-char shells
+    '请问下', '问一下', '看一下', '查一下', '找一下', '是什么', '是多少', '在哪里', '在哪儿',
+    '去哪里', '去哪儿', '到哪里', '到哪儿', '为什么', '怎么样', '有没有', '是不是', '能不能',
+    '要不要', '还记得', '记得吗', '知道吗', '哪去了', '改成了', '变成了', '换成了', '移到了',
+    // 2-char functional & colloquial phrases
+    '请问', '帮我', '看看', '看下', '查查', '查下', '找找', '问下', '之前', '以前', '先前',
+    '刚才', '刚刚', '上次', '上回', '那个', '这个', '哪个', '哪些', '这些', '那些', '什么',
+    '哪里', '哪儿', '哪边', '怎么', '如何', '为何', '后来', '然后', '到底', '究竟', '曾经',
+    '已经', '本来', '原本', '原来', '改到', '改成', '改为', '变成', '变为', '换成', '移到',
+    '去了', '来了', '多少', '几个', '一下', '关于', '以及', '还有', '或者', '还是', '但是',
+    '不过',
+];
+const CJK_COLLOQUIAL_STOP_RE = new RegExp(CJK_COLLOQUIAL_STOP_PHRASES.join('|'), 'g');
+/** Pure modal / structural particles safely trimmed from content segment boundaries. */
+const CJK_EDGE_PARTICLE_START_RE = /^[的了呢吗吧啊呀哦嗯啦嘛呗]+/;
+const CJK_EDGE_PARTICLE_END_RE = /[的了呢吗吧啊呀哦嗯啦嘛呗]+$/;
+/** High-frequency functional bigrams that must never carry lexical recall on their own. */
+const CJK_STOP_BIGRAMS = new Set([
+    ...CJK_COLLOQUIAL_STOP_PHRASES.filter(p => Array.from(p).length === 2),
+    '是的', '的是', '了吗', '了呢', '的吗', '的呢', '我在', '你在', '他在', '我们', '你们', '他们',
+    '咱们', '可以', '不能', '没有', '不是', '就是', '还是', '或者', '但是', '不过', '所以', '因为',
+    '如果', '要是', '正在', '一直', '总是', '好像', '大概', '可能', '应该', '非常', '特别', '比较',
+    '有点', '一点', '一些', '这里', '那里', '这儿', '那儿', '这边', '那边', '这么', '那么', '这样',
+    '那样',
+]);
+export function isCjkStopChar(ch) {
+    return CJK_STOP_CHARS.has(ch);
+}
+export function isCjkStopBigram(bg) {
+    if (CJK_STOP_BIGRAMS.has(bg))
+        return true;
+    const chars = Array.from(bg);
+    return chars.length === 2 && CJK_STOP_CHARS.has(chars[0]) && CJK_STOP_CHARS.has(chars[1]);
+}
 const ASCII_STOP_WORDS = new Set([
     'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'was', 'were', 'been',
     'have', 'has', 'had', 'not', 'but', 'can', 'will', 'all', 'any', 'our', 'you', 'your',
 ]);
 const CJK_RUN_RE = /[\u3400-\u9FFF\uF900-\uFAFF]+/g;
 const ASCII_TOKEN_RE = /[A-Za-z0-9_@./-]{2,}/g;
+function isPureStopCjkSegment(segment) {
+    const chars = Array.from(segment);
+    if (chars.length === 0)
+        return true;
+    if (chars.length === 2 && CJK_STOP_BIGRAMS.has(segment))
+        return true;
+    return chars.every(ch => CJK_STOP_CHARS.has(ch));
+}
+/**
+ * Strip Chinese colloquial question shells and functional glue phrases to extract
+ * high-information CJK content segments (e.g. "请问之前那个放映会后来改到哪里去了？" -> ["放映会"]).
+ */
+export function extractCjkContentTerms(text) {
+    if (!text)
+        return [];
+    const terms = [];
+    const seen = new Set();
+    for (const match of text.matchAll(CJK_RUN_RE)) {
+        const stripped = match[0].replace(CJK_COLLOQUIAL_STOP_RE, ' ');
+        for (const rawPart of stripped.split(' ')) {
+            const cleaned = rawPart
+                .replace(CJK_EDGE_PARTICLE_START_RE, '')
+                .replace(CJK_EDGE_PARTICLE_END_RE, '');
+            if (!cleaned || isPureStopCjkSegment(cleaned))
+                continue;
+            if (!seen.has(cleaned)) {
+                seen.add(cleaned);
+                terms.push(cleaned);
+            }
+        }
+    }
+    return terms;
+}
 /** Extract CJK character unigrams and overlapping bigrams for O(log N) FTS5 indexing. */
 export function buildCjkGrams(text) {
     if (!text)
@@ -81,6 +159,8 @@ export function buildUnicodeFtsQuery(query) {
 /**
  * Build safe FTS5 MATCH expression for the trigram arm.
  * Strictly includes only segments with length >= 3 characters so FTS5 trigram never receives short terms.
+ * Extracts stripped high-information Chinese content substrings alongside 4-8 char colloquial runs
+ * so queries like "放映会改到哪里了" also match "放映会".
  */
 export function buildTrigramFtsQuery(query) {
     const phrases = [];
@@ -94,15 +174,25 @@ export function buildTrigramFtsQuery(query) {
     };
     for (const match of query.matchAll(CJK_RUN_RE)) {
         const run = match[0];
-        const chars = Array.from(run);
-        if (chars.length >= 3 && chars.length <= 8) {
-            add(run);
-        }
-        else if (chars.length > 8) {
-            // Sliding 4-char windows for long continuous Chinese clauses
-            for (let i = 0; i <= chars.length - 4; i += 2) {
-                add(chars.slice(i, i + 4).join(''));
+        const contentTerms = extractCjkContentTerms(run);
+        // Skip pure colloquial/stopword runs (no real content terms)
+        if (contentTerms.length === 0)
+            continue;
+        for (const term of contentTerms) {
+            const termChars = Array.from(term);
+            if (termChars.length >= 3 && termChars.length <= 8) {
+                add(term);
             }
+            else if (termChars.length > 8) {
+                for (let i = 0; i <= termChars.length - 4; i += 2) {
+                    add(termChars.slice(i, i + 4).join(''));
+                }
+                add(termChars.slice(termChars.length - 4).join(''));
+            }
+        }
+        const runChars = Array.from(run);
+        if (runChars.length >= 3 && runChars.length <= 8) {
+            add(run);
         }
     }
     for (const token of extractAsciiTokens(query)) {
@@ -111,42 +201,40 @@ export function buildTrigramFtsQuery(query) {
     }
     if (phrases.length === 0)
         return null;
-    return phrases.slice(0, 12).join(' OR ');
+    return phrases.slice(0, 16).join(' OR ');
 }
 /**
  * Build safe FTS5 MATCH expression for the CJK unigram+bigram arm.
- * Handles 1-2 char Chinese terms (e.g. "锁", "死锁", "缓存") via inverted BM25 index.
+ * Prioritizes content-term bigrams and non-stop unigrams after stripping colloquial shells,
+ * preventing pure functional stopword bigrams (e.g. "之前", "那个", "哪里") from driving recall alone.
  */
 export function buildCjkGramFtsQuery(query) {
     const bigrams = [];
     const unigrams = [];
     const seen = new Set();
-    for (const match of query.matchAll(CJK_RUN_RE)) {
-        const chars = Array.from(match[0]);
+    const contentTerms = extractCjkContentTerms(query);
+    for (const term of contentTerms) {
+        const chars = Array.from(term);
         if (chars.length === 1) {
             const ch = chars[0];
-            if (!seen.has(ch)) {
+            if (!CJK_STOP_CHARS.has(ch) && !seen.has(ch)) {
                 seen.add(ch);
                 unigrams.push(quoteFtsToken(ch));
             }
             continue;
         }
-        for (let i = 0; i < chars.length; i += 1) {
+        for (let i = 0; i < chars.length - 1; i += 1) {
             const ch = chars[i];
-            if (i + 1 < chars.length) {
-                const bg = ch + chars[i + 1];
-                if (!seen.has(bg)) {
-                    seen.add(bg);
-                    bigrams.push(quoteFtsToken(bg));
-                }
-            }
-            if (!CJK_STOP_CHARS.has(ch) && !seen.has(ch)) {
-                seen.add(ch);
-                unigrams.push(quoteFtsToken(ch));
+            const nextCh = chars[i + 1];
+            const bg = ch + nextCh;
+            const bothStop = CJK_STOP_CHARS.has(ch) && CJK_STOP_CHARS.has(nextCh);
+            if (!CJK_STOP_BIGRAMS.has(bg) && !bothStop && !seen.has(bg)) {
+                seen.add(bg);
+                bigrams.push(quoteFtsToken(bg));
             }
         }
     }
-    const combined = [...bigrams, ...unigrams].slice(0, 18);
+    const combined = [...bigrams, ...unigrams].slice(0, 24);
     if (combined.length === 0)
         return null;
     return combined.join(' OR ');
@@ -163,13 +251,17 @@ export function extractLikeFallbackTerms(query) {
         }
     };
     for (const match of query.matchAll(CJK_RUN_RE)) {
-        const chars = Array.from(match[0]);
-        if (chars.length <= 2) {
-            add(match[0]);
+        const run = match[0];
+        const chars = Array.from(run);
+        if (chars.length <= 2 && !isPureStopCjkSegment(run)) {
+            add(run);
         }
     }
     const trimmed = query.trim();
-    if (terms.length === 0 && trimmed.length >= 1 && trimmed.length <= 16) {
+    if (terms.length === 0 &&
+        trimmed.length >= 1 &&
+        trimmed.length <= 16 &&
+        (extractAsciiTokens(trimmed).length > 0 || extractCjkContentTerms(trimmed).length > 0)) {
         add(trimmed);
     }
     return terms.slice(0, 4);

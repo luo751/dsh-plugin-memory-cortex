@@ -1,3 +1,10 @@
+export declare function isCjkStopChar(ch: string): boolean;
+export declare function isCjkStopBigram(bg: string): boolean;
+/**
+ * Strip Chinese colloquial question shells and functional glue phrases to extract
+ * high-information CJK content segments (e.g. "请问之前那个放映会后来改到哪里去了？" -> ["放映会"]).
+ */
+export declare function extractCjkContentTerms(text: string): string[];
 /** Extract CJK character unigrams and overlapping bigrams for O(log N) FTS5 indexing. */
 export declare function buildCjkGrams(text: string): string;
 /** Extract clean alphanumeric/identifier tokens for FTS5 unicode61 query. */
@@ -7,11 +14,14 @@ export declare function buildUnicodeFtsQuery(query: string): string | null;
 /**
  * Build safe FTS5 MATCH expression for the trigram arm.
  * Strictly includes only segments with length >= 3 characters so FTS5 trigram never receives short terms.
+ * Extracts stripped high-information Chinese content substrings alongside 4-8 char colloquial runs
+ * so queries like "放映会改到哪里了" also match "放映会".
  */
 export declare function buildTrigramFtsQuery(query: string): string | null;
 /**
  * Build safe FTS5 MATCH expression for the CJK unigram+bigram arm.
- * Handles 1-2 char Chinese terms (e.g. "锁", "死锁", "缓存") via inverted BM25 index.
+ * Prioritizes content-term bigrams and non-stop unigrams after stripping colloquial shells,
+ * preventing pure functional stopword bigrams (e.g. "之前", "那个", "哪里") from driving recall alone.
  */
 export declare function buildCjkGramFtsQuery(query: string): string | null;
 /** Extract short terms (1-2 chars or symbol-heavy tokens) for parameterized LIKE fallback. */

@@ -1,4 +1,4 @@
-import { extractAsciiTokens } from './tokenizer.js';
+import { extractAsciiTokens, isCjkStopBigram, isCjkStopChar } from './tokenizer.js';
 /**
  * Bilingual software-engineering synonym clusters enabling cross-language
  * (English <-> Chinese) semantic recall with zero external model downloads.
@@ -107,14 +107,20 @@ export class LocalFeatureEmbedder {
                     matchedClusters.add(cid);
             }
         }
-        // 2. CJK bigrams + unigrams + concept cluster substring matching
+        // 2. CJK bigrams + unigrams (excluding pure functional stopwords) + concept cluster substring matching
         const cjkRuns = text.match(/[\u3400-\u9FFF\uF900-\uFAFF]+/g) ?? [];
         for (const run of cjkRuns) {
             const chars = Array.from(run);
             for (let i = 0; i < chars.length; i += 1) {
-                addFeature(`c1:${chars[i]}`, 0.35);
+                const ch = chars[i];
+                if (!isCjkStopChar(ch)) {
+                    addFeature(`c1:${ch}`, 0.35);
+                }
                 if (i + 1 < chars.length) {
-                    addFeature(`c2:${chars[i]}${chars[i + 1]}`, 1.1);
+                    const bg = ch + chars[i + 1];
+                    if (!isCjkStopBigram(bg)) {
+                        addFeature(`c2:${bg}`, 1.1);
+                    }
                 }
             }
             for (let t = 0; t < CJK_TERM_CLUSTERS.length; t += 1) {

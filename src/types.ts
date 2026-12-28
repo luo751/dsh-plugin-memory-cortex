@@ -296,6 +296,9 @@ export interface SearchArmScores {
   readonly semanticScore: number
   readonly effectiveConfidence: number
   readonly scopeBoost: number
+  readonly relGap?: number
+  readonly zScore?: number
+  readonly retrievalLayer?: 'lexical' | 'semantic_proposal'
 }
 
 /** Single ranked memory search result. */

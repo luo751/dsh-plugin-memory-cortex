@@ -16,7 +16,7 @@ export const name = 'memory-cortex';
 export { Config } from './config.js';
 export { computeProjectMemoryKey, computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
 export { PrivacyGuard, PrivacyInterceptError, shannonEntropy } from './privacy.js';
-export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, computeJaccardSimilarity, estimateTokens, packWithinBudget, truncateToTokenBudget, } from './tokenizer.js';
+export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, computeJaccardSimilarity, estimateTokens, extractCjkContentTerms, packWithinBudget, truncateToTokenBudget, } from './tokenizer.js';
 export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
 export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
 export { MemoryStore } from './store.js';

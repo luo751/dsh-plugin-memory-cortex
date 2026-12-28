@@ -73,6 +73,7 @@ export {
   computeFingerprint,
   computeJaccardSimilarity,
   estimateTokens,
+  extractCjkContentTerms,
   packWithinBudget,
   truncateToTokenBudget,
 } from './tokenizer.js'

@@ -1927,6 +1927,7 @@ export class MemoryStore {
             db: this.db,
             config: this.config,
             embedder: this.embedder,
+            embeddingProvider: this.activeEmbeddingConfig.provider,
             stmtSearchUnicode: this.stmtSearchUnicode,
             stmtSearchTrigram: this.stmtSearchTrigram,
             stmtSearchCjk: this.stmtSearchCjk,
