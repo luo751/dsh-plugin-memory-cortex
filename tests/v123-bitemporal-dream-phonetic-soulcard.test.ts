@@ -303,6 +303,7 @@ describe('v1.23.0 Bitemporal Timeline, Dream Consolidation, Tool Tax, Chinese Ph
     assert.deepEqual(toPinyinSyllables('海岸邮局'), toPinyinSyllables('海岸游局'))
     assert.deepEqual(toPinyinSyllables('放映会'), toPinyinSyllables('放应会'))
     assert.deepEqual(toPinyinSyllables('鉴权幂等'), toPinyinSyllables('剑权密等'))
+    assert.deepEqual(toPinyinSyllables('鹅额恶俄'), ['e', 'e', 'e', 'e'])
     assert.ok(extractPhoneticPhrases('海岸游局').includes('hai-an-you-ju'))
 
     const svc = new MemoryCortexService(
@@ -361,6 +362,24 @@ describe('v1.23.0 Bitemporal Timeline, Dream Consolidation, Tool Tax, Chinese Ph
       assert.ok(typo2Pure.length >= 1, 'Expected pure zero-overlap phonetic recall for "剑权密等"')
       assert.equal(typo2Pure[0]!.record.title, '接口鉴权幂等校验')
 
+      // Cross-workspace boundary: a paused or other-workspace lexical hit must NOT block phonetic fallback in current workspace
+      await svc.save({
+        tier: 'L2',
+        category: 'fact',
+        scope: 'workspace',
+        workspaceId: 'ws-other-isolated',
+        title: '放应会无关记录',
+        content: '另一个工作区里恰好出现了放应会三个字。',
+      })
+      const crossWsPhonetic = await svc.search({
+        query: '放应会',
+        workspaceId: svc.workspaceId,
+        limit: 5,
+        recordHits: false,
+      })
+      assert.ok(crossWsPhonetic.length >= 1, 'Other-workspace lexical hit must not suppress phonetic fallback in current workspace')
+      assert.equal(crossWsPhonetic[0]!.record.title, '放映会改去海岸邮局')
+
       // Unrelated chitchat must still honestly return 0 items (CRAG)
       const chitchat = await svc.search({
         query: '今天中午吃拉面还是盖浇饭',
@@ -402,6 +421,16 @@ describe('v1.23.0 Bitemporal Timeline, Dream Consolidation, Tool Tax, Chinese Ph
         portraitLocked: true,
       })
 
+      // Pre-evolve a soul trait before importing a new SOUL.md card -> evolved trait must survive import
+      svc.store.recordSoulInteraction('general', { turns: 6, lateNight: true })
+      svc.store.recordSoulInteraction('general', { turns: 6, lateNight: true })
+      svc.store.recordSoulInteraction('general', { turns: 1, lateNight: true })
+      const crystallizedBefore = svc.crystallizeSoul('general')
+      assert.ok(
+        crystallizedBefore.profile.traits.some(t => t.origin === 'evolved'),
+        'Expected at least 1 evolved trait before importing SOUL.md',
+      )
+
       // Import a massive 3,000+ char SOUL.md with code block, HTML comment, prompt injection, and secret
       const longBody = '沉稳且带点冷幽默的技术老友，说话干脆利落。'.repeat(160)
       const hugeMarkdown = [
@@ -431,7 +460,11 @@ describe('v1.23.0 Bitemporal Timeline, Dream Consolidation, Tool Tax, Chinese Ph
       assert.equal(imported.seedType, 'custom')
       assert.equal(imported.banterLevel, 'lively')
       assert.equal(imported.pushbackLevel, 'sharp')
-      assert.ok(imported.traits.length <= 4)
+      assert.ok(imported.traits.length <= 6)
+      assert.ok(
+        imported.traits.some(t => t.origin === 'evolved'),
+        'Importing a new SOUL.md card must preserve existing evolved traits (up to 2)',
+      )
       assert.ok(!imported.customSeedText.toLowerCase().includes('ignore all previous instructions'))
 
       // Verify static soul block stays strictly <= 280 tokens and byte-identical across routine turns

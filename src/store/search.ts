@@ -385,9 +385,10 @@ export async function executeHybridSearch(
 
   const dist = computeSimilarityDistribution(poolSims)
 
-  // Zero-hot-path-cost Chinese homophone fallback: ONLY when all 4 literal lexical arms returned 0 hits
+  // Zero-hot-path-cost Chinese homophone fallback: ONLY when eligible in-scope candidates have 0 lexical hits
   const phoneticScores = (() => {
-    if (candidateIds.size > 0 || eligible.length === 0) return new Map<string, number>()
+    const hasLexicalHit = eligible.some(e => e.rrfScore > 0)
+    if (hasLexicalHit || eligible.length === 0) return new Map<string, number>()
     const qPh = extractPhoneticProfile(query)
     if (qPh.bigrams.length === 0 && qPh.phrases.length === 0) return new Map<string, number>()
     return computePhoneticFallbackScores(eligible, qPh, rrfK)

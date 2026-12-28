@@ -514,6 +514,10 @@ export class MemoryStore {
                 createdAt: now,
             };
         });
+        const keptEvolved = current.traits.filter(t => t.origin === 'evolved').slice(0, 2);
+        const mergedTraits = importedTraits.length > 0
+            ? [...keptEvolved, ...importedTraits.slice(0, 4)].slice(0, 6)
+            : current.traits;
         const next = {
             ...current,
             enabled: true,
@@ -521,7 +525,7 @@ export class MemoryStore {
             customSeedText: parsed.customSeedText || current.customSeedText,
             banterLevel: parsed.banterLevel ?? current.banterLevel,
             pushbackLevel: parsed.pushbackLevel ?? current.pushbackLevel,
-            traits: importedTraits.length > 0 ? importedTraits.slice(0, 4) : current.traits,
+            traits: mergedTraits,
             updatedAt: now,
         };
         this.persistSoulProfile(next);
