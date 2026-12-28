@@ -299,6 +299,14 @@ export interface SearchArmScores {
   readonly relGap?: number
   readonly zScore?: number
   readonly retrievalLayer?: 'lexical' | 'semantic_proposal'
+  readonly phoneticFallback?: boolean
+}
+
+export interface KnownGoodSnapshotInfo {
+  readonly createdAt: number
+  readonly reason: 'tidy' | 'import' | 'manual'
+  readonly memoryCount: number
+  readonly bytes: number
 }
 
 /** Single ranked memory search result. */
@@ -989,6 +997,9 @@ export interface MemoryCortexApi {
   recordSessionDeadEnd(sessionId: string, workspaceId: string, summary: string): void
   markSessionCompacted(sessionId: string): void
   importJson(jsonText: string): Promise<{ imported: number; skipped: number }>
+  getLastSnapshotInfo?(): KnownGoodSnapshotInfo | null
+  rollbackToLastSnapshot?(): Promise<{ restored: boolean; imported: number; skipped: number; reason?: string }>
+  vacuumBackupTo?(destPath: string): void
   renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string): string
   renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string): string
   recallFallbackForPreview?(params: {

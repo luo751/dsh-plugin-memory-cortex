@@ -44,6 +44,12 @@ export declare function synthesizeUserPortrait(memories: readonly MemoryRecord[]
  * prompt prefix stays byte-identical between routine turns.
  */
 export declare function renderStaticSoulBlock(profile: SoulProfile, lang: UiLanguage, privacy: PrivacyGuard): string;
+/**
+ * Render a single-shot post-compaction persona re-anchor cue (ContextEcho anti-drift defense).
+ * Consumed once right after compaction so long sessions do not drift back to generic assistant tone,
+ * while leaving the pinned system prefix untouched for KV-Cache stability.
+ */
+export declare function renderCompactionSoulAnchor(profile: SoulProfile, lang: UiLanguage, privacy: PrivacyGuard): string;
 export interface ParsedSoulCard {
     readonly customSeedText: string;
     readonly traits: readonly string[];

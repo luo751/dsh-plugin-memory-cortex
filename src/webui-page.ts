@@ -704,8 +704,10 @@ ${WEBUI_STYLES}
         <button type="button" class="btn" id="exportMdBtn">${t['exportMdBtn']}</button>
         <button type="button" class="btn" id="syncAgentsBtn">${t['syncAgentsBtn']}</button>
         <button type="button" class="btn" id="importJsonBtn">${t['importJsonBtn']}</button>
+        <button type="button" class="btn" id="rollbackSnapshotBtn" style="display:none;">${t['rollbackSnapshotBtn']}</button>
         <input id="importFileInput" type="file" accept=".json,application/json" style="display:none;" />
       </div>
+      <div id="rollbackSnapshotMeta" style="display:none;margin-top:8px;font-size:11.5px;color:var(--text-muted);"></div>
     </div>
   </div>
 

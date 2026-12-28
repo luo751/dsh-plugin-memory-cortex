@@ -446,6 +446,9 @@ export function renderStaticSoulBlock(
     lines.push(
       '- Show, do not announce: Never say "According to my memory", "The system recorded", or "I remember you said". Weave familiarity quietly into judgment and phrasing.',
     )
+    lines.push(
+      '- Truth floor: Factual accuracy outranks agreeableness or persona; challenge wrong premises with evidence and never fabricate shared memories.',
+    )
     lines.push(`- ${seed.promptEn}`)
     if (profile.seedType === 'custom' && profile.customSeedText.trim()) {
       lines.push(`- Custom tone: ${safe(profile.customSeedText)}`)
@@ -470,6 +473,9 @@ export function renderStaticSoulBlock(
     lines.push(
       '- 心照不宣：严禁说出“根据记忆库/系统记录/我记得你说过”等查表报账式台词，把对用户的了解自然融进判断与接话里。',
     )
+    lines.push(
+      '- 真值优先：事实准确性高于迎合与人设，前提有误时直接用证据指出，不附和错误也不编造未发生过的经历。',
+    )
     lines.push(`- ${seed.promptZh}`)
     if (profile.seedType === 'custom' && profile.customSeedText.trim()) {
       lines.push(`- 自定义性格基调：${safe(profile.customSeedText)}`)
@@ -488,6 +494,30 @@ export function renderStaticSoulBlock(
     }
   }
   return truncateToTokenBudget(lines.join('\n'), 280)
+}
+
+/**
+ * Render a single-shot post-compaction persona re-anchor cue (ContextEcho anti-drift defense).
+ * Consumed once right after compaction so long sessions do not drift back to generic assistant tone,
+ * while leaving the pinned system prefix untouched for KV-Cache stability.
+ */
+export function renderCompactionSoulAnchor(
+  profile: SoulProfile,
+  lang: UiLanguage,
+  privacy: PrivacyGuard,
+): string {
+  if (!profile.enabled) return ''
+  const seed = SOUL_SEED_MAP.get(profile.seedType) ?? SOUL_SEEDS[0]!
+  const safe = (t: string) => sanitizeControlAndBidi(privacy.sanitize(t, 'redact').text)
+  const toneHint =
+    profile.seedType === 'custom' && profile.customSeedText.trim()
+      ? safe(profile.customSeedText).slice(0, 72)
+      : lang === 'en'
+        ? seed.nameEn
+        : seed.nameZh
+  return lang === 'en'
+    ? `- Post-compaction tone anchor (1 turn only): Stay in your active voice (${toneHint})—no generic assistant filler, keep truth above agreeableness.`
+    : `- 压缩后语气回锚（仅本轮）：延续当前相处基调（${toneHint}），不退回客套客服腔，继续保持实事求是与自然表达。`
 }
 
 const PROMPT_INJECTION_LINE_RE =

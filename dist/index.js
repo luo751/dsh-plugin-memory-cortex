@@ -15,7 +15,7 @@ import { MemoryWebUiServer } from './webui.js';
 export const name = 'memory-cortex';
 export { Config } from './config.js';
 export { computeProjectMemoryKey, computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
-export { PrivacyGuard, PrivacyInterceptError, shannonEntropy } from './privacy.js';
+export { PrivacyGuard, PrivacyInterceptError, detectMemoryPoisoning, shannonEntropy, stripInvisibleChars, } from './privacy.js';
 export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, computeJaccardSimilarity, estimateTokens, extractCjkContentTerms, packWithinBudget, truncateToTokenBudget, } from './tokenizer.js';
 export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
 export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
@@ -1081,6 +1081,15 @@ export class MemoryCortexService {
     }
     async importJson(jsonText) {
         return this.store.importJson(jsonText);
+    }
+    getLastSnapshotInfo() {
+        return this.store.getLastSnapshotInfo();
+    }
+    async rollbackToLastSnapshot() {
+        return this.store.rollbackToLastSnapshot();
+    }
+    vacuumBackupTo(destPath) {
+        this.store.vacuumBackupTo(destPath);
     }
     renderPinnedSection(workspaceId, personaId, sessionId, projectKey, isSubagent = false) {
         const targetWs = workspaceId ?? this.workspaceId;

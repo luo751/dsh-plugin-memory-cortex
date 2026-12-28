@@ -424,6 +424,7 @@ export async function executeHybridSearch(ctx, options) {
                 relGap: Number(relGap.toFixed(4)),
                 zScore: Number(zScore.toFixed(4)),
                 retrievalLayer: isLexicalHit || isLocalBilingualBridge ? 'lexical' : 'semantic_proposal',
+                phoneticFallback: item.rrfScore === 0 && phoneticRrf > 0,
             },
         });
     }

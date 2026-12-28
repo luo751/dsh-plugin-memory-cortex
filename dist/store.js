@@ -9,6 +9,7 @@ import { executeExportJson, executeImportJson } from './store/backup.js';
 import { resolveDefaultDbPath } from './config.js';
 import { createEmbeddingProvider, deserializeEmbedding, serializeEmbedding, } from './embedding.js';
 import { computeDuplicateSimilarity, mergeTags, reinforceConfidence, } from './metabolism.js';
+import { PrivacyInterceptError, detectMemoryPoisoning } from './privacy.js';
 import { buildCjkGrams, computeFingerprint, extractSimilarityShingles, } from './tokenizer.js';
 import { computeErrorSimHash, hammingDistance64, normalizeErrorFrame, sanitizeControlAndBidi, } from './antibody.js';
 import { stripBoilerplateForDedup } from './metabolism.js';
@@ -39,6 +40,7 @@ export class MemoryStore {
     pendingHits = new Map();
     pendingLinks = new Map();
     pendingOutcomes = [];
+    pendingCompactionSoulAnchors = new Set();
     flushStatsTimer = null;
     stmtGetById;
     stmtGetSession;
@@ -922,9 +924,16 @@ export class MemoryStore {
                         .run(nextConf, id);
                 }
                 else {
-                    // Strict immunity: never penalize confirmed memories or L0 pinned rules
-                    if (Boolean(row.confirmed) || row.tier === 'L0')
+                    // MemRL Type Guard: strictly immune -> confirmed memories, L0 pinned rules,
+                    // and objective factual/architectural records (fact, decision, rule).
+                    // Only unconfirmed inferred experience/preference/pitfall/todo entries may be penalized.
+                    if (Boolean(row.confirmed) ||
+                        row.tier === 'L0' ||
+                        row.category === 'fact' ||
+                        row.category === 'decision' ||
+                        row.category === 'rule') {
                         continue;
+                    }
                     const nextHarmful = Number(row.harmful_count ?? 0) + 1;
                     const nextConf = Math.max(0.1, Number(row.confidence) - 0.18);
                     const shouldPause = nextHarmful >= 3 && nextConf < 0.35;
@@ -995,7 +1004,20 @@ export class MemoryStore {
         if (!sid)
             return;
         this.db.prepare('UPDATE session_dead_ends SET compacted = 1 WHERE session_id = ?').run(sid);
+        if (!this.pendingCompactionSoulAnchors.has(sid) && this.pendingCompactionSoulAnchors.size >= 200) {
+            const oldest = this.pendingCompactionSoulAnchors.values().next().value;
+            if (oldest !== undefined)
+                this.pendingCompactionSoulAnchors.delete(oldest);
+        }
+        this.pendingCompactionSoulAnchors.add(sid);
         this.bumpMutation(true);
+    }
+    /** Consume a one-shot post-compaction persona re-anchor flag for a session. */
+    consumeCompactionSoulAnchor(sessionId) {
+        const sid = sessionId.trim();
+        if (!sid)
+            return false;
+        return this.pendingCompactionSoulAnchors.delete(sid);
     }
     /** List dead-ends for a session that has undergone context compaction. */
     listCompactedDeadEnds(sessionId, limit = 4) {
@@ -1708,6 +1730,17 @@ export class MemoryStore {
      */
     async upsertMemory(input, now = Date.now()) {
         this.assertOpen();
+        const poisonCheck = detectMemoryPoisoning([input.title, input.content, input.summary ?? '', input.pitfallTrigger ?? '', input.pitfallFix ?? ''].join('\n'));
+        if (!poisonCheck.safe) {
+            const ruleName = `ASI06_${(poisonCheck.category ?? 'poisoning').toUpperCase()}`;
+            this.logActivity({
+                kind: 'paused',
+                title: input.title.slice(0, 48) || '安全拦截',
+                detailZh: `安全拦截疑似提示词投毒内容（${poisonCheck.category ?? 'unsafe'}），已拒绝写入`,
+                detailEn: `Blocked suspected memory poisoning payload (${poisonCheck.category ?? 'unsafe'})`,
+            }, now);
+            throw new PrivacyInterceptError([{ rule: ruleName, count: 1, preview: poisonCheck.reason ?? 'unsafe payload' }], `Unsafe memory payload blocked: ${poisonCheck.reason ?? 'suspected injection'}`);
+        }
         const titleSan = this.privacy.sanitize(input.title.trim(), input.privacyModeOverride);
         const contentSan = this.privacy.sanitize(input.content.trim(), input.privacyModeOverride);
         const rawSummary = input.summary?.trim() || buildAutoSummary(titleSan.text, contentSan.text);
@@ -2889,6 +2922,17 @@ export class MemoryStore {
         this.assertOpen();
         if (this.hasPendingStats())
             this.flushPendingStats();
+        const activeCountRow = this.db
+            .prepare(`SELECT COUNT(*) AS cnt FROM memories WHERE profile = ? AND status = 'active'`)
+            .get(this.config.profile);
+        if (Number(activeCountRow?.cnt ?? 0) > 0) {
+            try {
+                this.captureKnownGoodSnapshot('tidy', now);
+            }
+            catch {
+                // Non-fatal: snapshot failure must never block tidy
+            }
+        }
         return executeBucketedTidy({
             db: this.db,
             config: this.config,
@@ -3129,6 +3173,12 @@ export class MemoryStore {
     }
     async importJson(jsonText) {
         this.assertOpen();
+        try {
+            this.captureKnownGoodSnapshot('import');
+        }
+        catch {
+            // Non-fatal: snapshot failure must never block import
+        }
         return executeImportJson({
             db: this.db,
             config: this.config,
@@ -3140,6 +3190,86 @@ export class MemoryStore {
             linkMemories: (a, b, w, n) => this.linkMemories(a, b, w, n),
             bumpMutation: () => this.bumpMutation(),
         }, jsonText);
+    }
+    /**
+     * Capture a Known-Good full JSON snapshot in plugin_settings before destructive/batch operations
+     * (capped at 4 MB so very large databases never bloat settings storage).
+     */
+    captureKnownGoodSnapshot(reason, now = Date.now()) {
+        this.assertOpen();
+        const json = this.exportJson();
+        const bytes = Buffer.byteLength(json, 'utf8');
+        if (bytes > 4 * 1024 * 1024)
+            return null;
+        const countRow = this.db
+            .prepare(`SELECT COUNT(*) AS cnt FROM memories WHERE profile = ? AND status != 'trashed'`)
+            .get(this.config.profile);
+        const memoryCount = Number(countRow?.cnt ?? 0);
+        const payload = { createdAt: now, reason, memoryCount, bytes, json };
+        this.setSetting('last_known_good_snapshot', payload, now);
+        return { createdAt: now, reason, memoryCount, bytes };
+    }
+    /** Read metadata of the latest Known-Good rollback snapshot, if any. */
+    getLastSnapshotInfo() {
+        this.assertOpen();
+        const parsed = this.getSetting('last_known_good_snapshot');
+        if (!parsed || typeof parsed.createdAt !== 'number')
+            return null;
+        return {
+            createdAt: parsed.createdAt,
+            reason: parsed.reason ?? 'manual',
+            memoryCount: Number(parsed.memoryCount ?? 0),
+            bytes: Number(parsed.bytes ?? 0),
+        };
+    }
+    /** Roll back active memories to the latest Known-Good snapshot captured before tidy/import. */
+    async rollbackToLastSnapshot() {
+        this.assertOpen();
+        if (this.hasPendingStats())
+            this.flushPendingStats();
+        const parsed = this.getSetting('last_known_good_snapshot');
+        if (!parsed?.json)
+            return { restored: false, imported: 0, skipped: 0 };
+        this.runInTransaction(() => {
+            this.db.prepare('DELETE FROM memory_links').run();
+            this.db.prepare('DELETE FROM memory_revisions').run();
+            this.db.prepare('DELETE FROM memories WHERE profile = ?').run(this.config.profile);
+        });
+        const res = await executeImportJson({
+            db: this.db,
+            config: this.config,
+            embedder: this.embedder,
+            privacy: this.privacy,
+            listWorkspaces: () => this.listWorkspaces(),
+            runInTransaction: fn => this.runInTransaction(fn),
+            upsertMemoryWithEmbedding: (inp, vec, n) => this.upsertMemoryWithEmbedding(inp, vec, n),
+            linkMemories: (a, b, w, n) => this.linkMemories(a, b, w, n),
+            bumpMutation: () => this.bumpMutation(),
+        }, parsed.json);
+        this.bumpMutation(true);
+        this.logActivity({
+            kind: 'restored',
+            title: '快照回滚',
+            detailZh: `已从上次自动快照还原 ${res.imported} 条记忆`,
+            detailEn: `Rolled back ${res.imported} memory item(s) from last safety snapshot`,
+        });
+        return { restored: true, imported: res.imported, skipped: res.skipped, reason: parsed.reason };
+    }
+    /** Safe WAL-consistent hot backup using SQLite VACUUM INTO (never raw file copy). */
+    vacuumBackupTo(destPath) {
+        this.assertOpen();
+        const trimmed = String(destPath ?? '').trim();
+        if (!trimmed)
+            throw new Error('Backup destination path is required');
+        if (trimmed.includes('\0') || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed)) {
+            throw new Error('Invalid backup destination path');
+        }
+        if (this.hasPendingStats())
+            this.flushPendingStats();
+        const absDest = resolve(trimmed);
+        mkdirSync(dirname(absDest), { recursive: true });
+        const escaped = absDest.replace(/'/g, "''");
+        this.db.exec(`VACUUM INTO '${escaped}'`);
     }
     close() {
         if (this.closed)

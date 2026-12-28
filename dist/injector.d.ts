@@ -1,6 +1,6 @@
 import type { Config } from './config.js';
 import type { IntelligenceEngine } from './intelligence.js';
-import type { PrivacyGuard } from './privacy.js';
+import { type PrivacyGuard } from './privacy.js';
 import type { MemoryStore } from './store.js';
 import type { MemoryRecord } from './types.js';
 export type BroadRecallIntent = 'todo' | 'pitfall' | 'decision' | 'preference' | 'overview';

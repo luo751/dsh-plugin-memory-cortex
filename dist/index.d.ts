@@ -9,7 +9,7 @@ import type { ActivityKind, ActivityLogEntry, AvailableModelInfo, ChatSessionInf
 export declare const name = "memory-cortex";
 export { Config } from './config.js';
 export { computeProjectMemoryKey, computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js';
-export { PrivacyGuard, PrivacyInterceptError, shannonEntropy } from './privacy.js';
+export { PrivacyGuard, PrivacyInterceptError, detectMemoryPoisoning, shannonEntropy, stripInvisibleChars, } from './privacy.js';
 export { buildCjkGramFtsQuery, buildCjkGrams, buildTrigramFtsQuery, buildUnicodeFtsQuery, computeFingerprint, computeJaccardSimilarity, estimateTokens, extractCjkContentTerms, packWithinBudget, truncateToTokenBudget, } from './tokenizer.js';
 export { LocalFeatureEmbedder, OpenAICompatibleEmbedder, cosineSimilarity, createEmbeddingProvider, } from './embedding.js';
 export { computeEffectiveConfidence, computeDuplicateSimilarity } from './metabolism.js';
@@ -315,6 +315,19 @@ export declare class MemoryCortexService implements MemoryCortexApi {
         imported: number;
         skipped: number;
     }>;
+    getLastSnapshotInfo(): {
+        createdAt: number;
+        reason: "tidy" | "import" | "manual";
+        memoryCount: number;
+        bytes: number;
+    } | null;
+    rollbackToLastSnapshot(): Promise<{
+        restored: boolean;
+        imported: number;
+        skipped: number;
+        reason?: string;
+    }>;
+    vacuumBackupTo(destPath: string): void;
     renderPinnedSection(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null, isSubagent?: boolean): string;
     renderWorkingContext(workspaceId?: string, personaId?: string, sessionId?: string, projectKey?: string | null, isSubagent?: boolean): string;
     buildRecallReminder(params: {

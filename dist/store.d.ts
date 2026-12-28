@@ -1,6 +1,6 @@
 import type { Config } from './config.js';
 import { type EmbeddingProvider } from './embedding.js';
-import type { PrivacyGuard } from './privacy.js';
+import { type PrivacyGuard } from './privacy.js';
 import type { ActivityKind, ActivityLogEntry, ChatSessionInfo, EngineMode, HabitSuggestion, LlmUsagePurpose, LlmUsageSummary, MaintenanceReport, MemoryCategory, MemoryRecord, MemoryRevision, MemoryScope, MemoryStatus, MemoryTier, PendingMemoryReview, PersonaMode, RuleConflict, RuntimeEmbeddingSettings, RuntimeEmbeddingStatus, SearchOptions, SearchResult, StoreStats, TidyReport, UiLanguage, UpsertMemoryInput, UpsertMemoryResult, WorkspaceFolderInfo, HistoricalReference, MemoryAuditEntry } from './types.js';
 import type { SoulBanterLevel, SoulInteractionDelta, SoulProfile, SoulPushbackLevel, SoulRapportMode, SoulSeedType, SoulTrait } from './types.js';
 /**
@@ -29,6 +29,7 @@ export declare class MemoryStore {
     private readonly pendingHits;
     private readonly pendingLinks;
     private readonly pendingOutcomes;
+    private readonly pendingCompactionSoulAnchors;
     private flushStatsTimer;
     private stmtGetById;
     private stmtGetSession;
@@ -175,6 +176,8 @@ export declare class MemoryStore {
     recordSessionDeadEnd(sessionId: string, workspaceId: string, summary: string, now?: number): void;
     /** Mark a session as compacted so its recorded dead-ends surface in future working context. */
     markSessionCompacted(sessionId: string): void;
+    /** Consume a one-shot post-compaction persona re-anchor flag for a session. */
+    consumeCompactionSoulAnchor(sessionId: string): boolean;
     /** List dead-ends for a session that has undergone context compaction. */
     listCompactedDeadEnds(sessionId: string, limit?: number): Array<{
         id: string;
@@ -396,6 +399,32 @@ export declare class MemoryStore {
         imported: number;
         skipped: number;
     }>;
+    /**
+     * Capture a Known-Good full JSON snapshot in plugin_settings before destructive/batch operations
+     * (capped at 4 MB so very large databases never bloat settings storage).
+     */
+    captureKnownGoodSnapshot(reason: 'tidy' | 'import' | 'manual', now?: number): {
+        createdAt: number;
+        reason: 'tidy' | 'import' | 'manual';
+        memoryCount: number;
+        bytes: number;
+    } | null;
+    /** Read metadata of the latest Known-Good rollback snapshot, if any. */
+    getLastSnapshotInfo(): {
+        createdAt: number;
+        reason: 'tidy' | 'import' | 'manual';
+        memoryCount: number;
+        bytes: number;
+    } | null;
+    /** Roll back active memories to the latest Known-Good snapshot captured before tidy/import. */
+    rollbackToLastSnapshot(): Promise<{
+        restored: boolean;
+        imported: number;
+        skipped: number;
+        reason?: string;
+    }>;
+    /** Safe WAL-consistent hot backup using SQLite VACUUM INTO (never raw file copy). */
+    vacuumBackupTo(destPath: string): void;
     close(): void;
 }
 //# sourceMappingURL=store.d.ts.map

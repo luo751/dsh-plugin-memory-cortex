@@ -217,7 +217,10 @@ describe('Cross-Version DSH Compatibility Matrix (0.1.x - 0.4.0+)', () => {
       engines?: { dsh?: string; node?: string }
       peerDependencies?: Record<string, string>
     }
-    assert.equal(pkg.engines?.dsh, '>=0.1.0-rc.7')
+    assert.ok(pkg.engines?.dsh?.includes('>=0.1.0-rc.7'))
+    assert.ok(pkg.engines?.dsh?.includes('>=0.2.0-rc.0'))
+    assert.ok(pkg.engines?.dsh?.includes('>=0.3.0-rc.0'))
+    assert.ok(pkg.engines?.dsh?.includes('>=0.4.0-rc.0'))
     assert.equal(pkg.peerDependencies?.['@deepseek-ai/cordis'], '>=4.0.0-0 <5.0.0')
     assert.equal(pkg.peerDependencies?.['@deepseek-ai/schemastery'], '>=3.18.0-0 <5.0.0')
   })

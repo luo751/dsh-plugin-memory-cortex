@@ -199,6 +199,7 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
       $('exportFullJsonBtn').textContent = tr('exportFullJsonBtn');
       $('exportMdBtn').textContent = tr('exportMdBtn');
       $('importJsonBtn').textContent = tr('importJsonBtn');
+      if ($('rollbackSnapshotBtn')) $('rollbackSnapshotBtn').textContent = tr('rollbackSnapshotBtn');
       $('viewCardsBtn').textContent = tr('viewCards');
       $('viewTimelineBtn').textContent = tr('viewTimeline');
       $('inputTags').placeholder = tr('fieldTagsPlaceholder');
@@ -1120,7 +1121,7 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
       }
       const renderMini = (items) => {
         if (!items || items.length === 0) return '<div style="font-size:12px;color:var(--text-muted);">' + escapeHtml(tr('previewNone')) + '</div>';
-        return items.map(it => '<div class="preview-mini-item"><strong>' + escapeHtml(it.title) + '</strong>' + (it.relevanceLabel ? ' <span class="badge ' + (it.relevanceHigh ? 'badge-blue' : 'badge-muted') + '">' + escapeHtml(it.relevanceLabel) + '</span>' : '') + '<div style="color:var(--text-secondary);margin-top:2px;">' + escapeHtml(it.content) + '</div></div>').join('');
+        return items.map(it => '<div class="preview-mini-item"><strong>' + escapeHtml(it.title) + '</strong>' + (it.relevanceLabel ? ' <span class="badge ' + (it.relevanceHigh ? 'badge-blue' : 'badge-muted') + '">' + escapeHtml(it.relevanceLabel) + '</span>' : '') + (it.matchReason ? ' <span class="badge badge-muted">' + escapeHtml(it.matchReason) + '</span>' : '') + '<div style="color:var(--text-secondary);margin-top:2px;">' + escapeHtml(it.content) + '</div></div>').join('');
       };
       let html = '';
       if (data.injectionSummary) {
@@ -1684,7 +1685,50 @@ export function buildWebUiClientScript(i18nJson: string, initialLang: UiLanguage
     });
 
     // Backup & import
-    $('backupBtn').addEventListener('click', () => $('backupModal').classList.add('open'));
+    async function refreshSnapshotState() {
+      const btn = $('rollbackSnapshotBtn');
+      const meta = $('rollbackSnapshotMeta');
+      if (!btn || !meta) return;
+      try {
+        const res = await api('/api/snapshot');
+        const snap = res && res.snapshot;
+        if (snap && snap.createdAt) {
+          btn.style.display = '';
+          meta.style.display = '';
+          const ts = new Date(snap.createdAt).toLocaleString();
+          meta.textContent = (state.lang === 'en'
+            ? 'Last safety snapshot: ' + ts + ' (' + snap.memoryCount + ' items)'
+            : '最近一次自动安全快照：' + ts + '（' + snap.memoryCount + ' 条记忆）');
+        } else {
+          btn.style.display = 'none';
+          meta.style.display = 'none';
+        }
+      } catch {
+        btn.style.display = 'none';
+        meta.style.display = 'none';
+      }
+    }
+    $('backupBtn').addEventListener('click', () => {
+      $('backupModal').classList.add('open');
+      void refreshSnapshotState();
+    });
+    if ($('rollbackSnapshotBtn')) {
+      $('rollbackSnapshotBtn').addEventListener('click', async () => {
+        if (!window.confirm(tr('rollbackSnapshotConfirm'))) return;
+        const btn = $('rollbackSnapshotBtn');
+        btn.disabled = true;
+        try {
+          const res = await api('/api/snapshot/rollback', { method: 'POST', body: '{}' });
+          showToast((res && res.message) || tr('toastSnapshotRestored'));
+          $('backupModal').classList.remove('open');
+          await refreshAll();
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
     $('mergeWsBtn').addEventListener('click', async () => {
       const btn = $('mergeWsBtn');
       if (btn.disabled) return;

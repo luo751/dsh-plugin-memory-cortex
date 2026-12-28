@@ -66,7 +66,13 @@ import { MemoryWebUiServer } from './webui.js'
 export const name = 'memory-cortex'
 export { Config } from './config.js'
 export { computeProjectMemoryKey, computeWorkspaceId, resolveConfig, resolveDefaultDbPath } from './config.js'
-export { PrivacyGuard, PrivacyInterceptError, shannonEntropy } from './privacy.js'
+export {
+  PrivacyGuard,
+  PrivacyInterceptError,
+  detectMemoryPoisoning,
+  shannonEntropy,
+  stripInvisibleChars,
+} from './privacy.js'
 export {
   buildCjkGramFtsQuery,
   buildCjkGrams,
@@ -1416,6 +1422,18 @@ export class MemoryCortexService implements MemoryCortexApi {
 
   async importJson(jsonText: string): Promise<{ imported: number; skipped: number }> {
     return this.store.importJson(jsonText)
+  }
+
+  getLastSnapshotInfo() {
+    return this.store.getLastSnapshotInfo()
+  }
+
+  async rollbackToLastSnapshot() {
+    return this.store.rollbackToLastSnapshot()
+  }
+
+  vacuumBackupTo(destPath: string): void {
+    this.store.vacuumBackupTo(destPath)
   }
 
   renderPinnedSection(

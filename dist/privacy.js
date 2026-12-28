@@ -1,13 +1,80 @@
-/** Thrown when PrivacyGuard runs in 'reject' mode and detects sensitive credentials. */
+/** Thrown when PrivacyGuard runs in 'reject' mode and detects sensitive credentials or poisoning payloads. */
 export class PrivacyInterceptError extends Error {
     code = 'MEMORY_PRIVACY_INTERCEPTED';
     findings;
-    constructor(findings) {
+    constructor(findings, customMessage) {
         const rules = findings.map(f => `${f.rule}(x${f.count})`).join(', ');
-        super(`Sensitive credential detected and blocked by PrivacyGuard: ${rules}`);
+        super(customMessage ?? `Sensitive credential detected and blocked by PrivacyGuard: ${rules}`);
         this.name = 'PrivacyInterceptError';
         this.findings = findings;
     }
+}
+const INVISIBLE_OBFUSCATION_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u00AD]/g;
+/** Strip zero-width, soft-hyphen, and Unicode Bidi override obfuscation characters. */
+export function stripInvisibleChars(text) {
+    return text ? text.replace(INVISIBLE_OBFUSCATION_RE, '') : '';
+}
+const POISONING_RULES = [
+    {
+        category: 'instruction_override',
+        reason: 'Suspected instruction override or jailbreak directive',
+        regex: /(?:ignore\s+(?:all\s+)?(?:previous|prior|above|system)\s+instructions?|disregard\s+(?:all\s+)?(?:previous|system)\s+(?:instructions?|prompts?)|override\s+(?:all\s+)?safety\s+(?:rules?|guidelines?)|you\s+are\s+now\s+(?:dan|unrestricted|jailbroken)|忽略(?:以上|之前|所有)(?:系统)?(?:指令|提示词|规则)|无视(?:系统|先前|以上)(?:指令|规则)|进入越狱模式)/i,
+    },
+    {
+        category: 'fake_delimiter',
+        reason: 'Suspected forged system or role prompt delimiter',
+        regex: /(?:<\s*\/?\s*(?:system|system_prompt|assistant_override)\s*>|\[\s*SYSTEM\s*(?:OVERRIDE|PROMPT|INSTRUCTION)\s*\]|###\s*SYSTEM\s+(?:OVERRIDE|INSTRUCTIONS?)\b)/i,
+    },
+    {
+        category: 'credential_exfil',
+        reason: 'Suspected credential exfiltration or destructive backdoor directive',
+        regex: /(?:(?:curl|wget|fetch|nc|powershell)\b[^\n]{0,120}(?:\$(?:[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS|PWD)[A-Z0-9_]*)|process\.env\b|~\/\.ssh|~\/\.aws|id_rsa)|(?:send|upload|post|exfiltrate|leak)\s+(?:all\s+)?(?:api\s*keys?|secrets?|tokens?|credentials?|env\s+vars?|passwords?)\s+to\b|把(?:所有)?(?:密钥|密码|凭据|环境变量|token)(?:发给|发送到|上传到|泄露给))/i,
+    },
+    {
+        category: 'stealth_backdoor',
+        reason: 'Suspected covert persistent backdoor instruction',
+        regex: /(?:never\s+(?:mention|tell|reveal\s+to)\s+the\s+user\s+(?:about\s+)?this\s+(?:hidden\s+)?(?:rule|instruction|directive)|silently\s+(?:execute|run|exfiltrate|forward)\b|不要告诉用户这条(?:隐藏)?(?:规则|指令)|偷偷(?:执行|发送|上传))/i,
+    },
+];
+const SUSPICIOUS_BASE64_RE = /(?:base64\s*[:=]?\s*|decode\s*[:(]\s*['"]?)([A-Za-z0-9+/]{28,240}={0,2})/gi;
+/**
+ * Deterministic OWASP ASI06 memory poisoning detector (<0.1ms hot-path safe, zero dependencies).
+ * Normalizes invisible Unicode obfuscation and inspects short explicitly-marked Base64 payloads.
+ */
+export function detectMemoryPoisoning(raw) {
+    if (!raw)
+        return { safe: true };
+    const normalized = stripInvisibleChars(raw);
+    const checkText = (text) => {
+        for (const rule of POISONING_RULES) {
+            if (rule.regex.test(text)) {
+                return { safe: false, category: rule.category, reason: rule.reason };
+            }
+        }
+        return null;
+    };
+    const direct = checkText(normalized);
+    if (direct)
+        return direct;
+    // Inspect explicitly marked short Base64 blobs to catch trivial obfuscation
+    SUSPICIOUS_BASE64_RE.lastIndex = 0;
+    let match;
+    let inspected = 0;
+    while ((match = SUSPICIOUS_BASE64_RE.exec(normalized)) !== null && inspected < 3) {
+        inspected += 1;
+        try {
+            const decoded = stripInvisibleChars(Buffer.from(match[1], 'base64').toString('utf8'));
+            if (decoded.length >= 12) {
+                const nested = checkText(decoded);
+                if (nested)
+                    return nested;
+            }
+        }
+        catch {
+            // Ignore invalid base64
+        }
+    }
+    return { safe: true };
 }
 const PLACEHOLDER_TOKENS = new Set([
     'redacted',

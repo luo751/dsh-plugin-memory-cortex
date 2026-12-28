@@ -49,7 +49,11 @@ function computeInjectionBreakdown(pinnedText: string, workingText: string, capT
   let rulesTokens = 0
   for (const sec of splitMarkdownSections(pinnedText)) {
     const tk = estimateTokens(sec.body)
-    if (sec.heading.startsWith('## 性格与相处默契') || sec.heading.startsWith('## Voice & Rapport')) {
+    if (
+      sec.heading.startsWith('## 相处风格与默契') ||
+      sec.heading.startsWith('## 性格与相处默契') ||
+      sec.heading.startsWith('## Voice & Rapport')
+    ) {
       soulText = sec.body
       soulTokens += tk
     } else {
@@ -1058,6 +1062,34 @@ export class MemoryWebUiServer {
         return
       }
 
+      if (method === 'GET' && pathname === '/api/snapshot') {
+        const snapshot = this.service.getLastSnapshotInfo?.() ?? null
+        sendJson(res, 200, { snapshot })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/snapshot/rollback') {
+        if (!this.service.rollbackToLastSnapshot) {
+          sendJson(res, 400, { message: lang === 'en' ? 'Rollback unavailable' : '当前暂不支持快照回滚' })
+          return
+        }
+        const result = await this.service.rollbackToLastSnapshot()
+        if (!result.restored) {
+          sendJson(res, 404, {
+            message: lang === 'en' ? 'No safety snapshot found yet' : '暂无可还原的自动快照',
+          })
+          return
+        }
+        sendJson(res, 200, {
+          ...result,
+          message:
+            lang === 'en'
+              ? `Restored ${result.imported} memory item(s) from last safety snapshot`
+              : `已从上次自动快照还原 ${result.imported} 条记忆`,
+        })
+        return
+      }
+
       if (method === 'POST' && pathname === '/api/export-agents') {
         const body = await readJsonBody(req)
         const folderKey = this.resolveFolderKey(typeof body['folder'] === 'string' ? body['folder'] : undefined)
@@ -1572,7 +1604,7 @@ export class MemoryWebUiServer {
           })
           .filter(r => r.category !== 'pitfall')
 
-        let recalled: ReturnType<MemoryWebUiServer['toFriendlyCard']>[] = []
+        let recalled: Array<ReturnType<MemoryWebUiServer['toFriendlyCard']> & { matchReason?: string }> = []
         if (q.length > 0) {
           const hits = await this.service.search({
             query: q,
@@ -1585,7 +1617,18 @@ export class MemoryWebUiServer {
             limit: 6,
             recordHits: false,
           })
-          recalled = hits.map(h => this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score, sessionTitles, activePersona))
+          recalled = hits.map(h => {
+            const card = this.toFriendlyCard(h.record, folderNames, personas, now, lang, h.score, sessionTitles, activePersona)
+            let matchReason: string
+            if (h.breakdown.phoneticFallback) {
+              matchReason = lang === 'en' ? 'Sound-alike match' : '同音匹配'
+            } else if (h.breakdown.retrievalLayer === 'semantic_proposal') {
+              matchReason = lang === 'en' ? 'Semantic match' : '语义联想'
+            } else {
+              matchReason = lang === 'en' ? 'Keyword match' : '关键词命中'
+            }
+            return { ...card, matchReason }
+          })
           if (recalled.length === 0 && typeof this.service.recallFallbackForPreview === 'function') {
             const fallbackItems = await this.service.recallFallbackForPreview({
               query: q,
@@ -1595,7 +1638,10 @@ export class MemoryWebUiServer {
               scope: isGlobalOnly ? 'global' : 'all',
               limit: 6,
             })
-            recalled = fallbackItems.map(r => this.toFriendlyCard(r, folderNames, personas, now, lang, 0.15, sessionTitles, activePersona))
+            recalled = fallbackItems.map(r => ({
+              ...this.toFriendlyCard(r, folderNames, personas, now, lang, 0.15, sessionTitles, activePersona),
+              matchReason: lang === 'en' ? 'Broad intent match' : '意图匹配',
+            }))
           }
         }
 
