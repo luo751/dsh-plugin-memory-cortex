@@ -289,4 +289,75 @@ describe('v1.3.0 Per-Chat (Session) Memory Controls', () => {
       await fork.dispose()
     }
   })
+
+  it('hides blank/unstarted DSH sessions (null titleSnapshot or blank metadata) and shows them once started', async () => {
+    const ctx = new Context()
+    const wsCwd = 'C:\\Users\\demo\\Documents\\deepseek-harness\\default-workspace'
+    let blankStarted = false
+    ctx.provide('sessionQuery', {
+      async listSessions() {
+        return [
+          { header: { id: 'chat-main', createdAt: 1000, cwd: wsCwd }, pinned: true },
+          { header: { id: 'chat-blank-null-title', createdAt: 2000, cwd: wsCwd } },
+          {
+            header: { id: 'chat-blank-flag', createdAt: 2500, cwd: wsCwd },
+            sessionListMetadata: { blank: true, lastPromptAt: null },
+          },
+          { header: { id: 'chat-real', createdAt: 1500, cwd: wsCwd } },
+        ]
+      },
+      async readTitleSnapshots(ids: readonly string[]) {
+        return ids.map(id => {
+          if (id === 'chat-main') return { sessionId: id, status: 'fulfilled' as const, value: { title: '主对话' } }
+          if (id === 'chat-real') return { sessionId: id, status: 'fulfilled' as const, value: { title: '真实对话' } }
+          if (id === 'chat-blank-null-title') {
+            return {
+              sessionId: id,
+              status: 'fulfilled' as const,
+              value: { title: blankStarted ? '刚发出的新话题' : null },
+            }
+          }
+          return { sessionId: id, status: 'fulfilled' as const, value: { title: null } }
+        })
+      },
+    })
+
+    const fork = ctx.plugin(
+      MemoryCortexPlugin,
+      MemoryCortexPlugin.resolveConfig({
+        dbPath: ':memory:',
+        profile: 'v1263-blank-test',
+        workspaceRoot: wsCwd,
+        metabolism: { maintenanceIntervalMs: 0 },
+        webUi: { enabled: false, standalone: false },
+      }),
+    )
+    await fork
+    const cortex = ctx.get('memoryCortex')!
+    try {
+      // Simulate previously cached fallback row ("会话 12-28 22:22") from an older version
+      cortex.registerSession({
+        sessionId: 'chat-blank-null-title',
+        workspaceId: cortex.workspaceId,
+        title: '会话 12-28 22:22',
+      })
+      await cortex.syncHostSessions(true)
+      const list1 = cortex.listSessions(cortex.workspaceId)
+      assert.deepEqual(
+        list1.map(s => s.title),
+        ['主对话', '真实对话'],
+      )
+
+      // Once user actually sends a message and DSH assigns a title, next sync restores it automatically
+      blankStarted = true
+      await cortex.syncHostSessions(true)
+      const list2 = cortex.listSessions(cortex.workspaceId)
+      assert.deepEqual(
+        list2.map(s => s.title),
+        ['主对话', '刚发出的新话题', '真实对话'],
+      )
+    } finally {
+      await fork.dispose()
+    }
+  })
 })

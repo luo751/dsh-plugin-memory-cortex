@@ -1824,6 +1824,14 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
           // workspaceRegistry is optional on older DSH hosts
         }
 
+        const isExplicitlyBlankRecord = (r: (typeof records)[number]): boolean =>
+          r.blank === true ||
+          r.isEmpty === true ||
+          r.empty === true ||
+          r.sessionListMetadata?.blank === true ||
+          (typeof r.turnCount === 'number' && r.turnCount <= 0 && !r.live) ||
+          (typeof r.messageCount === 'number' && r.messageCount <= 0 && !r.live)
+
         const visible = records
           .filter(
             r =>
@@ -1833,6 +1841,7 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
               r.header.origin !== 'subagent' &&
               r.header.origin !== 'side' &&
               r.archived !== true &&
+              !isExplicitlyBlankRecord(r) &&
               !archivedIds.has(r.header.id),
           )
           .slice(0, 200)
@@ -1840,37 +1849,69 @@ export async function apply(ctx: Context, rawConfig?: PartialConfig): Promise<vo
         const pinnedRows = visible.filter(r => r.pinned === true || pinnedIds.has(r.header.id))
         const normalRows = visible.filter(r => !(r.pinned === true || pinnedIds.has(r.header.id)))
         const ordered = [...pinnedRows, ...normalRows]
-        const activeIdSet = new Set(ordered.map(r => r.header.id))
 
         if (ordered.length === 0) {
           if (records.length > 0 || archivedIds.size > 0) {
-            service.markMissingSessionsArchived(activeIdSet)
+            service.markMissingSessionsArchived(new Set())
           }
           return 0
         }
 
         const titleMap = new Map<string, string>()
+        const blankTitleIds = new Set<string>()
         if (typeof query.readTitleSnapshots === 'function') {
           try {
             const snaps = await query.readTitleSnapshots(ordered.map(r => r.header.id))
             for (const snap of snaps) {
               if (snap.status !== 'fulfilled') continue
+              if (snap.value?.blank === true) {
+                blankTitleIds.add(snap.sessionId)
+                continue
+              }
               const raw = snap.value?.title
               let text = ''
               if (typeof raw === 'string') text = raw.trim()
               else if (raw && typeof raw === 'object') {
                 text = String(raw.title ?? raw.text ?? raw.value ?? '').trim()
               }
-              if (text) titleMap.set(snap.sessionId, text)
+              if (text) {
+                titleMap.set(snap.sessionId, text)
+              } else {
+                // DSH keeps `titleSnapshot: null` on blank unstarted sessions (0 user prompts),
+                // whereas every started chat gets at least a fallback title snapshot.
+                blankTitleIds.add(snap.sessionId)
+              }
             }
           } catch {
             // Title fetch failure falls back gracefully to timestamp labels
           }
         }
 
+        const isGenericFallbackTitle = (title: string): boolean =>
+          !title || ((title.startsWith('会话 ') || title.startsWith('对话 ')) && title.length <= 16)
+
+        const nonBlankOrdered = ordered.filter(rec => {
+          const id = rec.header.id
+          if (!blankTitleIds.has(id)) return true
+          if (rec.pinned === true || pinnedIds.has(id)) return true
+          const existing = service.getSessionSettings(id)
+          if (existing && (!isGenericFallbackTitle(existing.title) || Boolean(existing.summary?.trim()))) {
+            return true
+          }
+          return false
+        })
+
+        const activeIdSet = new Set(nonBlankOrdered.map(r => r.header.id))
+        if (nonBlankOrdered.length === 0) {
+          if (records.length > 0 || archivedIds.size > 0) {
+            service.markMissingSessionsArchived(activeIdSet)
+          }
+          return 0
+        }
+
         let synced = 0
-        for (let i = 0; i < ordered.length; i += 1) {
-          const rec = ordered[i]!
+        for (let i = 0; i < nonBlankOrdered.length; i += 1) {
+          const rec = nonBlankOrdered[i]!
           const id = rec.header.id
           const wsId = rec.header.cwd ? service.resolveWorkspaceId(rec.header.cwd) : service.workspaceId
           const realTitle = titleMap.get(id)

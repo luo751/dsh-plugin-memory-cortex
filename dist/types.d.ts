@@ -567,6 +567,15 @@ export interface DshSessionQueryService {
         persisted?: boolean;
         archived?: boolean;
         pinned?: boolean;
+        blank?: boolean;
+        isEmpty?: boolean;
+        empty?: boolean;
+        turnCount?: number;
+        messageCount?: number;
+        sessionListMetadata?: {
+            blank?: boolean;
+            lastPromptAt?: number | null;
+        };
         updatedAt?: number;
         lastActivityAt?: number;
         lastEventAt?: number;
@@ -585,6 +594,7 @@ export interface DshSessionQueryService {
                 text?: string;
                 value?: string;
             } | null;
+            blank?: boolean;
         };
     }>>;
 }
